@@ -175,7 +175,8 @@ fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], from_layers: b
     }
     let opts = crate::group_options::GroupOptions::parse("layer.groupLayers", p)?;
     // Both commands open the group when it holds one layer or group (#18492).
-    let expanded = ids.len() == 1;
+    let flow = p["flow"] == true;
+    let expanded = flow || ids.len() == 1;
     let history_label = if from_layers { "Create Group from Layers" } else { "Group Layers" };
     let gid = s.edit(history_label, |doc, active| {
         // A base takes the layers clipped to it into the group, still clipped, whether they were
@@ -235,6 +236,7 @@ fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], from_layers: b
         let group = doc.layer_mut(gid).ok_or(EngineError::NoLayer(gid))?;
         *group.children_mut().ok_or(EngineError::NoLayer(gid))? = children;
         opts.apply(group, !from_layers);
+        if flow { crate::flow::init(group)?; }
         check_group_depth(doc, "Group Layers")?;
         *active = Some(gid);
         Ok(gid)

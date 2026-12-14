@@ -86,6 +86,7 @@ pub(crate) fn paragraph_properties(p: &ParagraphStyle, k: f32) -> E {
         ("EndIndent".into(), real(p.end_indent_pt / k)),
         ("SpaceBefore".into(), real(p.space_before_pt / k)),
         ("SpaceAfter".into(), real(p.space_after_pt / k)),
+        ("PcMixedGap".into(),real(f32::from(p.mixed_gap))),
         ("AutoHyphenate".into(), E::Bool(p.hyphenate)),
         ("AutoLeading".into(), real(p.auto_leading)),
         ("LeadingType".into(), E::Int(0)),

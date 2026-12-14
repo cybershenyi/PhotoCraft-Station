@@ -224,6 +224,9 @@ pub struct ParagraphStyle {
     pub auto_leading: f32,
     pub direction: TextDirection,
     pub hyphenate: bool,
+    /// Extra separation between Han characters and ASCII letters or digits, in percent em.
+    #[serde(default)]
+    pub mixed_gap:u8,
     /// Applied paragraph style (id in [`crate::TextStyles`]); `None` = Basic Paragraph.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style_sheet: Option<u32>,
@@ -240,7 +243,7 @@ impl Default for ParagraphStyle {
             space_after_pt: 0.0,
             auto_leading: 1.2,
             direction: TextDirection::Auto,
-            hyphenate: false,
+            hyphenate: false,mixed_gap:0,
             style_sheet: None,
         }
     }

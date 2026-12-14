@@ -2036,7 +2036,8 @@ impl Session {
                 after(self, id, &params);
             }
         }
-        if !journal {
+        let disclosure=self.recording.target.is_some() && matches!(id,"layer.setExpanded"|"layer.setEffectsExpanded") && params["expanded"].is_boolean();
+        if !journal && !disclosure {
             return;
         }
         if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {

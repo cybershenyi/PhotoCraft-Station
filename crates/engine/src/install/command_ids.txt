@@ -11,6 +11,8 @@ select.rect
 layer.new.layer
 layer.new.group
 layer.groupLayers
+layer.flow
+layer.flowSettings
 layer.duplicate
 layer.delete
 layer.select

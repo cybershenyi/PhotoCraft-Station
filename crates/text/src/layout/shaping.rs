@@ -389,6 +389,20 @@ impl<'a> Para<'a> {
         for ri in self.si0..self.si_end {
             self.push_run_piece(&mut b, ri);
         }
+        if !env.vertical && self.ps.mixed_gap>0 {
+            let han=|c:char|matches!(c as u32,0x3400..=0x4dbf|0x4e00..=0x9fff|0x20000..=0x323af);
+            let mut chars=self.ptext.char_indices().peekable();
+            let mut ri=self.si0;
+            while let Some((i,c))=chars.next(){
+                let Some(&(j,next))=chars.peek() else{break};
+                if (han(c)&&next.is_ascii_alphanumeric()) || (c.is_ascii_alphanumeric()&&han(next)){
+                    while ri+1<self.si_end && self.to_ptext(env.run_starts[ri+1])<=i{ri+=1;}
+                    let st=&env.styles[ri];
+                    let spacing=(st.tracking/1000.0+f32::from(self.ps.mixed_gap)/100.0)*st.size_pt*env.k;
+                    b.push(StyleProperty::LetterSpacing(spacing),i..j);
+                }
+            }
+        }
         for (range, size) in &self.synthetic_small_caps {
             b.push(StyleProperty::FontSize(*size), range.clone());
         }

@@ -207,7 +207,17 @@ fn ref_planes(doc: &Document, layer: Option<LayerId>, active: Option<LayerId>, r
                             .map(|p| p[3])
                             .collect(),
                     ],
-                    // Groups, adjustment and fill layers cover the whole canvas.
+                    LayerContent::Group(_) => {
+                        crate::allocation::check_dense(area,20,"loading group coverage")?;
+                        let mut isolated=doc.clone();
+                        isolated.layers.clear();
+                        let mut target=l.clone();
+                        target.visible=true;
+                        target.clipped=false;
+                        isolated.layers.push(target);
+                        vec![photocraft_compose::render(&isolated,area).px.iter().map(|p|p[3]).collect()]
+                    },
+                    // Adjustment and fill layers cover the whole canvas.
                     _ => vec![vec![1.0; area.width() as usize * area.height() as usize]],
                 },
             }

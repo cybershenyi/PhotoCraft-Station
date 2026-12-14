@@ -62,6 +62,9 @@ fn creation() -> Vec<CommandSpec> {
             crate::layer_multi_cmds::can_group_layers,
             crate::layer_multi_cmds::group_layers
         ),
+        cmd!("layer.flow","Auto Layout",["Layer"],Some("Shift+A"),"{}",crate::layer_multi_cmds::can_group_layers,
+            |s,_|crate::layer_multi_cmds::group_layers(s,&json!({"name":"自动布局","flow":true}))),
+        cmd!("layer.flowSettings","Layout Settings",["Layer"],None,r#"{"vertical":bool,"gap":int,"align":array,"pad":array,"button":bool}"#,has_layer,crate::flow::configure),
     ]
 }
 

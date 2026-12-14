@@ -173,6 +173,28 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mask_target = p.get("target").and_then(Value::as_str) == Some("mask");
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    if !mask_target && let [id]=roots.as_slice() && let Some(g)=crate::flow::parent(&before,*id) && let Some(f)=crate::flow::settings(g) && let Some(c)=g.children() {
+        let delta=if f.vertical{dy}else{dx};
+        if f.button || delta==0 || g.locks.all || g.locks.position {return Ok(Value::Null)}
+        if let Some(i)=c.iter().position(|l|l.id==*id) {
+            let gid=g.id;
+            let mut j=i;
+            let mut remain=delta.unsigned_abs();
+            while let Some(k)=j.checked_add_signed(-(delta.signum() as isize)).filter(|k|*k<c.len()) {
+                let step=crate::damage::layer_bounds(&c[k]).map_or(1,|r|if f.vertical{r.height()}else{r.width()}).saturating_add(f.gap as u32).max(1);
+                if j!=i && remain<step/2 {break}
+                if c[k].locks.position || c[k].locks.all || c[i].locks.all || c[i].locks.position {break}
+                j=k;
+                remain=remain.saturating_sub(step);
+                if remain==0 {break}
+            }
+            if j!=i {s.edit("Reorder layout",|doc,_|{
+                let layers=doc.layer_mut(gid).and_then(|g|g.children_mut()).ok_or(crate::EngineError::NoLayer(gid))?;
+                let item=layers.remove(i);layers.insert(j,item);Ok(())
+            })?;}
+            return Ok(Value::Null)
+        }
+    }
     let tile = wrap.then(|| before.bounds());
     // A whole number of canvases changes nothing only when every target is raster samples.
     // Text, shapes and the rest keep the raw delta, so they still move.

@@ -20,6 +20,7 @@ pub mod color_channels;
 pub mod content_sampling;
 mod crop_fill;
 mod damage;
+pub mod flow;
 pub mod display_color;
 pub mod doc_path;
 pub mod filters;

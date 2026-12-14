@@ -221,7 +221,7 @@ pub fn replayable(id: &str) -> bool {
     // the journal, so they fail where no transform ran yet, e.g. an action played in a new session.
     // A Conditional is recorded with its predicate, not the branch it happened to play (or none),
     // so playback evaluates the condition again on the current document (#7198, #7238).
-    matches!(id, "actions.play" | "actions.conditional")
+    matches!(id, "actions.play" | "actions.conditional" | "layer.setExpanded" | "layer.setEffectsExpanded")
         || (!id.starts_with("actions.")
             // Browse executes its steps through Session::execute, so those concrete
             // commands are already journaled. Recording the wrapper as well replays

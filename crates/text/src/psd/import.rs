@@ -649,6 +649,7 @@ pub(crate) fn para_style(base: &[Option<&E>], d: &E, k: f32) -> ParagraphStyle {
         space_before_pt: numk("SpaceBefore", k).unwrap_or(0.0),
         space_after_pt: numk("SpaceAfter", k).unwrap_or(0.0),
         auto_leading: numk("AutoLeading", 1.0).unwrap_or(1.2),
+        mixed_gap:numk("PcMixedGap",1.0).unwrap_or(0.0).clamp(0.0,100.0) as u8,
         hyphenate: lookup(d, base, "AutoHyphenate").and_then(E::as_bool).unwrap_or(false),
         ..Default::default()
     }
