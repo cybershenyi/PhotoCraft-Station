@@ -21,7 +21,8 @@ pub fn settings(l: &Layer) -> Option<Flow> {
     if bytes.len() > 512 {
         return None;
     }
-    let flow: Flow = serde_json::from_slice(bytes).ok()?;
+    // PSD additional-layer blocks may include the even-byte padding in their length.
+    let flow: Flow = serde_json::from_slice(bytes.strip_suffix(&[0]).unwrap_or(bytes)).ok()?;
     flow.valid().then_some(flow)
 }
 impl Flow {
@@ -32,7 +33,10 @@ impl Flow {
         if !self.valid() {
             return Err(EngineError::Other("Invalid layout settings".into()));
         }
-        let bytes = serde_json::to_vec(self).map_err(|e| EngineError::Other(e.to_string()))?;
+        let mut bytes = serde_json::to_vec(self).map_err(|e| EngineError::Other(e.to_string()))?;
+        if bytes.len() % 2 != 0 {
+            bytes.push(b' ');
+        }
         l.psd_blocks.retain(|(k, _)| *k != KEY);
         l.psd_blocks.push((KEY, Arc::new(bytes)));
         Ok(())
@@ -355,4 +359,22 @@ pub fn apply_names(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(json!({"count":changes.len()}))
+}
+
+#[cfg(test)]
+mod layout_read_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_button_with_even_padding() {
+        let mut g = Layer::group("Button", vec![]);
+        let mut raw = br#"{"vertical":true,"gap":0,"align":[1,1],"pad":[78,30,79,30],"button":true}"#.to_vec();
+        raw.push(0);
+        g.psd_blocks.push((KEY, Arc::new(raw)));
+        let f = settings(&g).expect("padded rectangle metadata");
+        assert!(f.button);
+        f.write(&mut g).unwrap();
+        assert_eq!(g.psd_blocks[0].1.len() % 2, 0);
+        assert_eq!(settings(&g), Some(f));
+    }
 }
