@@ -3,7 +3,7 @@ use base64::Engine as _;
 use security_framework::passwords::{delete_generic_password, get_generic_password, set_generic_password};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
-const SERVICE: &str = "local.pcstudio.m1.01";
+const SERVICE: &str = "local.photocraft.studio";
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Seat {
     name: String,
@@ -53,6 +53,7 @@ pub(super) struct Desk {
     loaded: bool,
     gallery: Vec<(PathBuf, egui::TextureHandle)>,
     zoom: Option<usize>,
+    pub(super) place: Option<PathBuf>,
 }
 fn request(seat: &Seat, key: &str, prompt: &str, ping: bool, sample: Option<&[u8]>) -> Result<String, String> {
     if !seat.valid() || key.trim().is_empty() {
@@ -185,7 +186,7 @@ impl Desk {
     pub(super) fn show(&mut self, ui: &mut egui::Ui) {
         self.load();
         use super::roles::PORTRAITS;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for (n, s) in self.seats.iter().enumerate() {
                 let r = s.role.min(PORTRAITS.len() - 1);
                 if !self.textures.contains_key(&r)
@@ -201,15 +202,26 @@ impl Desk {
                         ),
                     );
                 }
-                if let Some(tex) = self.textures.get(&r)
-                    && ui
-                        .add(egui::Button::image(egui::Image::new((tex.id(), egui::vec2(35., 49.)))).selected(n == self.index))
-                        .on_hover_text(format!("{}  {}", n + 1, s.name))
-                        .clicked()
-                {
-                    self.index = n;
-                    self.key.clear();
-                    self.confirm = false;
+                if let Some(tex) = self.textures.get(&r) {
+                    let r = ui.add(egui::Button::image(egui::Image::new((tex.id(), egui::vec2(42., 58.8)))).selected(n == self.index)).on_hover_text(format!(
+                        "{}  {} · {} · 右键管理",
+                        n + 1,
+                        s.name,
+                        if s.enabled { "参与批量" } else { "单席" }
+                    ));
+                    let mut remove = false;
+                    r.context_menu(|ui| {
+                        ui.label(format!("第 {} 席  {}", n + 1, s.name));
+                        if ui.add_enabled(self.jobs[n].rx.is_none(), egui::Button::new("删除账户")).clicked() {
+                            remove = true;
+                            ui.close();
+                        }
+                    });
+                    if r.clicked() || remove {
+                        self.index = n;
+                        self.key.clear();
+                        self.confirm = remove;
+                    }
                 }
             }
         });
@@ -331,21 +343,28 @@ impl Desk {
             if let Some((path, tex)) = self.zoom.and_then(|j| self.gallery.get(j)) {
                 let size = tex.size_vec2();
                 ui.image((tex.id(), size * (ui.available_width().min(600.) / size.x).min(1.)));
-                if ui.button("原尺寸打开").clicked() {
-                    open(path);
-                }
+                ui.horizontal(|ui| {
+                    if ui.button("原尺寸打开").clicked() {
+                        open(path)
+                    }
+                    if ui.button("置入当前文档").on_hover_text("将候选图作为嵌入式智能对象置入当前画布").clicked() {
+                        self.place = Some(path.clone())
+                    }
+                });
             }
             if ui.button("关闭平铺").clicked() {
                 self.gallery.clear();
                 self.zoom = None;
             }
         }
+        let mut refresh = false;
         for (n, job) in self.jobs.iter_mut().enumerate() {
             if let Some(rx) = &job.rx {
                 ui.ctx().request_repaint_after(Duration::from_millis(200));
                 job.seconds = job.start.map_or(0., |x| x.elapsed().as_secs_f32());
                 match rx.try_recv() {
                     Ok(v) => {
+                        refresh |= self.seats[n].image && v.as_ref().is_ok_and(|s| s.contains("已另存"));
                         job.result = v.unwrap_or_else(|s| s);
                         job.rx = None;
                     }
@@ -366,6 +385,9 @@ impl Desk {
                 });
                 ui.label(&job.result);
             }
+        }
+        if refresh {
+            self.load_gallery(ui.ctx())
         }
     }
 }

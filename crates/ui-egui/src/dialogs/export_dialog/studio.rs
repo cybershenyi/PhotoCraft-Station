@@ -4,9 +4,12 @@ use super::*;
 mod desk;
 mod ocr;
 mod roles;
+pub(crate) mod workspace;
 use std::{collections::HashMap, io::Read, path::Path};
 #[derive(Default)]
 pub(crate) struct Delivery {
+    workspace: workspace::Workspace,
+    mix: bool,
     visible: bool,
     screen: usize,
     desk: desk::Desk,
@@ -27,6 +30,7 @@ pub(crate) struct Delivery {
     receipt: Option<PathBuf>,
     archive: Option<PathBuf>,
     quality: u8,
+    jpeg: u8,
     renaming: bool,
     stem: String,
     message: String,
@@ -52,7 +56,7 @@ fn format_of(path: &str) -> Option<&'static str> {
 fn config() -> PathBuf {
     std::env::var_os("PHOTOCRAFT_CONFIG_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support/PC Studio Lab"))
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support/PhotoCraft Studio"))
 }
 fn today() -> Result<String, String> {
     let output = std::process::Command::new("/bin/date").arg("+%Y-%m-%d").output().map_err(|e| e.to_string())?;
@@ -66,9 +70,10 @@ fn initialize(app: &mut PhotocraftApp) {
     let d = &mut app.delivery;
     if !d.initialized {
         d.initialized = true;
-        d.visible = app.session.active().is_none();
+        d.workspace.load();
+        d.jpeg = std::fs::read_to_string(config().join("jpeg-quality")).ok().and_then(|s| s.parse::<u8>().ok()).unwrap_or(92).clamp(1, 100);
         d.bills = std::fs::read(config().join("ledger.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        let root = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Pictures/PC Studio Lab");
+        let root = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Pictures/PhotoCraft Studio");
         d.dirs = std::fs::read(config().join("folders.json"))
             .ok()
             .and_then(|v| serde_json::from_slice(&v).ok())
@@ -114,13 +119,13 @@ fn deliver(app: &mut PhotocraftApp, close: bool) -> Result<(), String> {
         }
         saved = Some(archive);
     }
-    let fields = json!({"format":ext,"quality":92,"metadata":"none","embedProfile":true,"profile":"srgb","scale":100.0});
+    let fields = json!({"format":ext,"quality":app.delivery.jpeg,"metadata":"none","embedProfile":true,"profile":"srgb","scale":100.0});
     let fields = fields.as_object().ok_or("导出参数无效")?;
     let source = source_document(app, fields)?;
     let profile = effective_source_profile(app, &source);
     let result = write_export_file(app, &source, fields, image.to_str().ok_or("无效路径")?, &profile, true)?;
     app.delivery.receipt = Some(image);
-    app.delivery.quality = if ext == "jpg" { 92 } else { 0 };
+    app.delivery.quality = if ext == "jpg" { app.delivery.jpeg } else { 0 };
     app.delivery.renaming = false;
     // JPEG quality is explicit in this workflow. All unexpected warnings keep the source open.
     if result["warnings"].as_array().is_some_and(|v| v.iter().any(|w| ext != "jpg" || w.as_str() != Some("lossy compression"))) {
@@ -148,7 +153,8 @@ pub(crate) fn keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui:
         {
             if !repeat {
                 if *key == egui::Key::F8 {
-                    app.delivery.visible = !app.delivery.visible
+                    app.delivery.visible = !app.delivery.visible || app.delivery.screen != 0;
+                    app.delivery.screen = 0
                 } else {
                     app.delivery.message = deliver(app, *key == egui::Key::F10).err().unwrap_or_default()
                 }
@@ -176,9 +182,11 @@ fn rename(src: &Path, name: &str) -> Result<PathBuf, String> {
 }
 pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     initialize(app);
-    let mut what = None;
+    app.delivery.workspace.pins(ctx);
+    let mut what = std::mem::take(&mut app.delivery.mix).then_some(4);
     let d = &mut app.delivery;
     let mut scan = None;
+    let mut reopen = None;
     let mut review = None;
     let mut mode = None;
     if let Some(end) = d.expiry {
@@ -190,148 +198,184 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
     }
     let mut visible = d.visible;
-    egui::Window::new("PC Studio Lab   /   F8").open(&mut visible).default_width(480.).default_height(570.).resizable(true).vscroll(true).show(ctx, |ui| {
-        ui.horizontal(|ui| {
-            ui.strong("M1   /   01");
-            ui.weak(env!("PC_LAB_DATE"));
-            if ui.button("浅色").clicked() {
-                mode = Some(crate::theme::AppTheme::studio_light())
+    let title = ["工作台", "交付设置", "发牌手", "计时与记账", "整理图层", "大爆炸 · 本地识字"][d.screen];
+    egui::Window::new(title)
+        .id(egui::Id::unique("studio-tools"))
+        .open(&mut visible)
+        .default_width(495.)
+        .default_height(460.)
+        .resizable(true)
+        .vscroll(true)
+        .show(ctx, |ui| {
+            if d.screen != 0 && ui.small_button("返回工作台").clicked() {
+                d.screen = 0;
             }
-            if ui.button("深色").clicked() {
-                mode = Some(crate::theme::AppTheme::studio())
-            }
-        });
-        ui.add_space(5.);
-        ui.horizontal_wrapped(|ui| {
-            for (idx, label) in ["工作台", "交付", "发牌手", "计时", "整理", "识字"].iter().enumerate() {
-                ui.selectable_value(&mut d.screen, idx, *label);
-            }
-        });
-        ui.separator();
-        if d.screen == 0 {
-            ui.heading("自动布局   Shift + A");
-            ui.label("选中多个图层或文字与圆角矩形，在图层面板右键创建。");
-            ui.label("在属性中切换方向、间距、内边距和对齐点。");
-            ui.add_space(10.);
-            ui.horizontal(|ui| {
-                if ui.button("新建白色画布").clicked() {
-                    what = Some(2)
-                }
-                if ui.button("试用四行布局").clicked() {
-                    what = Some(3)
-                }
-            });
-            if ui.add_enabled(app.session.active().is_some(), egui::Button::new("创建调色大师  ·  属性面板")).clicked() {
-                what = Some(4)
-            }
-            if let Some(st) = app.session.active() {
-                if ui.button("设为 300 ppi · 保留像素尺寸").clicked() {
-                    what = Some(5);
-                }
-                let count = st.doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, photocraft_doc::LayerContent::Text(_))).count();
+            if d.screen == 0 {
                 ui.horizontal(|ui| {
-                    ui.label("文字层数");
-                    if let Some(custom) = &mut d.text_count {
-                        ui.add(egui::DragValue::new(custom));
-                        if ui.button("恢复自动").clicked() {
-                            d.text_count = None;
-                        }
-                    } else if ui.button(format!("{count} · 自动")).clicked() {
-                        d.text_count = Some(count);
+                    ui.strong("PhotoCraft Studio");
+                    ui.weak(env!("PC_LAB_DATE"));
+                    if ui.button("浅色").clicked() {
+                        mode = Some(crate::theme::AppTheme::studio_light())
+                    }
+                    if ui.button("深色").clicked() {
+                        mode = Some(crate::theme::AppTheme::studio())
                     }
                 });
+                ui.add_space(5.);
+                ui.horizontal_wrapped(|ui| {
+                    for (idx, label) in ["工作台", "交付", "发牌手", "计时", "整理", "识字"].iter().enumerate() {
+                        ui.selectable_value(&mut d.screen, idx, *label);
+                    }
+                });
+                ui.separator();
             }
-            if ui.button("浏览今日归档").clicked() {
-                d.archives.clear();
-                if let Ok(day) = today()
-                    && let Ok(files) = std::fs::read_dir(Path::new(&d.dirs[1]).join(day))
-                {
-                    d.archives = files
-                        .flatten()
-                        .map(|e| e.path())
-                        .filter(|p| {
-                            p.is_file()
-                                && p.extension().and_then(|e| e.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("psd") || s.eq_ignore_ascii_case("psb"))
-                        })
-                        .collect();
-                    d.archives.sort();
+            if d.screen == 0 {
+                ui.heading("自动布局   Shift + A");
+                ui.label("选中多个图层或文字与圆角矩形，在图层面板右键创建。");
+                ui.label("在属性中切换方向、间距、内边距和对齐点。");
+                ui.add_space(10.);
+                ui.horizontal(|ui| {
+                    if ui.button("新建白色画布").clicked() {
+                        what = Some(2)
+                    }
+                    if ui.button("试用四行布局").clicked() {
+                        what = Some(3)
+                    }
+                });
+                if ui.add_enabled(app.session.active().is_some(), egui::Button::new("创建调色大师  ·  属性面板")).clicked() {
+                    what = Some(4)
                 }
-                if d.archives.is_empty() {
-                    d.message = "今天还没有归档".to_string();
+                if let Some(st) = app.session.active() {
+                    if ui.button("设为 300 ppi · 保留像素尺寸").clicked() {
+                        what = Some(5);
+                    }
+                    let count = st.doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, photocraft_doc::LayerContent::Text(_))).count();
+                    ui.horizontal(|ui| {
+                        ui.label("文字层数");
+                        if let Some(custom) = &mut d.text_count {
+                            ui.add(egui::DragValue::new(custom));
+                            if ui.button("恢复自动").clicked() {
+                                d.text_count = None;
+                            }
+                        } else if ui.button(format!("{count} · 自动")).clicked() {
+                            d.text_count = Some(count);
+                        }
+                    });
                 }
+                if ui.button("浏览今日归档").clicked() {
+                    d.archives.clear();
+                    if let Ok(day) = today()
+                        && let Ok(files) = std::fs::read_dir(Path::new(&d.dirs[1]).join(day))
+                    {
+                        d.archives = files
+                            .flatten()
+                            .map(|e| e.path())
+                            .filter(|p| {
+                                p.is_file()
+                                    && p.extension().and_then(|e| e.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("psd") || s.eq_ignore_ascii_case("psb"))
+                            })
+                            .collect();
+                        d.archives.sort();
+                    }
+                    if d.archives.is_empty() {
+                        d.message = "今天还没有归档".to_string();
+                    }
+                }
+                for path in &d.archives {
+                    ui.horizontal(|ui| {
+                        if ui.button("打开").clicked() {
+                            reopen = Some(path.clone())
+                        }
+                        if ui.button("定位").clicked() {
+                            open(path.parent().unwrap_or(path))
+                        }
+                        ui.add(egui::Label::new(path.file_name().unwrap_or_default().to_string_lossy().as_ref()).truncate())
+                            .on_hover_text(path.to_string_lossy().as_ref());
+                    });
+                }
+                ui.add_space(10.);
+                ui.label("F8 工作台   ·   F10 保存导出关闭   ·   F12 快速导出");
+                ui.separator();
+                ui.weak("PhotoCraft Studio   /   0.1   ·   PhotoCraft 0.24.6");
+                ui.collapsing("更新记录  ·  Release notes", |ui| {
+                    ui.label("自动布局与自适应按钮，组透明度选区，中西文间距和按源格式交付。");
+                    ui.label("Auto layout and adaptive buttons, group alpha selection, mixed-script spacing and source-aware export.");
+                });
+                return;
             }
-            for path in &d.archives {
-                if ui.button(path.file_name().unwrap_or_default().to_string_lossy().as_ref()).clicked() {
-                    open(path.parent().unwrap_or(path));
-                }
+            if d.screen == 5 {
+                scan = d.ocr.show(ui, app.session.active().map(|st| (st.doc.as_ref(), st.revision)));
+                return;
             }
-            ui.add_space(10.);
-            ui.label("F8 工作台   ·   F10 保存导出关闭   ·   F12 快速导出");
-            ui.separator();
-            ui.weak("PhotoCraft 0.24.6   /   Benchmark V1 · local edition");
-            ui.collapsing("更新记录  ·  Release notes", |ui| {
-                ui.label("自动布局与自适应按钮，组透明度选区，中西文间距和按源格式交付。");
-                ui.label("Auto layout and adaptive buttons, group alpha selection, mixed-script spacing and source-aware export.");
+            if d.screen == 4 {
+                review = d.desk.review(ui, app.session.active().map(|st| (st.doc.as_ref(), st.revision)));
+                return;
+            }
+            if d.screen == 2 {
+                d.desk.show(ui);
+                return;
+            }
+            if d.screen == 3 {
+                if let Some(end) = d.expiry {
+                    let left = end.saturating_duration_since(std::time::Instant::now()).as_secs();
+                    ui.heading(format!("{:02} ∶ {:02}", left / 60, left % 60));
+                    if ui.button("停止").clicked() {
+                        d.expiry = None;
+                    }
+                } else if ui.button("开始 25 分钟专注").clicked() {
+                    d.expiry = Some(std::time::Instant::now() + std::time::Duration::from_secs(1500));
+                }
+                ui.separator();
+                d.ledger(ui);
+                ui.separator();
+                d.noise(ui);
+                return;
+            }
+            ui.label(format!(
+                "快速导出 · {}  /  无源格式时使用 PNG",
+                app.session.active().and_then(|s| d.sources.get(&s.doc.id.0)).copied().unwrap_or("png").to_uppercase()
+            ));
+            ui.horizontal(|ui| {
+                if ui.button("保存导出关闭  F10").clicked() {
+                    what = Some(1)
+                }
+                if ui.button("快速导出  F12").clicked() {
+                    what = Some(0)
+                }
             });
-            return;
-        }
-        if d.screen == 5 {
-            scan = d.ocr.show(ui, app.session.active().map(|st| (st.doc.as_ref(), st.revision)));
-            return;
-        }
-        if d.screen == 4 {
-            review = d.desk.review(ui, app.session.active().map(|st| (st.doc.as_ref(), st.revision)));
-            return;
-        }
-        if d.screen == 2 {
-            d.desk.show(ui);
-            return;
-        }
-        if d.screen == 3 {
-            if let Some(end) = d.expiry {
-                let left = end.saturating_duration_since(std::time::Instant::now()).as_secs();
-                ui.heading(format!("{:02} ∶ {:02}", left / 60, left % 60));
-                if ui.button("停止").clicked() {
-                    d.expiry = None;
+            let q = ui.add(egui::Slider::new(&mut d.jpeg, 1..=100).text("JPEG 品质"));
+            if q.drag_stopped() || (q.changed() && !q.dragged()) {
+                if let Err(e) = std::fs::create_dir_all(config()).and_then(|_| std::fs::write(config().join("jpeg-quality"), d.jpeg.to_string())) {
+                    d.message = e.to_string()
                 }
-            } else if ui.button("开始 25 分钟专注").clicked() {
-                d.expiry = Some(std::time::Instant::now() + std::time::Duration::from_secs(1500));
             }
-            ui.separator();
-            d.ledger(ui);
-            ui.separator();
-            d.noise(ui);
-            return;
-        }
-        ui.label(format!(
-            "快速导出 · {}  /  无源格式时使用 PNG",
-            app.session.active().and_then(|s| d.sources.get(&s.doc.id.0)).copied().unwrap_or("png").to_uppercase()
-        ));
-        ui.horizontal(|ui| {
-            if ui.button("保存导出关闭  F10").clicked() {
-                what = Some(1)
+            ui.weak("仅影响 F10 和 F12。手动导出保留独立的设置。");
+            for (i, label) in ["成品目录", "工程归档"].iter().enumerate() {
+                ui.label(*label);
+                ui.text_edit_singleline(&mut d.dirs[i]);
             }
-            if ui.button("快速导出  F12").clicked() {
-                what = Some(0)
+            if ui.button("保存目录").clicked() {
+                d.message = match std::fs::create_dir_all(config()).and_then(|_| std::fs::write(config().join("folders.json"), json!(d.dirs).to_string())) {
+                    Ok(()) => "已保存目录".into(),
+                    Err(e) => e.to_string(),
+                };
+            }
+            if let Some(path) = &d.archive
+                && ui.button("查看最近归档").clicked()
+            {
+                open(path.parent().unwrap_or(path))
             }
         });
-        for (i, label) in ["成品目录", "工程归档"].iter().enumerate() {
-            ui.label(*label);
-            ui.text_edit_singleline(&mut d.dirs[i]);
-        }
-        if ui.button("保存目录").clicked() {
-            d.message = match std::fs::create_dir_all(config()).and_then(|_| std::fs::write(config().join("folders.json"), json!(d.dirs).to_string())) {
-                Ok(()) => "已保存目录".into(),
-                Err(e) => e.to_string(),
-            };
-        }
-        if let Some(path) = &d.archive
-            && ui.button("查看最近归档").clicked()
-        {
-            open(path.parent().unwrap_or(path))
-        }
-    });
     d.visible = visible;
+    if let Some(path) = reopen {
+        match app.open_path(&path.to_string_lossy()) {
+            Ok(warnings) => {
+                app.delivery.visible = false;
+                app.delivery.message = warnings.join(" / ");
+            }
+            Err(e) => app.delivery.message = e,
+        }
+    }
     if let Some(m) = mode {
         app.set_theme(ctx, m);
     }
@@ -349,7 +393,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
                         } else {
                             format!("{:.1} KB", meta.len() as f64 / 1024.)
                         },
-                        if d.quality == 0 { "PNG 无损" } else { "JPEG 92" }
+                        if d.quality == 0 { "PNG 无损".to_owned() } else { format!("JPEG {}", d.quality) }
                     ));
                 }
                 ui.horizontal(|ui| {
@@ -389,6 +433,18 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
             d.message.clear()
         }
     }
+    if let Some(path) = app.delivery.desk.place.take() {
+        if app.session.active().is_none() {
+            app.delivery.message = "请先打开文档".into()
+        } else if path.parent() == Some(config().join("Candidates").as_path()) && path.is_file() && !path.is_symlink() {
+            match app.run("file.placeEmbedded", json!({"path":path})) {
+                Ok(_) => app.delivery.visible = false,
+                Err(e) => app.delivery.message = e,
+            }
+        } else {
+            app.delivery.message = "候选文件不可用".into()
+        }
+    }
     if app.delivery.desk.crop {
         app.delivery.desk.crop = false;
         match extract_region(app) {
@@ -410,7 +466,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
             app.run("image.imageSize", json!({"resolution":300,"resample":"none"})).map(|_| ())
         } else if action == 4 {
             app.delivery.visible = false;
-            app.run("layer.studioMix", json!({"create":true,"values":[0,0,0,0,0,0,0,0,0]})).map(|_| ())
+            app.run("layer.studioMix", json!({"create":true,"values":[0,0,0,0,0,0,0,0,0]}))
+                .and_then(|_| crate::panel_docking::show_panel(app, "properties", Some(true)))
+                .map(|_| ())
         } else if action >= 2 {
             sample(app, action == 3)
         } else {

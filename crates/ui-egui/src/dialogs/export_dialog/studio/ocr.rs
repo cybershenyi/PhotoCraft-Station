@@ -77,6 +77,26 @@ impl Ocr {
             ui.label("画布已变更，请重新识别");
             return None;
         }
+        if self.lines.is_empty() {
+            return None;
+        }
+        ui.horizontal(|ui| {
+            if ui.button("全选").clicked() {
+                for line in &mut self.lines {
+                    line.selected = true;
+                }
+            }
+            if ui.button("反选").clicked() {
+                for line in &mut self.lines {
+                    line.selected = !line.selected;
+                }
+            }
+            if ui.button("复制全部").clicked() {
+                ui.ctx().copy_text(self.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n"));
+                self.status = "已复制全部文字".into();
+            }
+            ui.weak(format!("已选 {} / {} 行", self.lines.iter().filter(|l| l.selected).count(), self.lines.len()));
+        });
         if ui.button("复制选中行").clicked() {
             let text = self.lines.iter().filter(|l| l.selected).map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
             if !text.is_empty() {
