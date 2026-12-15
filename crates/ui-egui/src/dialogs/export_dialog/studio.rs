@@ -122,7 +122,8 @@ fn deliver(app: &mut PhotocraftApp, close: bool) -> Result<(), String> {
     app.delivery.receipt = Some(image);
     app.delivery.quality = if ext == "jpg" { 92 } else { 0 };
     app.delivery.renaming = false;
-    if result["warnings"].as_array().is_some_and(|v| !v.is_empty()) {
+    // JPEG quality is explicit in this workflow. All unexpected warnings keep the source open.
+    if result["warnings"].as_array().is_some_and(|v| v.iter().any(|w| ext != "jpg" || w.as_str() != Some("lossy compression"))) {
         return Err(format!("导出警告 · {}", result["warnings"]));
     }
     if let Some(path) = saved {
@@ -189,7 +190,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
     }
     let mut visible = d.visible;
-    egui::Window::new("PC Studio Lab   /   F8").open(&mut visible).default_width(410.).resizable(true).vscroll(true).show(ctx, |ui| {
+    egui::Window::new("PC Studio Lab   /   F8").open(&mut visible).default_width(480.).default_height(570.).resizable(true).vscroll(true).show(ctx, |ui| {
         ui.horizontal(|ui| {
             ui.strong("M1   /   01");
             ui.weak(env!("PC_LAB_DATE"));
@@ -343,7 +344,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 if let Ok(meta) = p.metadata() {
                     ui.label(format!(
                         "{}  ·  {}  ·  无个人元数据 · sRGB",
-                        crate::sizing::human_bytes(meta.len() as f64),
+                        if meta.len() >= 1_048_576 {
+                            format!("{:.2} MB", meta.len() as f64 / 1_048_576.)
+                        } else {
+                            format!("{:.1} KB", meta.len() as f64 / 1024.)
+                        },
                         if d.quality == 0 { "PNG 无损" } else { "JPEG 92" }
                     ));
                 }

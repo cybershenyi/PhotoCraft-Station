@@ -217,7 +217,12 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
         .dragging(t.session.dragging())
         // Keep time for input, presentation and compositing the rest of the scene.
         // A release rebuild retains the full default budget and the commit is untouched.
-        .styled_budget(craft::imaging::ui::transform_preview::StyledBudget { drag_ms: 6.0, min_pixels: 80_000., ..Default::default() });
+        .styled_budget({
+            let mut budget = craft::imaging::ui::transform_preview::StyledBudget::default();
+            budget.drag_ms = 6.0;
+            budget.min_pixels = 80_000.;
+            budget
+        });
     if let Some(display) = display.as_ref() {
         preview = preview.display(display);
     }
