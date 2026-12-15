@@ -131,7 +131,12 @@ fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
         && let photocraft_doc::LayerContent::Text(t) = &layer.content
     {
         let mut gap = t.paragraphs.first().map_or(0, |p| p.style.mixed_gap);
-        if ui.add(egui::DragValue::new(&mut gap).range(0..=100).prefix("中西文间距  ").suffix("%")).changed() {
+        let prefix = if ui.ctx().fonts_mut(|fonts| fonts.has_glyphs(&egui::FontId::proportional(12.), "中西文间距")) {
+            "中西文间距  "
+        } else {
+            "CJK spacing  "
+        };
+        if ui.add(egui::DragValue::new(&mut gap).range(0..=100).prefix(prefix).suffix("%")).changed() {
             let _ = app.run("type.setStyle", serde_json::json!({"mixedGap":gap}));
         }
     }
