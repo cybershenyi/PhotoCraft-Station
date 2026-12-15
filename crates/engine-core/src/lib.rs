@@ -335,6 +335,8 @@ pub struct Session {
     /// [`photocraft_raster::spill::epoch`] when History's byte limits were last applied: a
     /// scratch disk that pauses or resumes changes the limit ([`Session::sync_scratch_state`]).
     scratch_epoch: u64,
+    /// A layout also moved siblings, so the initiating tool's own pixel hint is incomplete.
+    layout_reflowed: bool,
     /// The document before the latest [`Session::edit`] of the running command, which
     /// [`Session::hint_damage`] checks a hint against. Set by `edit`, taken by `hint_damage`,
     /// dropped when the command ends. Debug and test builds only.

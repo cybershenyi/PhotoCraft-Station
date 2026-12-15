@@ -83,6 +83,7 @@ fn button(l: &Layer) -> Option<(usize, usize)> {
     }
 }
 pub(crate) fn init(g: &mut Layer) -> Result<()> {
+    g.label = photocraft_doc::LabelColor::Blue;
     let pair = button(g);
     let c = g.children_mut().ok_or_else(|| EngineError::Other("Expected group".into()))?;
     let mut boxes: Vec<_> = c.iter().filter_map(bounds).collect();
@@ -112,6 +113,18 @@ pub(crate) fn init(g: &mut Layer) -> Result<()> {
     };
     let v = span(true) >= span(false);
     f.vertical = v;
+    // Infer cross-axis alignment from the nearest common edge or centre.
+    // Double coordinates keep half-pixel centres exact. Favour centre on ties.
+    let spread = |a: i32| {
+        let mut range = (i64::MAX, i64::MIN);
+        for r in &boxes {
+            let pos = i64::from(start(*r, !v)) * (2 - i64::from(a)) + i64::from(end(*r, !v)) * i64::from(a);
+            range.0 = range.0.min(pos);
+            range.1 = range.1.max(pos);
+        }
+        range.1 - range.0
+    };
+    f.align[usize::from(!v)] = [1, 0, 2].into_iter().min_by_key(|&a| spread(a)).unwrap_or(1);
     let text_align = |l: &Layer| {
         if let LayerContent::Text(t) = &l.content {
             Some(match t.paragraphs.first().map(|p| p.style.align).unwrap_or_default() {
@@ -136,7 +149,7 @@ pub(crate) fn init(g: &mut Layer) -> Result<()> {
     let mut gaps: Vec<_> = boxes.windows(2).map(|p| start(p[1], v).saturating_sub(end(p[0], v)).max(0)).collect();
     gaps.sort_unstable();
     let mid = gaps.len() / 2;
-    f.gap = (gaps[mid] + gaps[(gaps.len() - 1) / 2]) / 2;
+    f.gap = gaps[mid].midpoint(gaps[(gaps.len() - 1) / 2]).min(100000);
     f.write(g)
 }
 pub fn parent(doc: &Document, id: LayerId) -> Option<&Layer> {
@@ -218,11 +231,12 @@ fn layout(doc: &Document, g: &mut Layer, old: Option<&Layer>, f: Flow) {
         at += extent(r, v) + f.gap;
     }
 }
-pub fn reflow(before: &Document, doc: &mut Document) {
-    fn visit(before: &Document, layers: &mut [Layer]) {
+pub fn reflow(before: &Document, doc: &mut Document) -> bool {
+    fn visit(before: &Document, layers: &mut [Layer]) -> bool {
+        let mut reflowed = false;
         for g in layers.iter_mut().filter(|l| l.is_group()) {
             if let Some(children) = g.children_mut() {
-                visit(before, children)
+                reflowed |= visit(before, children);
             }
             let Some(f) = settings(g) else { continue };
             let old = before.layer(g.id);
@@ -250,9 +264,11 @@ pub fn reflow(before: &Document, doc: &mut Document) {
                 }
             }
             layout(before, g, old, f);
+            reflowed = true;
         }
+        reflowed
     }
-    visit(before, &mut doc.layers);
+    visit(before, &mut doc.layers)
 }
 
 /// A pass-through stack uses native adjustment records, including after PSD round trips.

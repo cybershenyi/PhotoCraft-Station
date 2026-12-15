@@ -314,7 +314,7 @@ impl Session {
         let mut doc = (*before).clone();
         let mut active = st.active_layer;
         let r = f(&mut doc, &mut active)?;
-        crate::flow::reflow(&before,&mut doc);
+        let reflowed = crate::flow::reflow(&before, &mut doc);
         if let Some(restrict) = restrict {
             channel_cmds::restrict_to_color(&before, &mut doc, restrict.layer, restrict.colors)?;
         }
@@ -397,6 +397,7 @@ impl Session {
         st.bump_revision(keep_clean);
         st.last_damage = damage;
         st.record_damage();
+        self.layout_reflowed = reflowed;
         self.samplers_removed += samplers_removed;
         #[cfg(any(test, debug_assertions))]
         {
@@ -418,6 +419,11 @@ impl Session {
     /// dab's soft ring and shadow. In debug and test builds, a hint that misses a tile the edit
     /// changed is counted in [`Session::damage_misses`] and logged; it never panics.
     pub fn hint_damage(&mut self, rect: photocraft_geom::Rect) {
+        // Keep step_damage for the complete transaction. A type edit, for
+        // example, does not know about the rectangle resized behind it.
+        if self.layout_reflowed {
+            return;
+        }
         #[cfg(any(test, debug_assertions))]
         if let Some(before) = self.hint_before.take()
             && let Some(st) = self.active()

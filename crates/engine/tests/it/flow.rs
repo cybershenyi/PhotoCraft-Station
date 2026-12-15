@@ -116,3 +116,20 @@ fn name_review_is_atomic_and_revision_bound() {
     assert!(s.undo());
     assert_ne!(s.active().unwrap().doc.layer(b).unwrap().name, "two");
 }
+
+#[test]
+fn button_repaints_outside_the_text_tiles() {
+    let mut s = doc();
+    let back = add(&mut s, 225, 40, 360);
+    let word = LayerId(s.execute("type.create", json!({"text":"Go","x":389,"y":78,"size":22})).unwrap()["layer"].as_u64().unwrap());
+    layout(&mut s, &[back, word]);
+    for label in ["Go to next page", "Go"] {
+        let old = geom(&s, back);
+        s.execute("type.edit", json!({"layer":word.0,"text":label})).unwrap();
+        let new = geom(&s, back);
+        assert_ne!(old, new);
+        if let Some(r) = s.active().unwrap().last_damage {
+            assert!(r.x0 <= old[0].min(new[0]) && r.x1 >= old[2].max(new[2]), "incomplete damage {r:?}");
+        }
+    }
+}
