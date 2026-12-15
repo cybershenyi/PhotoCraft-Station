@@ -171,6 +171,7 @@ pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
     // load their values, as ⌘-clicking them does.
     let luminosity = composite_luminosity(s, p, cmd)?;
     let src = resolve_source(s, p, cmd, true)?;
+    let group_alpha = p["groupAlpha"] == true;
     // A Selected Areas alpha stores the gray it shows, black where selected (#17641). The
     // conversion is its own inverse, so it commutes with `invert`.
     let source = &s.documents()[doc_index(s, p, "document")?];
@@ -225,6 +226,7 @@ pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let mut plane = match luminosity.map(|l| l.gray(cmd)).transpose()?.flatten() {
                 Some(plane) => plane,
+                None if group_alpha => src.group_alpha()?,
                 None => src.planes(cmd)?.into_iter().next().ok_or_else(|| bad(cmd, "the channel has no pixels"))?,
             };
             if let Some(ch) = alpha.and_then(|i| source_doc.channels.get(i)) {

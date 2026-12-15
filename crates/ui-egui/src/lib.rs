@@ -323,6 +323,8 @@ pub use tools::vector_ui;
 type InfoSampleKey = (DocId, i32, i32, u64, u32, u32);
 
 pub struct PhotocraftApp {
+    #[cfg(target_os = "macos")]
+    delivery: export_dialog::studio::Delivery,
     pub session: Session,
     pub ui: UiState,
     pub services: Services,

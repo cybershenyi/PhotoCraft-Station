@@ -99,6 +99,11 @@ pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool
         v.push(Some((tl!("Artboard from Layers…"), "layer.new.artboardFromLayers")));
         return v;
     }
+    if multi {
+        let mut rows = if group_row_menu(l, multi, selection_has_group) { multi_group_entries() } else { entries(l, true, has_selection) };
+        rows.insert(0, Some((tl!("Auto Layout"), "layer.flow")));
+        return rows;
+    }
     if group_row_menu(l, multi, selection_has_group) {
         return if multi { multi_group_entries() } else { group_entries(l) };
     }

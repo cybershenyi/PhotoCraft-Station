@@ -355,7 +355,13 @@ fn apply_event(app: &mut PhotocraftApp, event: ActionsEvent) -> Result<(), Strin
             let targets = set_actions(app, &set);
             play_and_report(app, &targets, 0);
         }
-        ActionsEvent::BeginRecording { into, .. } => begin_recording(app, into),
+        ActionsEvent::BeginRecording { into, .. } => {
+            let resume = match app.ui.actions.panel.selected.as_ref() {
+                Some(ActionSelection::Step(i, n)) if app.session.actions().list.action(*i).is_some_and(|a| a.steps.len() == *n + 1) => Some(*i),
+                _ => None,
+            };
+            begin_recording(app, into.or(resume));
+        }
         ActionsEvent::NewAction => begin_recording(app, None),
         ActionsEvent::StopRecording => {
             if !playback::stop(app) && app.session.recording.target.is_some() {

@@ -11,6 +11,8 @@ select.rect
 layer.new.layer
 layer.new.group
 layer.groupLayers
+layer.reviewNames
+layer.studioMix
 layer.flow
 layer.flowSettings
 layer.duplicate

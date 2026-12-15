@@ -250,3 +250,109 @@ pub fn reflow(before: &Document, doc: &mut Document) {
     }
     visit(before, &mut doc.layers);
 }
+
+/// A pass-through stack uses native adjustment records, including after PSD round trips.
+pub fn mixer(layer: &Layer) -> Option<[f32; 9]> {
+    use photocraft_doc::Adjustment::*;
+    let [a, b, c] = layer.children()? else { return None };
+    let LayerContent::Adjustment(Vibrance { temperature, tint, vibrance, saturation, .. }) = &a.content else { return None };
+    let LayerContent::Adjustment(HueSaturation { hue, saturation: second, lightness, .. }) = &b.content else { return None };
+    let LayerContent::Adjustment(BrightnessContrast { brightness, contrast, .. }) = &c.content else { return None };
+    Some([*temperature, *tint, *vibrance, *saturation, *hue, *second, *lightness, *brightness, *contrast])
+}
+pub fn mix(s: &mut Session, p: &Value) -> Result<Value> {
+    use photocraft_doc::Adjustment::*;
+    let values: [f32; 9] = serde_json::from_value(p["values"].clone()).map_err(|_| EngineError::Other("Expected nine controls".into()))?;
+    for (n, v) in values.iter().enumerate() {
+        let (a, b) = match n {
+            4 => (-180., 180.),
+            7 => (-150., 150.),
+            8 => (-50., 100.),
+            _ => (-100., 100.),
+        };
+        if !(a..=b).contains(v) {
+            return Err(EngineError::Other("Value outside mixer range".into()));
+        }
+    }
+    let [temperature, tint, vibrance, saturation, hue, second, lightness, brightness, contrast] = values;
+    let id = s.edit("Color mixer", |doc, active| {
+        if p["create"] == true {
+            if doc.max_group_depth() > 80 {
+                return Err(EngineError::Other("Too many nested groups".into()));
+            }
+            let group = Layer::group(
+                "调色大师",
+                vec![
+                    Layer::new("白平衡与自然饱和度", LayerContent::Adjustment(Vibrance { temperature, tint, vibrance, saturation, use_legacy: false })),
+                    Layer::new(
+                        "色相与饱和度",
+                        LayerContent::Adjustment(HueSaturation {
+                            hue,
+                            saturation: second,
+                            lightness,
+                            colorize: false,
+                            ranges: photocraft_doc::adjust::HueRange::defaults(),
+                        }),
+                    ),
+                    Layer::new("亮度与对比度", LayerContent::Adjustment(BrightnessContrast { brightness, contrast, legacy: false })),
+                ],
+            );
+            let id = doc.insert_above(*active, group);
+            *active = Some(id);
+            return Ok(id);
+        }
+        let id = active.ok_or(EngineError::NoDocument)?;
+        let group = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+        if mixer(group).is_none() || group.locks.all {
+            return Err(EngineError::Other("Select an editable mixer".into()));
+        }
+        for l in group.children_mut().into_iter().flatten() {
+            if l.locks.all {
+                return Err(EngineError::Other("Adjustment is locked".into()));
+            }
+            match &mut l.content {
+                LayerContent::Adjustment(Vibrance { temperature: a, tint: b, vibrance: c, saturation: d, .. }) => {
+                    *a = temperature;
+                    *b = tint;
+                    *c = vibrance;
+                    *d = saturation;
+                }
+                LayerContent::Adjustment(HueSaturation { hue: a, saturation: b, lightness: c, .. }) => {
+                    *a = hue;
+                    *b = second;
+                    *c = lightness;
+                }
+                LayerContent::Adjustment(BrightnessContrast { brightness: a, contrast: b, .. }) => {
+                    *a = brightness;
+                    *b = contrast;
+                }
+                _ => {}
+            }
+        }
+        Ok(id)
+    })?;
+    Ok(json!({"layer":id.0}))
+}
+
+/// Only existing, unlocked layers in this exact revision may be renamed.
+pub fn apply_names(s: &mut Session, p: &Value) -> Result<Value> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    if p["doc"].as_u64() != Some(st.doc.id.0) || p["revision"].as_u64() != Some(st.revision) {
+        return Err(EngineError::Other("Document changed. Review again.".into()));
+    }
+    let changes: Vec<(u64, String, String)> = serde_json::from_value(p["changes"].clone()).map_err(|_| EngineError::Other("Invalid rename list".into()))?;
+    if changes.is_empty() || changes.len() > 1024 {
+        return Err(EngineError::Other("Invalid number of changes".into()));
+    }
+    s.edit("Review layer names", |doc, _| {
+        for (id, old, new) in &changes {
+            let l = doc.layer_mut(LayerId(*id)).ok_or(EngineError::NoLayer(LayerId(*id)))?;
+            if l.locks.all || &l.name != old || new.trim().is_empty() || new.chars().count() > 100 || new.chars().any(char::is_control) {
+                return Err(EngineError::Other("Check the proposed names and layer locks".into()));
+            }
+            l.name = new.trim().to_string();
+        }
+        Ok(())
+    })?;
+    Ok(json!({"count":changes.len()}))
+}

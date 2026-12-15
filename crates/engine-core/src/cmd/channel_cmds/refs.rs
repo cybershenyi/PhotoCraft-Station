@@ -207,17 +207,7 @@ fn ref_planes(doc: &Document, layer: Option<LayerId>, active: Option<LayerId>, r
                             .map(|p| p[3])
                             .collect(),
                     ],
-                    LayerContent::Group(_) => {
-                        crate::allocation::check_dense(area,20,"loading group coverage")?;
-                        let mut isolated=doc.clone();
-                        isolated.layers.clear();
-                        let mut target=l.clone();
-                        target.visible=true;
-                        target.clipped=false;
-                        isolated.layers.push(target);
-                        vec![photocraft_compose::render(&isolated,area).px.iter().map(|p|p[3]).collect()]
-                    },
-                    // Adjustment and fill layers cover the whole canvas.
+                    // Groups, adjustment and fill layers cover the whole canvas.
                     _ => vec![vec![1.0; area.width() as usize * area.height() as usize]],
                 },
             }
@@ -356,6 +346,25 @@ pub(super) fn resolve_source(s: &Session, p: &Value, cmd: &str, gray: bool) -> R
 }
 
 impl ResolvedSource {
+    /// Explicit opt-in for the Layers widget. ATN channel calculations retain their legacy inputs.
+    pub(super) fn group_alpha(&self) -> Result<Vec<f32>> {
+        let id = self.layer.or(self.active).ok_or_else(|| EngineError::Other("Select a group".into()))?;
+        let doc = &*self.doc;
+        let target = doc.layer(id).filter(|l| l.is_group()).ok_or(EngineError::NoLayer(id))?;
+        if self.r != ChanRef::Transparency || self.merged_transparency || self.invert {
+            return Err(EngineError::Other("Expected group transparency".into()));
+        }
+        let area = doc.bounds();
+        crate::allocation::check_dense(area, 20, "loading group coverage")?;
+        let mut isolated = doc.clone();
+        let mut layer = target.clone();
+        layer.visible = true;
+        layer.clipped = false;
+        isolated.layers.clear();
+        isolated.layers.push(layer);
+        Ok(photocraft_compose::render(&isolated, area).px.iter().map(|p| p[3]).collect())
+    }
+
     /// A layer's transparency over only the part of the canvas it can cover, as `(band, plane)`:
     /// the plane is the layer's alpha inside `band` and the layer is transparent outside it.
     /// `None` when the source is not one layer's own transparency with a transparent default

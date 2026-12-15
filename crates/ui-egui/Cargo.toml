@@ -78,6 +78,9 @@ robius-share = "=0.3.0"
 # Safe physical display dimensions for View > Actual Size. Both are already in the lockfile.
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "=0.23.2"
+security-framework = "3.7"
+ureq = "3.5"
+image = { workspace = true, features = ["webp","png","jpeg"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "=0.13.2", features = ["randr"] }

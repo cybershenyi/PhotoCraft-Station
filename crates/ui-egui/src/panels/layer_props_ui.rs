@@ -217,6 +217,101 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
 /// Actions, all with the same collapsible headers (#155). `components`: the Transform of selected path components is
 /// already shown, in place of the layer's.
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool) {
+    if let Some(mut v) = photocraft_engine::flow::mixer(layer) {
+        ui.strong("调色大师");
+        let old = v;
+        let key = egui::Id::unique(("mix", layer.id.0));
+        let mut epoch = ui.ctx().data_mut(|d| d.get_temp::<u64>(key).unwrap_or(0));
+        let mut finish = false;
+        for (i, name) in ["色温", "色调", "自然饱和度", "饱和度", "色相", "饱和度 II", "明度", "亮度", "对比度"].iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.add_sized([70., 18.], egui::Label::new(*name));
+                let range = match i {
+                    4 => -180.0..=180.0,
+                    7 => -150.0..=150.0,
+                    8 => -50.0..=100.0,
+                    _ => -100.0..=100.0,
+                };
+                ui.vertical(|ui| {
+                    let response = ui.add(egui::Slider::new(&mut v[i], range).integer().show_value(false));
+                    finish |= response.drag_stopped() || (response.changed() && !response.dragged());
+                    let colors: &[[u8; 3]] = match i {
+                        0 => &[[46, 115, 245], [248, 203, 62]],
+                        1 => &[[61, 190, 92], [209, 68, 201]],
+                        4 => &[[0, 215, 220], [65, 82, 250], [218, 71, 210], [235, 55, 44], [240, 217, 55], [62, 207, 96], [0, 215, 220]],
+                        2 | 3 | 5 => &[[135, 135, 135], [248, 76, 50]],
+                        _ => &[[32, 32, 32], [235, 235, 235]],
+                    };
+                    let r = response.rect;
+                    for n in 0..50 {
+                        let t = n as f32 / 50. * (colors.len() - 1) as f32;
+                        let j = t as usize;
+                        let [a, b, c] = std::array::from_fn(|ch| egui::lerp(colors[j][ch] as f32..=colors[j + 1][ch] as f32, t.fract()) as u8);
+                        ui.painter().line_segment(
+                            [r.left_bottom() + egui::vec2(n as f32 * r.width() / 50., 0.), r.left_bottom() + egui::vec2((n + 1) as f32 * r.width() / 50., 0.)],
+                            egui::Stroke::new(2., egui::Color32::from_rgb(a, b, c)),
+                        );
+                    }
+                });
+                let r = ui.add(egui::DragValue::new(&mut v[i]).speed(1.).max_decimals(0));
+                finish |= r.drag_stopped() || r.lost_focus();
+            });
+        }
+        if ui.button("重置调整").clicked() {
+            v = [0.; 9];
+            finish = true;
+        }
+        if old != v {
+            let _ = app.run("layer.studioMix", serde_json::json!({"values":v,"coalesce":format!("mix-{}-{epoch}",layer.id.0)}));
+        }
+        if finish {
+            epoch += 1;
+            ui.ctx().data_mut(|d| d.insert_temp(key, epoch));
+        }
+        return;
+    }
+    if let Some(mut f) = photocraft_engine::flow::settings(layer) {
+        let old = f;
+        ui.strong(if f.button { "自适应按钮" } else { "自动布局" });
+        if !f.button {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut f.vertical, false, "横向");
+                ui.selectable_value(&mut f.vertical, true, "纵向");
+                ui.add(egui::DragValue::new(&mut f.gap).prefix("间距 ").range(0..=100000));
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                for y in 0..3 {
+                    ui.horizontal(|ui| {
+                        for x in 0..3 {
+                            let pos = [x, y];
+                            let label = format!("{}{}", ["上", "中", "下"][y as usize], ["左", "中", "右"][x as usize]);
+                            if ui.selectable_label(f.align == pos, if f.align == pos { "●" } else { "·" }).on_hover_text(label).clicked() {
+                                f.align = pos
+                            }
+                        }
+                    });
+                }
+            });
+            ui.vertical(|ui| {
+                ui.label("内边距");
+                for row in 0..2 {
+                    ui.horizontal(|ui| {
+                        for i in row * 2..row * 2 + 2 {
+                            ui.add(egui::DragValue::new(&mut f.pad[i]).prefix(["左 ", "上 ", "右 ", "下 "][i]).range(0..=100000));
+                        }
+                    });
+                }
+            });
+        });
+        if f != old
+            && let Ok(params) = serde_json::to_value(f)
+        {
+            run(app, "layer.flowSettings", params);
+        }
+        ui.separator();
+    }
     if !components && let Some(s) = layer.surface() {
         let bb = frame(layer, app.layer_frame_bounds(layer, s));
         transform_section(app, ui, layer, bb);

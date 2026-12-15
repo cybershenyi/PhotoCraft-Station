@@ -26,7 +26,7 @@ impl Default for Runtime {
     fn default() -> Self {
         Self {
             #[cfg(not(target_arch = "wasm32"))]
-            updater: stable_updater(crate::os_window::selected_identity(), || {
+            updater: stable_updater(if cfg!(target_os = "macos") { None } else { crate::os_window::selected_identity() }, || {
                 craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION)
             }),
             #[cfg(not(target_arch = "wasm32"))]

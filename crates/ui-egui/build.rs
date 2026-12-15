@@ -19,6 +19,8 @@ use std::fmt::Write as _;
 use serde_json::Value;
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=PC_LAB_DATE");
+    println!("cargo:rustc-env=PC_LAB_DATE={}", std::env::var("PC_LAB_DATE").unwrap_or_else(|_| "Development".into()));
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contributors");
     let json = read(&dir.join("contributors.json"), "the About window shows no contributors", |t| serde_json::from_str::<Value>(t).map_err(|e| e.to_string()))
         .unwrap_or(Value::Null);

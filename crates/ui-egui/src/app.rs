@@ -48,6 +48,8 @@ impl PhotocraftApp {
         let framework = framework::Framework::new(services.files.clone());
         let pen_feed = stylus::StylusFeed::of(&ctx);
         let mut app = Self {
+            #[cfg(target_os = "macos")]
+            delivery: Default::default(),
             session,
             ui: UiState::default(),
             services,
@@ -321,6 +323,8 @@ impl eframe::App for PhotocraftApp {
     /// Drain the platform's tablet reader (WinTab, Wayland) before the frame's input is processed.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let frame_start = gpu_canvas::now_ms();
+        #[cfg(target_os = "macos")]
+        crate::export_dialog::studio::keys(self, ctx, raw_input);
         let brush_repeats = crate::shortcut_dispatch::brush_shortcut_repeats(self, raw_input);
         self.framework_before_input_with_repeat(ctx, brush_repeats);
         #[cfg(not(target_arch = "wasm32"))]
@@ -369,6 +373,8 @@ impl eframe::App for PhotocraftApp {
             self.ui.status_error = true;
         }
         self.ui_frame(ui, frame);
+        #[cfg(target_os = "macos")]
+        crate::export_dialog::studio::show(self, ui.ctx());
     }
 }
 

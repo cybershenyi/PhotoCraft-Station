@@ -62,9 +62,20 @@ fn creation() -> Vec<CommandSpec> {
             crate::layer_multi_cmds::can_group_layers,
             crate::layer_multi_cmds::group_layers
         ),
-        cmd!("layer.flow","Auto Layout",["Layer"],Some("Shift+A"),"{}",crate::layer_multi_cmds::can_group_layers,
-            |s,_|crate::layer_multi_cmds::group_layers(s,&json!({"name":"自动布局","flow":true}))),
-        cmd!("layer.flowSettings","Layout Settings",["Layer"],None,r#"{"vertical":bool,"gap":int,"align":array,"pad":array,"button":bool}"#,has_layer,crate::flow::configure),
+        cmd!("layer.reviewNames", "Review Names", ["Layer"], None, r#"{"doc":uint,"revision":uint,"changes":array}"#, has_doc, crate::flow::apply_names),
+        cmd!("layer.studioMix", "Color Mixer", ["Layer"], None, r#"{"values":array,"create":bool}"#, has_doc, crate::flow::mix),
+        cmd!("layer.flow", "Auto Layout", ["Layer"], Some("Shift+A"), "{}", crate::layer_multi_cmds::can_group_layers, |s, _| {
+            crate::layer_multi_cmds::group_layers(s, &json!({"name":"自动布局","flow":true}))
+        }),
+        cmd!(
+            "layer.flowSettings",
+            "Layout Settings",
+            ["Layer"],
+            None,
+            r#"{"vertical":bool,"gap":int,"align":array,"pad":array,"button":bool}"#,
+            has_layer,
+            crate::flow::configure
+        ),
     ]
 }
 

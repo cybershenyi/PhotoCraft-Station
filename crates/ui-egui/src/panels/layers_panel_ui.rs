@@ -153,6 +153,7 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         // Duplicate Layer… opens the Duplicate Layer dialog, like Layer › Duplicate Layer… (#14615).
         command(DUPLICATE),
         command("layer.new.groupFromLayers"),
+        command("layer.flow"),
     ]);
     // Ungroup Layers, exports, Merge, Merge Visible and Create/Release Clipping Mask (#18480).
     if group_active {

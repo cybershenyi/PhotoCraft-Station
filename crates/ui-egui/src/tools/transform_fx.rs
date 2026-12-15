@@ -122,9 +122,9 @@ fn compose(doc: &Document, work: &Layer, plan: &StylePlan, content: &StyledConte
     if content.texels.len() != content_rect.width() as usize * content_rect.height() as usize {
         return None;
     }
-    let content = Buffer { rect: content_rect, px: content.texels.clone() };
+
     let bounds = rect(plan.bounds);
-    let shape: Vec<f32> = content.px.iter().map(|p| p[3]).collect();
+    let shape: Vec<f32> = content.texels.iter().map(|p| p[3]).collect();
     let anchor = work.effects.reference.unwrap_or((f64::from(bounds.x0), f64::from(bounds.y0)));
     let maps = effects::build_maps(work, shape, content_rect, &doc.global_light, &TextureCtx { rect: content_rect, patterns: &doc.patterns, anchor });
     // The maps hold what every pixel needs of its surroundings, so the style is laid over the
@@ -136,7 +136,7 @@ fn compose(doc: &Document, work: &Layer, plan: &StylePlan, content: &StyledConte
         let y0 = shown.y0.saturating_add((i * BAND_ROWS) as i32);
         let band = Rect::new(shown.x0, y0, shown.x1, y0.saturating_add((px.len() / width.max(1)) as i32));
         let mut over = Buffer::transparent(band);
-        effects::composite_with_effects(work, &crop(&content, band), &mut over, &maps, bounds, &doc.patterns);
+        effects::composite_with_effects(work, &crop(&content.texels, content_rect, band), &mut over, &maps, bounds, &doc.patterns);
         // Copied, not moved out, so `over` hands its band back to the scratch pool on drop.
         for (o, p) in px.iter_mut().zip(over.px.iter().copied()) {
             *o = p;
@@ -149,17 +149,17 @@ fn compose(doc: &Document, work: &Layer, plan: &StylePlan, content: &StyledConte
 const BAND_ROWS: usize = 64;
 
 /// `rect` of `buf` (transparent where `buf` doesn't reach).
-fn crop(buf: &Buffer, rect: Rect) -> Buffer {
+fn crop(src_pixels: &[[f32; 4]], src_rect: Rect, rect: Rect) -> Buffer {
     let mut out = Buffer::transparent(rect);
-    let part = rect.intersect(&buf.rect);
+    let part = rect.intersect(&src_rect);
     if part.is_empty() {
         return out;
     }
-    let (sw, dw, n) = (buf.rect.width() as usize, rect.width() as usize, part.width() as usize);
+    let (sw, dw, n) = (src_rect.width() as usize, rect.width() as usize, part.width() as usize);
     for y in part.y0..part.y1 {
-        let s0 = (y - buf.rect.y0) as usize * sw + (part.x0 - buf.rect.x0) as usize;
+        let s0 = (y - src_rect.y0) as usize * sw + (part.x0 - src_rect.x0) as usize;
         let d0 = (y - rect.y0) as usize * dw + (part.x0 - rect.x0) as usize;
-        if let (Some(src), Some(dst)) = (buf.px.get(s0..s0 + n), out.px.get_mut(d0..d0 + n)) {
+        if let (Some(src), Some(dst)) = (src_pixels.get(s0..s0 + n), out.px.get_mut(d0..d0 + n)) {
             dst.copy_from_slice(src);
         }
     }
@@ -350,7 +350,7 @@ mod tests {
         let anchor = (f64::from(bounds.x0), f64::from(bounds.y0));
         let maps = effects::build_maps(&work, shape, content_rect, &doc.global_light, &TextureCtx { rect: content_rect, patterns: &doc.patterns, anchor });
         let mut whole = Buffer::transparent(shown);
-        effects::composite_with_effects(&work, &crop(&content, shown), &mut whole, &maps, bounds, &doc.patterns);
+        effects::composite_with_effects(&work, &crop(&content.px, content.rect, shown), &mut whole, &maps, bounds, &doc.patterns);
         assert!(banded.pixels == image(&whole).pixels, "banded and whole composites differ");
         assert!(banded.pixels.iter().any(|p| is(*p, RED)) && banded.pixels.iter().any(|p| is(*p, GREEN)) && banded.pixels.iter().any(|p| is(*p, FILL)));
     }

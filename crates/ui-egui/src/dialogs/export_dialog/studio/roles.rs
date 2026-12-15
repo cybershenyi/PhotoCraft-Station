@@ -1,0 +1,20 @@
+// Original junior portraits supplied in Benchmark V1.
+pub(super) const PORTRAITS: &[(&str, &[u8])] = &[
+    ("baidu", include_bytes!("roles/baidu-junior.webp")),
+    ("claude", include_bytes!("roles/claude-junior.webp")),
+    ("deepseek", include_bytes!("roles/deepseek-junior.webp")),
+    ("deepseek-rice", include_bytes!("roles/deepseek-rice-junior.webp")),
+    ("flux", include_bytes!("roles/flux-junior.webp")),
+    ("gemini", include_bytes!("roles/gemini-junior.webp")),
+    ("glm", include_bytes!("roles/glm-junior.webp")),
+    ("grok", include_bytes!("roles/grok-junior.webp")),
+    ("hunyuan", include_bytes!("roles/hunyuan-junior.webp")),
+    ("kimi", include_bytes!("roles/kimi-junior.webp")),
+    ("mimo", include_bytes!("roles/mimo-junior.webp")),
+    ("minimax", include_bytes!("roles/minimax-junior.webp")),
+    ("openai", include_bytes!("roles/openai-junior.webp")),
+    ("original-seed", include_bytes!("roles/original-seed-junior.webp")),
+    ("qwen", include_bytes!("roles/qwen-junior.webp")),
+    ("relay", include_bytes!("roles/relay-junior.webp")),
+    ("seed", include_bytes!("roles/seed-junior.webp")),
+];

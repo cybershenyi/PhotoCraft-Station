@@ -127,6 +127,14 @@ fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     // PhotoCraft's layout does not hyphenate (#6710): the check box stays hidden.
     let out = ParagraphControls::new(tl!("Paragraph"), &shown).unit(unit).point_text(values::point_text(app)).vertical(vertical).hyphenate(false).show(ui);
     values::apply_paragraph_events(app, &out.edits);
+    if let Some(layer) = app.session.active().and_then(|st| st.doc.layer(st.active_layer?))
+        && let photocraft_doc::LayerContent::Text(t) = &layer.content
+    {
+        let mut gap = t.paragraphs.first().map_or(0, |p| p.style.mixed_gap);
+        if ui.add(egui::DragValue::new(&mut gap).range(0..=100).prefix("中西文间距  ").suffix("%")).changed() {
+            let _ = app.run("type.setStyle", serde_json::json!({"mixedGap":gap}));
+        }
+    }
 }
 
 /// Type Options: anti-aliasing and orientation of the whole layer (the Type menu's commands).

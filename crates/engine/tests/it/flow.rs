@@ -61,7 +61,7 @@ fn alpha_from_children_and_step_resume() {
     let a = add(&mut s, 70, 40, 90);
     let b = add(&mut s, 70, 130, 90);
     let g = layout(&mut s, &[a, b]);
-    s.execute("select.loadSelection", json!({"channel":"transparency","layer":g.0})).unwrap();
+    s.execute("select.loadSelection", json!({"channel":"transparency","layer":g.0,"groupAlpha":true})).unwrap();
     let mask = s.active().unwrap().doc.selection.as_ref().unwrap();
     assert!(mask.sample_channel(90, 80, 0) > 0.99);
     assert_eq!(mask.sample_channel(90, 115, 0), 0.);
@@ -89,4 +89,30 @@ fn han_boundary_spacing() {
     assert!((57..=63).contains(&inc), "expected 5 gaps of 12px, got {inc}");
     assert!(s.undo());
     assert_eq!(width(&s), old);
+}
+#[test]
+fn mixer_gesture() {
+    let mut s = doc();
+    let g = LayerId(s.execute("layer.studioMix", json!({"create":true,"values":[0,0,0,0,0,0,0,0,0]})).unwrap()["layer"].as_u64().unwrap());
+    for v in [15, 35, 55] {
+        s.execute("layer.studioMix", json!({"values":[v,0,0,0,0,0,0,0,0],"coalesce":"drag-1"})).unwrap();
+    }
+    let temp = |s: &Session| photocraft_engine::flow::mixer(s.active().unwrap().doc.layer(g).unwrap()).unwrap()[0];
+    assert_eq!(temp(&s), 55.);
+    assert!(s.undo());
+    assert_eq!(temp(&s), 0.);
+}
+#[test]
+fn name_review_is_atomic_and_revision_bound() {
+    let mut s = doc();
+    let a = add(&mut s, 50, 30, 60);
+    let b = add(&mut s, 120, 30, 60);
+    let st = s.active().unwrap();
+    let params =
+        json!({"doc":st.doc.id.0,"revision":st.revision,"changes":[[a.0,st.doc.layer(a).unwrap().name,"one"],[b.0,st.doc.layer(b).unwrap().name,"two"]]});
+    s.execute("layer.reviewNames", params.clone()).unwrap();
+    assert_eq!(s.active().unwrap().doc.layer(a).unwrap().name, "one");
+    assert!(s.execute("layer.reviewNames", params).is_err());
+    assert!(s.undo());
+    assert_ne!(s.active().unwrap().doc.layer(b).unwrap().name, "two");
 }
