@@ -214,7 +214,10 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
         .opacity(pv.opacity)
         .nearest(t.session.interpolation() == Interpolation::NearestNeighbor)
         .clip(canvas)
-        .dragging(t.session.dragging());
+        .dragging(t.session.dragging())
+        // Keep time for input, presentation and compositing the rest of the scene.
+        // A release rebuild retains the full default budget and the commit is untouched.
+        .styled_budget(craft::imaging::ui::transform_preview::StyledBudget { drag_ms: 6.0, min_pixels: 80_000., ..Default::default() });
     if let Some(display) = display.as_ref() {
         preview = preview.display(display);
     }

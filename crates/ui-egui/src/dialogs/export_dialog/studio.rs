@@ -16,6 +16,12 @@ pub(crate) struct Delivery {
     minutes: u32,
     bills: Vec<(String, String, f64, u32)>,
     task: String,
+    ambience: Option<std::process::Child>,
+    gains: [f32; 3],
+    day: String,
+    editing: Option<usize>,
+    text_count: Option<usize>,
+    archives: Vec<PathBuf>,
 
     sources: HashMap<u64, &'static str>,
     receipt: Option<PathBuf>,
@@ -217,6 +223,47 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
             if ui.add_enabled(app.session.active().is_some(), egui::Button::new("创建调色大师  ·  属性面板")).clicked() {
                 what = Some(4)
             }
+            if let Some(st) = app.session.active() {
+                if ui.button("设为 300 ppi · 保留像素尺寸").clicked() {
+                    what = Some(5);
+                }
+                let count = st.doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, photocraft_doc::LayerContent::Text(_))).count();
+                ui.horizontal(|ui| {
+                    ui.label("文字层数");
+                    if let Some(custom) = &mut d.text_count {
+                        ui.add(egui::DragValue::new(custom));
+                        if ui.button("恢复自动").clicked() {
+                            d.text_count = None;
+                        }
+                    } else if ui.button(format!("{count} · 自动")).clicked() {
+                        d.text_count = Some(count);
+                    }
+                });
+            }
+            if ui.button("浏览今日归档").clicked() {
+                d.archives.clear();
+                if let Ok(day) = today()
+                    && let Ok(files) = std::fs::read_dir(Path::new(&d.dirs[1]).join(day))
+                {
+                    d.archives = files
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| {
+                            p.is_file()
+                                && p.extension().and_then(|e| e.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("psd") || s.eq_ignore_ascii_case("psb"))
+                        })
+                        .collect();
+                    d.archives.sort();
+                }
+                if d.archives.is_empty() {
+                    d.message = "今天还没有归档".to_string();
+                }
+            }
+            for path in &d.archives {
+                if ui.button(path.file_name().unwrap_or_default().to_string_lossy().as_ref()).clicked() {
+                    open(path.parent().unwrap_or(path));
+                }
+            }
             ui.add_space(10.);
             ui.label("F8 工作台   ·   F10 保存导出关闭   ·   F12 快速导出");
             ui.separator();
@@ -250,35 +297,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 d.expiry = Some(std::time::Instant::now() + std::time::Duration::from_secs(1500));
             }
             ui.separator();
-            ui.label("手动记单  /  每小时收入");
-            ui.text_edit_singleline(&mut d.task);
-            ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut d.amount).prefix("¥ ").range(0.0..=1e8));
-                ui.add(egui::DragValue::new(&mut d.minutes).suffix(" 分钟").range(0..=1440));
-                if d.minutes > 0 {
-                    ui.label(format!("¥ {:.2} / h", d.amount * 60. / f64::from(d.minutes)));
-                }
-            });
-            if ui.add_enabled(d.minutes > 0 && !d.task.trim().is_empty(), egui::Button::new("记录")).clicked() {
-                if let Ok(day) = today() {
-                    d.bills.push((day, d.task.clone(), d.amount, d.minutes));
-                    if let Err(e) = std::fs::create_dir_all(config()).and_then(|_| std::fs::write(config().join("ledger.json"), json!(d.bills).to_string())) {
-                        d.bills.pop();
-                        d.message = e.to_string();
-                    } else {
-                        d.task.clear();
-                        d.amount = 0.;
-                        d.minutes = 0;
-                    }
-                }
-            }
-            let (sum, min) = d.bills.iter().filter(|x| x.3 > 0).fold((0., 0.), |(a, b), v| (a + v.2, b + f64::from(v.3)));
-            if min > 0. {
-                ui.strong(format!("合计 ¥ {sum:.2}  ·  {min} 分钟   /   ¥ {:.2} 每小时", sum * 60. / min));
-            }
-            for (day, name, amount, min) in d.bills.iter().rev() {
-                ui.label(format!("{day}  {name}   ¥ {amount:.2}  ·  {min} min"));
-            }
+            d.ledger(ui);
+            ui.separator();
+            d.noise(ui);
             return;
         }
         ui.label(format!(
@@ -380,7 +401,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
         app.delivery.message = app.run("layer.reviewNames", p).err().unwrap_or_else(|| "已应用图层名称".into());
     }
     if let Some(action) = what {
-        app.delivery.message = if action == 4 {
+        app.delivery.message = if action == 5 {
+            app.run("image.imageSize", json!({"resolution":300,"resample":"none"})).map(|_| ())
+        } else if action == 4 {
             app.delivery.visible = false;
             app.run("layer.studioMix", json!({"create":true,"values":[0,0,0,0,0,0,0,0,0]})).map(|_| ())
         } else if action >= 2 {
@@ -428,4 +451,119 @@ fn extract_region(app: &PhotocraftApp) -> Result<(Vec<u8>, String), String> {
     let mut dest = std::io::Cursor::new(Vec::new());
     clipped.write_to(&mut dest, image::ImageFormat::Png).map_err(|e| e.to_string())?;
     Ok((dest.into_inner(), format!("文档 {} v{}  ({}, {})  {}×{}", doc.id.0, st.revision, r.x0, r.y0, r.width(), r.height())))
+}
+
+impl Delivery {
+    fn ledger(&mut self, ui: &mut egui::Ui) {
+        ui.label("项目名称 · 金额 · 有效用时");
+        ui.text_edit_singleline(&mut self.task);
+        ui.horizontal(|ui| {
+            ui.add(egui::DragValue::new(&mut self.amount).prefix("¥ ").range(0.0..=1e8));
+            ui.add(egui::DragValue::new(&mut self.minutes).suffix(" 分钟").range(0..=1440));
+            if self.minutes > 0 {
+                ui.label(format!("¥ {:.2} / h", self.amount * 60. / f64::from(self.minutes)));
+            }
+        });
+        ui.horizontal(|ui| {
+            let editing = self.editing;
+            if ui
+                .add_enabled(self.minutes > 0 && !self.task.trim().is_empty(), egui::Button::new(if editing.is_some() { "保存修改" } else { "记录" }))
+                .clicked()
+            {
+                match self.save_bill() {
+                    Err(e) => self.message = e,
+                    Ok(()) => self.clear_entry(),
+                }
+            }
+            if editing.is_some() && ui.button("取消").clicked() {
+                self.clear_entry();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("按日期筛选");
+            ui.add(egui::TextEdit::singleline(&mut self.day).desired_width(118.).hint_text("YYYY-MM"));
+            if ui.button("今天").clicked()
+                && let Ok(day) = today()
+            {
+                self.day = day;
+            }
+            if ui.button("全部").clicked() {
+                self.day.clear();
+            }
+        });
+        let (sum, min) = self.bills.iter().filter(|x| x.3 > 0 && x.0.starts_with(self.day.trim())).fold((0., 0.), |(a, b), v| (a + v.2, b + f64::from(v.3)));
+        if min > 0. {
+            let info = format!("合计 ¥ {sum:.2}  ·  {min} 分钟   /   ¥ {:.2} 每小时", sum * 60. / min);
+            ui.strong(&info);
+            if ui.button("复制汇总").clicked() {
+                ui.ctx().copy_text(info);
+            }
+        }
+        for (i, (date, name, amount, min)) in self.bills.iter().enumerate().rev().filter(|(_, x)| x.0.starts_with(self.day.trim())) {
+            if ui.button(format!("{date}  {name}   ¥ {amount:.2}  ·  {min} min")).on_hover_text("双击修改").double_clicked() {
+                self.editing = Some(i);
+                self.task = name.clone();
+                self.amount = *amount;
+                self.minutes = *min;
+            }
+        }
+    }
+    fn clear_entry(&mut self) {
+        self.task.clear();
+        self.minutes = 0;
+        self.amount = 0.;
+        self.editing = None;
+    }
+    fn save_bill(&mut self) -> Result<(), String> {
+        let mut next = self.bills.clone();
+        let mut row = (today()?, self.task.clone(), self.amount, self.minutes);
+        if let Some(i) = self.editing {
+            let old = next.get_mut(i).ok_or("项目已变化")?;
+            row.0 = old.0.clone();
+            *old = row;
+        } else {
+            next.push(row);
+        }
+        let tmp = config().join(format!("ledger-{}.tmp", std::process::id()));
+        std::fs::create_dir_all(config())
+            .and_then(|_| std::fs::write(&tmp, json!(next).to_string()))
+            .and_then(|_| std::fs::rename(&tmp, config().join("ledger.json")))
+            .map_err(|e| e.to_string())?;
+        self.bills = next;
+        Ok(())
+    }
+    fn noise(&mut self, ui: &mut egui::Ui) {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        ui.strong("环境声 · 本地合成");
+        let mut change = false;
+        for (gain, label) in self.gains.iter_mut().zip(["白噪音", "细雨", "潮声"]) {
+            change |= ui.add(egui::Slider::new(gain, 0.0..=1.0).text(label)).changed();
+        }
+        if ui.button("全部静音").clicked() {
+            self.gains = [0.; 3];
+            change = true;
+        }
+        if !change {
+            return;
+        }
+        if self.gains == [0.; 3] {
+            if let Some(mut child) = self.ambience.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            return;
+        }
+        if self.ambience.is_none() {
+            self.ambience = std::env::current_exe().and_then(|exe| Command::new(exe.with_file_name("ambience")).stdin(Stdio::piped()).spawn()).ok();
+        }
+        let [a, b, c] = self.gains;
+        if !self.ambience.as_mut().and_then(|v| v.stdin.as_mut()).is_some_and(|stream| writeln!(stream, "{a} {b} {c}").is_ok()) {
+            self.message = "未能启动本地音频".into();
+            self.gains = [0.; 3];
+            self.ambience = None;
+        }
+    }
 }
