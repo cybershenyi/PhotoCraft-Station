@@ -42,14 +42,15 @@ pub(super) struct Desk {
     seats: [Seat; 8],
     jobs: [Request; 8],
     key: String,
-    index: usize,
+    pub(super) index: usize,
     confirm: bool,
     question: String,
+    pub(super) crop: bool,
     textures: HashMap<usize, egui::TextureHandle>,
     message: String,
     loaded: bool,
 }
-fn request(seat: &Seat, key: &str, prompt: &str, ping: bool) -> Result<String, String> {
+fn request(seat: &Seat, key: &str, prompt: &str, ping: bool, sample: Option<&[u8]>) -> Result<String, String> {
     if !seat.valid() || key.trim().is_empty() {
         return Err("需要 HTTPS 地址及密钥".into());
     }
@@ -58,6 +59,25 @@ fn request(seat: &Seat, key: &str, prompt: &str, ping: bool) -> Result<String, S
     let auth = format!("Bearer {key}");
     let mut response = if ping {
         agent.get(format!("{base}/models")).header("Authorization", auth).call()
+    } else if let Some(bytes) = sample {
+        let boundary = "---PCStudioEdit457fd0f5cc1";
+        if prompt.contains(boundary) || seat.model.contains(boundary) {
+            return Err("提示词格式不兼容".into());
+        }
+        let mut data = Vec::new();
+        for (name, value) in [("prompt", prompt), ("model", seat.model.as_str()), ("response_format", "b64_json")] {
+            data.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
+        }
+        data.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"region.png\"\r\nContent-Type: image/png\r\n\r\n").as_bytes(),
+        );
+        data.extend_from_slice(bytes);
+        data.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        agent
+            .post(format!("{base}/images/edits"))
+            .header("Authorization", auth)
+            .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
+            .send(&data[..])
     } else {
         let (route, body) = if seat.image {
             ("images/generations", json!({"model":seat.model,"prompt":prompt,"response_format":"b64_json","n":1}))
@@ -101,7 +121,7 @@ fn request(seat: &Seat, key: &str, prompt: &str, ping: bool) -> Result<String, S
     ))
 }
 impl Desk {
-    fn submit(&mut self, i: usize, ping: bool) {
+    pub(super) fn submit(&mut self, i: usize, ping: bool, sample: Option<(Vec<u8>, String)>) {
         let seat = self.seats[i].clone();
         let job = &mut self.jobs[i];
         if job.rx.is_some() {
@@ -117,11 +137,13 @@ impl Desk {
         job.start = Some(Instant::now());
         job.result.clear();
         std::thread::spawn(move || {
-            let result = get_generic_password(SERVICE, &seat.account(i))
-                .ok()
-                .and_then(|k| String::from_utf8(k).ok())
-                .ok_or_else(|| "请先保存密钥".to_owned())
-                .and_then(|key| request(&seat, &key, &prompt, ping));
+            let result =
+                get_generic_password(SERVICE, &seat.account(i)).ok().and_then(|k| String::from_utf8(k).ok()).ok_or_else(|| "请先保存密钥".to_owned()).and_then(
+                    |key| {
+                        request(&seat, &key, &prompt, ping, sample.as_ref().map(|v| v.0.as_slice()))
+                            .map(|s| if let Some((_, name)) = &sample { format!("{name} · {s}") } else { s })
+                    },
+                );
             let _ = tx.send(result);
         });
     }
@@ -134,6 +156,9 @@ impl Desk {
     fn load(&mut self) {
         if !self.loaded {
             self.loaded = true;
+            for (i, seat) in self.seats.iter_mut().enumerate() {
+                seat.role = [12, 2, 1, 5, 14, 7, 9, 15][i];
+            }
             if let Ok(bytes) = std::fs::read(config().join("seats.json"))
                 && let Ok(s) = serde_json::from_slice(&bytes)
             {
@@ -235,20 +260,27 @@ impl Desk {
                 self.persist();
             }
         }
-        ui.add(egui::TextEdit::multiline(&mut self.question).desired_rows(3).desired_width(390.).hint_text("共用提示词，仅发送文字。生图另存至本机。"));
+        ui.add(egui::TextEdit::multiline(&mut self.question).desired_rows(3).desired_width(390.).hint_text("共用提示词。仅选区编辑会上传像素。"));
         ui.horizontal_wrapped(|ui| {
             if ui.button("查模型").clicked() {
-                self.submit(i, true)
+                self.submit(i, true, None)
             }
             if ui.button("单席发送").clicked() {
-                self.submit(i, false)
+                self.submit(i, false, None)
             }
             if ui.button("发送到已勾选账户").clicked() {
                 for n in 0..8 {
                     if self.seats[n].enabled {
-                        self.submit(n, false)
+                        self.submit(n, false, None)
                     }
                 }
+            }
+            if ui
+                .add_enabled(self.seats[i].image && self.jobs[i].rx.is_none() && !self.question.trim().is_empty(), egui::Button::new("发送选区外接矩形并编辑"))
+                .on_hover_text("发送当前合成画布中选区外接矩形全部像素，结果仅保存为候选图")
+                .clicked()
+            {
+                self.crop = true;
             }
             if ui.button("候选目录").clicked() {
                 open(&config().join("Candidates"))
@@ -324,7 +356,7 @@ impl Desk {
                         .ok()
                         .and_then(|k| String::from_utf8(k).ok())
                         .ok_or_else(|| "请先保存账户密钥".to_owned())
-                        .and_then(|key| request(&seat, &key, &prompt, false))
+                        .and_then(|key| request(&seat, &key, &prompt, false, None))
                         .and_then(|s| {
                             let body = s.rsplit_once('\n').map_or(s.as_str(), |v| v.0);
                             let map = serde_json::from_str::<HashMap<String, String>>(body).map_err(|_| "模型未返回有效 JSON".to_owned())?;

@@ -363,6 +363,16 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
             d.message.clear()
         }
     }
+    if app.delivery.desk.crop {
+        app.delivery.desk.crop = false;
+        match extract_region(app) {
+            Ok(bytes) => {
+                let desk = &mut app.delivery.desk;
+                desk.submit(desk.index, false, Some(bytes));
+            }
+            Err(e) => app.delivery.message = e,
+        }
+    }
     if let Some(p) = scan {
         app.delivery.message = if p.is_null() { ocr::start(app) } else { app.run("type.create", p).map(|_| ()) }.err().unwrap_or_default();
     }
@@ -397,4 +407,25 @@ fn sample(app: &mut PhotocraftApp, example: bool) -> Result<(), String> {
         app.run("layer.flow", json!({}))?;
     }
     Ok(())
+}
+
+fn extract_region(app: &PhotocraftApp) -> Result<(Vec<u8>, String), String> {
+    let st = app.session.active().ok_or("请先打开文档")?;
+    let doc = &st.doc;
+    let r = doc.selection.as_ref().ok_or("请先建立选区")?.content_bounds().intersect(&doc.bounds());
+    if r.is_empty() {
+        return Err("选区为空".into());
+    }
+    if u64::from(doc.size.width) * u64::from(doc.size.height) > 32000000 {
+        return Err("选区快照暂限 3200 万像素内的画布".into());
+    }
+    let fields = json!({"format":"png","metadata":"none","profile":"srgb","scale":100});
+    let fields = fields.as_object().ok_or("缺少参数")?;
+    let out = export_for_encoding(doc, fields, None, &effective_source_profile(app, doc))?;
+    let (bytes, _) = app.services.export.as_ref().ok_or("缺少编码器")?(&out, "selection.png", &settings(fields))?;
+    let image = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+    let clipped = image.crop_imm(r.x0 as u32, r.y0 as u32, r.width() as u32, r.height() as u32);
+    let mut dest = std::io::Cursor::new(Vec::new());
+    clipped.write_to(&mut dest, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    Ok((dest.into_inner(), format!("文档 {} v{}  ({}, {})  {}×{}", doc.id.0, st.revision, r.x0, r.y0, r.width(), r.height())))
 }
