@@ -765,7 +765,7 @@ fn free_space(dir: &Path) -> Option<(u64, u64)> {
 
 /// Free and total bytes on the configured scratch volume. Call off the UI thread:
 /// a removable drive may be asleep. This does not change the spill budget.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub fn scratch_volume_space(dir: &Path) -> Option<(u64, u64)> {
     free_space(dir)
 }
