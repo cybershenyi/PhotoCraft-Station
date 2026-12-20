@@ -796,14 +796,14 @@ fn scale_preferences_and_monitor_changes_apply_live() {
         ("90", 0.9),
         ("85", 0.85),
         ("80", 0.8),
-        ("auto", 1.5),
+        ("auto", 1.0),
     ] {
         app.run("prefs.set", json!({"values": {"interface.uiScale": pref}})).unwrap();
         let mut input = egui::RawInput::default();
         input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(1.5);
         ctx.run_ui(input.clone(), |ui| tick(&mut app, ui.ctx())).textures_delta.clear();
         ctx.run_ui(input, |ui| tick(&mut app, ui.ctx())).textures_delta.clear();
-        assert!((ctx.pixels_per_point() - expected).abs() < 1e-4);
+        assert!((ctx.pixels_per_point() - 1.5 * expected).abs() < 1e-4);
     }
 }
 

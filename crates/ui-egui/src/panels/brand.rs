@@ -8,7 +8,7 @@ use egui::Color32;
 use photocraft_codecs::{ChannelLayout, SampleType};
 
 /// 128 px: sharp at 20 pt on a 3× display.
-const ICON_PNG: &[u8] = include_bytes!("../../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.photocraft.png");
+const ICON_PNG: &[u8] = include_bytes!("../../../../assets/app-icon/studio-fox.png");
 
 /// The key the picture store keeps the decoded icon under.
 const KEY: u64 = 0x7068_6f74_6f63_7266;

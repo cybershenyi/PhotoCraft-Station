@@ -229,8 +229,8 @@ impl PhotocraftApp {
             ui.disable();
             ui.set_opacity(1.0);
         }
-        // Home is only the menu bar and the Home content; the saved panel prefs are untouched.
-        let home = self.home_screen_up();
+        // PhotoCraft Station draws Home inside the docked canvas, keeping the surrounding workspace.
+        let home = !cfg!(any(target_os = "macos", windows)) && self.home_screen_up();
         let panels_on = &self.ui.panels;
         let (menu_bar, options_bar, status_bar) = (panels_on.menu_bar, panels_on.options_bar, panels_on.status_bar);
         // The tool preset picker hangs from the options bar's tool icon: with the bar not drawn nothing could show or
@@ -271,9 +271,6 @@ impl PhotocraftApp {
                 } else {
                     // Shift+Tab hides the panels and keeps the tools: the toolbar is a panel of the dock.
                     let panels_hidden = cx.shell().is_some_and(|shell| shell.panels_hidden());
-                    #[cfg(target_os = "macos")]
-                    crate::export_dialog::studio::workspace::dock(app,ui,panels_hidden);
-                    #[cfg(not(target_os = "macos"))]
                     crate::panel_docking::show(app, ui, panels_hidden);
                 }
                 notices::show(app, ui);

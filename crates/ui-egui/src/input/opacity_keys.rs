@@ -73,6 +73,10 @@ fn has_smoothing(tool: Tool) -> bool {
 /// Applies one fired command if it is a number key or a Smoothing key the current tool takes; two digits pair by the
 /// keys' own times (`Fired::time`). Returns whether the command was taken.
 pub(crate) fn fired(app: &mut PhotocraftApp, f: &Fired) -> bool {
+    if app.ui.text_edit.is_some() {
+        app.opacity_keys = DigitKeys::default();
+        return false;
+    }
     if let Some(d) = smoothing_digit(&f.command) {
         if f.phase != FirePhase::Press || !has_smoothing(app.ui.tool) {
             return false;

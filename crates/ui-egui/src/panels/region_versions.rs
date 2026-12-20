@@ -71,6 +71,8 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     // Brush's and the Brush's Enter ask the bar's Opacity field to take the keyboard (#20341, #17611).
     let focus = (app.ui.focus_selection_brush_opacity, app.ui.focus_brush_opacity);
     let gesture = (crate::canvas::tools::in_gesture(app), super::options_bar::selection::shift_adds(app), focus);
+    #[cfg(any(target_os = "macos", windows))]
+    let gesture = (gesture, crate::export_dialog::studio::workspace::states(app), crate::export_dialog::studio::workspace::icon_mode(app), app.dialog_open(), app.ui.text_edit.is_some());
     let hidden = app.session.active().map(|st| (st.doc.id.0, app.ui.hidden_work_path.as_ref().map(|(id, _)| *id)));
     let paths = (app.ui.pen.as_ref().map(|p| p.draft.knots.len()), hidden);
     // The bar's right end: the Search button shows whether the search is open (Escape closes it without a command), and
@@ -86,7 +88,11 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
 /// active document and its revision and name the tool, which every version holds; the language its labels are in
 /// reaches the slot's view through its place.
 pub(crate) fn status_bar(app: &PhotocraftApp) -> u64 {
-    let item = MemoKey::of(&super::chrome_ui::status_item(&app.ui.chrome));
+    #[cfg(any(target_os = "macos", windows))]
+    let tick = app.ctx().input(|i| i.time as u64);
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let tick = 0_u64;
+    let item = MemoKey::of(&(super::chrome_ui::status_item(&app.ui.chrome), tick));
     let zoom = crate::canvas::active_view(app).map(|view| view.zoom.to_bits());
     let message = (&app.ui.status, app.ui.status_error);
     let progress = MemoKey::of(&(crate::background_redraw::progress(app), crate::jobs_ui::status_job(app).map(|(_, progress)| progress)));
@@ -108,7 +114,11 @@ pub(crate) fn toolbar_footer(app: &PhotocraftApp) -> u64 {
 /// preferences, which [`chrome`] holds with the tool), the tools its groups remember, and what the
 /// footer shows ([`toolbar_footer`]).
 pub(crate) fn toolbar(app: &PhotocraftApp) -> u64 {
-    chrome(app, (toolbar_footer(app), &app.ui.group_tools))
+    #[cfg(any(target_os = "macos", windows))]
+    let saved = (app.delivery.last_saved.version(), app.dialog_open());
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let saved = ();
+    chrome(app, (toolbar_footer(app), &app.ui.group_tools, saved))
 }
 
 /// The version of the title bar: the title it shows (the active document's name and its unsaved mark), the language
@@ -346,7 +356,7 @@ pub(crate) fn canvas_dock(app: &PhotocraftApp) -> u64 {
 /// next pass through the framework, which runs the view then.
 pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
     let ui = &app.ui;
-    let documents: Vec<(u64, u64, bool)> = app.session.documents().iter().map(|st| (st.doc.id.0, st.revision, st.is_dirty())).collect();
+    let documents: Vec<_> = app.session.documents().iter().map(|st| (st.doc.id.0, st.revision, st.is_dirty(), st.doc.name.as_str())).collect();
     let views: Vec<_> = ui.views.iter().chain(ui.window_views.values()).map(view_key).collect();
     let windows = serialized(&(&ui.view, &ui.panels, &ui.windows, &ui.document_windows, &ui.split_at));
     let tools = serialized(&(
@@ -378,6 +388,8 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         crate::adjustment_bottom_row::canvas_key(app),
         crate::canvas::filter_preview::canvas_key(app),
         crate::levels_clipping::canvas_key(app),
+        #[cfg(any(target_os = "macos", windows))]
+        crate::export_dialog::studio::proof::key(app),
         crate::color_range_ui::canvas_key(app),
         crate::prefs_ui::overlay_preview_key(app),
         crate::filter_dialog::convert_profile_previewing(app),

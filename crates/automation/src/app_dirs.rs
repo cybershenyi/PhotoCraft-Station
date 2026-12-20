@@ -8,7 +8,7 @@
 //!    `%APPDATA%`. The Windows portable zip ships with `portable.txt`; the MSI doesn't. If that
 //!    folder can't be written (read-only medium, Program Files), the platform folder is used and
 //!    [`DataDir::warning`] says why.
-//! 3. The platform convention: macOS `~/Library/Application Support/Photocraft`, Windows
+//! 3. The platform convention: macOS `~/Library/Application Support/PhotoCraft Studio`, Windows
 //!    `%APPDATA%\Photocraft`, Linux `$XDG_CONFIG_HOME/photocraft` or `~/.config/photocraft`.
 //!
 //! The desktop app's `app_dirs` resolves it once per process and adds the crash-recovery folder.
@@ -67,10 +67,10 @@ pub fn resolve(env: impl Fn(&str) -> Option<OsString>, exe_dir: Option<&Path>) -
 pub fn platform_dir(env: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let home = env("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
     if cfg!(target_os = "macos") {
-        return home.map(|h| h.join("Library/Application Support/Photocraft"));
+        return home.map(|h| h.join("Library/Application Support/PhotoCraft Studio"));
     }
     if cfg!(windows) {
-        return env("APPDATA").filter(|a| !a.is_empty()).map(|a| PathBuf::from(a).join("Photocraft"));
+        return env("APPDATA").filter(|a| !a.is_empty()).map(|a| PathBuf::from(a).join("PhotoCraft Station"));
     }
     // XDG requires absolute paths. With Windows handled above, a root is sufficient,
     // including on wasm where is_absolute does not recognize rooted paths.

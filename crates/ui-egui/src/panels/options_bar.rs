@@ -107,6 +107,8 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let searching = app.ui.palette.open;
     let workspaces = crate::workspace_ui::switcher_entries(&app.workspaces.set);
     let mut ends = Vec::new();
+    #[cfg(any(target_os = "macos", windows))]
+    let mut shortcuts = crate::export_dialog::studio::workspace::Shortcuts::new(app, ui);
     let mut bar = Bar::new(tl!("Options").to_owned(), BarKind::Options);
     if let Some(ending) = &ending {
         bar = bar.commit_cancel(ending.commit.clone(), ending.cancel.clone());
@@ -117,6 +119,8 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let share_enabled = app.session.active().is_some();
     let mut share_clicked = false;
     bar = bar.trailing(|ui, _| {
+        #[cfg(any(target_os = "macos", windows))]
+        shortcuts.draw(ui);
         if crate::export_dialog::share_supported() {
             share_button(ui, share_enabled, &mut share_clicked);
         }
@@ -126,6 +130,8 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // bar's body (not its leading or trailing group, which lie outside the scope's area) but not over the canvas
     // (#19747).
     let shown = bar.show(ui, |ui, _| with_env(ui, |set| set.wheel = Some(WheelScope::Bar), |ui| body(app, ui)));
+    #[cfg(any(target_os = "macos", windows))]
+    shortcuts.finish(app, ui);
     if share_clicked && let Err(e) = crate::menus::invoke(app, ui.ctx(), "file.export.shareJpg", json!({})) {
         app.ui.status = e;
     }

@@ -73,6 +73,12 @@ fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, pa
 }
 
 fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, anti_alias: bool) {
+    #[cfg(any(target_os = "macos", windows))]
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.;
+        fonts::related_search(app, ui);
+        studio_sizes(app, ui);
+    });
     let shown = values::character_values(app);
     let families = fonts::families();
     let styles = values::style_names(app, &shown);
@@ -94,6 +100,8 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     }
     if anti_alias {
         anti_alias_select(app, ui);
+        #[cfg(any(target_os = "macos", windows))]
+        crate::export_dialog::studio::live::weight_control(app, ui);
     }
 }
 
@@ -173,3 +181,45 @@ mod character_panel_anti_alias_tests;
 #[cfg(test)]
 #[path = "character_panel_language_tests.rs"]
 mod character_panel_language_tests;
+
+#[cfg(any(target_os = "macos", windows))]
+fn studio_sizes(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    use photocraft_doc::text::{Orientation, TextShape};
+    let (Some((id, _)), Some(t)) = (target(app), target_text(app)) else { return };
+    if t.orientation != Orientation::Horizontal {
+        return;
+    }
+    let (current, mut w, mut h) = match t.shape {
+        TextShape::Point => ("autoWidth", 0., 0.),
+        TextShape::Box { width, height, .. } => (if t.paragraphs.first().is_some_and(|r| r.style.auto_height) { "autoHeight" } else { "fixed" }, width, height),
+        _ => return,
+    };
+    let mut next = None;
+    {
+        ui.spacing_mut().item_spacing.x = 2.;
+        for (key, label, hint) in [
+            ("autoWidth", "自动宽度", "文字随输入横向延伸"),
+            ("autoHeight", "自动高度", "按固定宽度换行，高度跟随内容"),
+            ("fixed", "固定尺寸", "手动调整文本框宽度和高度"),
+        ] {
+            if ui.selectable_label(current == key, label).on_hover_text(hint).clicked() && key != current {
+                next = Some(json!({"layer":id,"sizing":key}));
+            }
+        }
+    }
+    if current != "autoWidth" {
+        ui.horizontal_wrapped(|ui| {
+            let x = ui.add(egui::DragValue::new(&mut w).range(1.0..=300000.).prefix("宽 ").suffix(" px"));
+            let y = ui.add_enabled(current == "fixed", egui::DragValue::new(&mut h).range(1.0..=300000.).prefix("高 ").suffix(" px"));
+            if x.drag_stopped() || y.drag_stopped() || ((x.changed() || y.changed()) && !x.dragged() && !y.dragged()) {
+                next = Some(json!({"layer":id,"sizing":current,"frameWidth":w,"frameHeight":h}));
+            }
+        });
+    }
+    if let Some(params) = next
+        && let Err(e) = app.run("type.edit", params)
+    {
+        app.ui.status_error = true;
+        app.ui.status = e;
+    }
+}

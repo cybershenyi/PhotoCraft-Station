@@ -72,6 +72,7 @@ enum StatusEvent {
 
 /// Retain the shell status slot when an arrangement shows multiple docked document groups.
 pub(crate) fn uses_shell_slot(app: &PhotocraftApp) -> bool {
+    if cfg!(any(target_os = "macos", windows)) { return true; }
     let windows = &app.ui.document_windows;
     let count = windows.docked.len();
     count >= 2 && windows.arrangement.is_some_and(|layout| layout.group_count(count).is_some())
@@ -121,6 +122,8 @@ fn status_region(region: &mut StatusRegion<'_>, ui: &mut egui::Ui) {
 /// It fills the pane's height and centres its content there, where a memoized view around it
 /// would be moved down onto the slot row's line and clipped at the window's bottom edge.
 pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    #[cfg(any(target_os = "macos", windows))]
+    let studio_width = ui.available_width();
     let job = crate::jobs_ui::status_job(app);
     let values = chrome_ui::status_values(app);
     let item = chrome_ui::status_item(&app.ui.chrome);
@@ -138,6 +141,15 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     Bar::new("", BarKind::Status)
         .trailing(|ui, _| {
             let props = TrailingProps { render_path: render_path.clone(), redraw: redraw.clone(), job: progress.clone(), out: Outbox::new(&mut trailing_sent) };
+            #[cfg(any(target_os = "macos", windows))]
+            if studio_width > 420. {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let _ = MemoView::new("status-bar-trailing", props, trailing_view).show(ui);
+                    if document.is_some() && studio_width>800. { crate::export_dialog::studio::chrome::status(app, ui, studio_width); }
+                    crate::export_dialog::studio::chrome::metrics(app,ui);
+                });
+                return;
+            }
             let _ = MemoView::new("status-bar-trailing", props, trailing_view).show(ui);
         })
         .show(ui, |ui, _| {

@@ -32,6 +32,14 @@ pub fn load(app: &mut PhotocraftApp) {
     }
     app.prefs_rt.loaded = true;
     let reset = adopt_stored(app);
+    #[cfg(all(any(target_os = "macos", windows), not(test)))]
+    if app.session.prefs().interface.language == "auto"
+        && let Some(dir) = std::env::var_os("PHOTOCRAFT_CONFIG_DIR").map(std::path::PathBuf::from)
+        && !dir.join("config.toml").exists()
+        && !dir.join("preferences.json").exists()
+    {
+        app.session.prefs.edit(|p| p.interface.language = "zh-hans".into());
+    }
     // This is the launch: the settings read only then take effect for the run (the undo keys, #14319).
     // A later merge from another instance goes through `set_saved_prefs` and leaves them alone.
     app.session.prefs.launch();

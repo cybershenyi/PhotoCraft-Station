@@ -9,7 +9,51 @@ use super::screen_mode_names;
 use super::{LANGUAGE, PIXEL_ASPECTS, PhotocraftApp, SCREEN_MODES, Show, SnapTo, Value, json};
 
 /// The ids `panel_docking::command` runs for Window › panels and the Type menu's Character and Paragraph.
-const PANEL_IDS: [&str; 27] = [
+const PANEL_IDS: &[&str] = &[
+    #[cfg(any(target_os = "macos", windows))]
+    "window.panel.studioStrip",
+    #[cfg(any(target_os = "macos", windows))]
+    "window.panel.studioImage",
+    #[cfg(any(target_os = "macos", windows))]
+    "window.panel.studioCreate",
+    #[cfg(any(target_os = "macos", windows))]
+    "window.panel.studioDeal",
+    #[cfg(any(target_os = "macos", windows))]
+    "window.panel.studioAccounts",
+    #[cfg(any(target_os = "macos", windows))]
+    "window.panel.studioUltimate",
+    #[cfg(any(target_os = "macos", windows))]
+    "window.panel.studioWords",
+    #[cfg(any(target_os = "macos", windows))]
+    "window.panel.studioTidy",
+    #[cfg(any(target_os = "macos", windows))]
+    "window.panel.studioLedger",
+    #[cfg(any(target_os = "macos", windows))]
+    "window.panel.studioSound",
+    #[cfg(any(target_os = "macos", windows))]
+    "window.panel.studioMusic",
+    #[cfg(any(target_os = "macos", windows))]
+    "window.panel.studioTimer",
+    #[cfg(any(target_os = "macos", windows))]
+    "window.panel.studioNotes",
+    #[cfg(any(target_os = "macos", windows))]
+    "window.panel.studioLook",
+    #[cfg(any(target_os = "macos", windows))]
+    "window.panel.studioTasks",
+    #[cfg(any(target_os = "macos", windows))]
+    "window.panel.studioLocal",
+    #[cfg(any(target_os = "macos", windows))]
+    "window.panel.studioPhoto",
+    #[cfg(any(target_os = "macos", windows))]
+    "window.panel.studioPerspective",
+    #[cfg(any(target_os = "macos", windows))]
+    "window.panel.studioText",
+    #[cfg(any(target_os = "macos", windows))]
+    "window.panel.studioCopy",
+    #[cfg(any(target_os = "macos", windows))]
+    "window.panel.studioProof",
+    #[cfg(any(target_os = "macos", windows))]
+    "window.panel.studioFilters",
     "window.panel.layerComps",
     "window.panel.layers",
     "window.panel.history",

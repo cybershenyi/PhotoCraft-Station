@@ -20,7 +20,16 @@ use serde_json::Value;
 
 fn main() {
     println!("cargo:rerun-if-env-changed=PC_LAB_DATE");
-    println!("cargo:rustc-env=PC_LAB_DATE={}", std::env::var("PC_LAB_DATE").unwrap_or_else(|_| "Development".into()));
+    println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    println!("cargo:rerun-if-changed=src");
+    let built = std::env::var("PC_LAB_DATE").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
+        let seconds = std::env::var("SOURCE_DATE_EPOCH").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| {
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64
+        });
+        let time = chrono::DateTime::from_timestamp(seconds, 0).unwrap_or_default();
+        time.with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).unwrap()).format("%Y-%m-%d %H:%M UTC+8").to_string()
+    });
+    println!("cargo:rustc-env=PC_LAB_DATE={built}");
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contributors");
     let json = read(&dir.join("contributors.json"), "the About window shows no contributors", |t| serde_json::from_str::<Value>(t).map_err(|e| e.to_string()))
         .unwrap_or(Value::Null);
@@ -66,7 +75,23 @@ fn craft_i18n() -> String {
     for (code, shared, app) in entries {
         // `{:?}` escapes the path (Windows backslashes) as a Rust string literal.
         let shared = shared.map_or_else(|| "\"\"".to_string(), |p| format!("include_str!({p:?})"));
-        let _ = writeln!(o, "    ({code:?}, {shared}, include_str!({app:?})),");
+        // DockCommandNames::Panel resolves these through framework words.
+        let labels = match code.as_str() {
+            "zh-hans" => ["浮动面板", "浮动标签组", "关闭面板", "关闭标签组"],
+            "zh-hant" => ["浮動面板", "浮動標籤群組", "關閉面板", "關閉標籤群組"],
+            _ => ["", "", "", ""],
+        };
+        let mut extra = String::new();
+        if !labels[0].is_empty() {
+            let source = std::fs::read_to_string(&app).unwrap_or_default();
+            for (key, label) in ["undockPanel", "undockGroup", "closePanel", "closeGroup"].into_iter().zip(labels) {
+                let prefix = format!("@id\tdockCommands.{key}\t");
+                if !source.lines().any(|s| s.starts_with(&prefix)) {
+                    let _ = write!(extra, "\n{prefix}{label}");
+                }
+            }
+        }
+        let _ = writeln!(o, "    ({code:?}, {shared}, concat!(include_str!({app:?}), {extra:?})),");
     }
     o.push_str("];\n");
     o

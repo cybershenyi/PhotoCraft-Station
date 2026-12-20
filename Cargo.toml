@@ -3,6 +3,9 @@ resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
 default-members = ["crates/*", "apps/photocraft", "apps/photocraft-cli", "xtask"]
 
+[workspace.metadata.station]
+display-name = "PhotoCraft Station"
+
 [workspace.package]
 version = "0.24.6"
 edition = "2024"

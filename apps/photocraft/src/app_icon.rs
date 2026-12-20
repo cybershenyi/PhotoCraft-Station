@@ -63,9 +63,9 @@ fn in_app_bundle(exe: &std::path::Path) -> bool {
         && name(bundle).is_some_and(|n| n.len() > 4 && n.to_ascii_lowercase().ends_with(".app"))
 }
 
-#[cfg(target_os = "macos")]
-const PNG: &[u8] = include_bytes!("../../../assets/app-icon/photocraft-1024.png");
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(target_os = "macos", windows))]
+const PNG: &[u8] = include_bytes!("../../../assets/app-icon/studio-fox.png");
+#[cfg(not(any(target_os = "macos", windows)))]
 const PNG: &[u8] = include_bytes!("../../../assets/app-icon/hicolor/256x256/apps/ai.storyteller.photocraft.png");
 
 #[cfg(test)]

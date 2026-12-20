@@ -115,7 +115,7 @@ pub fn draw(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
 
     // The reference centres the bar under the canvas's bottom edge for a pixel layer,
     // Background or smart object.
-    let b = st.doc.bounds();
+    let b = st.doc.selection.as_ref().map(|m| m.content_bounds().intersect(&st.doc.bounds())).filter(|b| !b.is_empty()).unwrap_or_else(|| st.doc.bounds());
     let (x0, y0, x1, y1) = (f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));
     let corners = [Point::new(x0, y0), Point::new(x1, y0), Point::new(x1, y1), Point::new(x0, y1)];
 
@@ -183,8 +183,31 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         // On Background, Free Transform is greyed.
         let can_transform = not_indexed && !st.doc.is_background(active_id);
 
+        #[cfg(any(target_os = "macos", windows))]
+        if st.doc.selection.is_some() {
+            let zh = app.session.prefs().interface.language.starts_with("zh");
+            for (remove, title) in [(false, if zh { "AI 生成式填充" } else { "AI Fill" }), (true, if zh { "AI 移除" } else { "AI Remove" })] {
+                if Button::new(title).enabled(not_indexed).show(ui).clicked() {
+                    crate::export_dialog::studio::edit_selection(app, remove);
+                }
+            }
+            if Button::new(if zh { "内容识别填充" } else { "Content-Aware Fill" })
+                .enabled(crate::menus::is_enabled(app, "edit.contentAwareFill"))
+                .show(ui)
+                .clicked()
+                && let Err(e) = crate::menus::invoke(app, ctx, "edit.contentAwareFill", json!({}))
+            {
+                crate::notices::error(app, e);
+            }
+            return;
+        }
         // 1. Remove background (text button)
-        if Button::new(tl!("Remove background")).icon(IconSpec::svg(IconId::new("scissors"))).enabled(can_remove).show(ui).clicked() {
+        if Button::new(if app.session.prefs().interface.language.starts_with("zh") { "移除背景" } else { tl!("Remove background") })
+            .icon(IconSpec::svg(IconId::new("scissors")))
+            .enabled(can_remove)
+            .show(ui)
+            .clicked()
+        {
             set_active(app);
             if let Err(e) = app.run("layer.removeBackground", layer_param) {
                 crate::notices::error(app, e);

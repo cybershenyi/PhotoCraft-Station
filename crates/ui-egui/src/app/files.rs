@@ -31,6 +31,8 @@ impl PhotocraftApp {
 
     /// File › Open Recent › Clear Recent File List.
     pub fn clear_recent(&mut self) {
+        #[cfg(any(target_os = "macos", windows))]
+        self.delivery.last_saved.clear();
         self.ui.recent_files.clear();
         self.session.prefs.edit(|p| p.file_handling.recent_files.clear());
         self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
@@ -39,6 +41,10 @@ impl PhotocraftApp {
     /// Take one file off the recent list (the Home screen's × or Remove from Recent, #2691). The
     /// file stays on disk, and opening it again lists it again.
     pub fn remove_recent(&mut self, path: &str) {
+        #[cfg(any(target_os = "macos", windows))]
+        if self.delivery.last_saved.matches(path) {
+            self.delivery.last_saved.clear();
+        }
         self.ui.recent_files.retain(|p| p != path);
         self.session.prefs.edit(|p| p.file_handling.recent_files.retain(|r| r != path));
         self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).invalidate(path);
@@ -658,6 +664,10 @@ impl PhotocraftApp {
     /// state (unless a copy), the status, script events and the warnings.
     pub(crate) fn saved(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool) {
         self.saved_inner(doc, revision, path, warnings, copy, SaveKind::User);
+        #[cfg(any(target_os = "macos", windows))]
+        if self.recent_cap() > 0 {
+            self.delivery.last_saved.remember(path);
+        }
     }
 
     /// [`Self::saved`] for automation saves: no user-configured hooks (docs/control-protocol.md).

@@ -763,6 +763,13 @@ fn free_space(dir: &Path) -> Option<(u64, u64)> {
     known_space(with_purgeable_space(&dir, available, total), total)
 }
 
+/// Free and total bytes on the configured scratch volume. Call off the UI thread:
+/// a removable drive may be asleep. This does not change the spill budget.
+#[cfg(target_os = "macos")]
+pub fn scratch_volume_space(dir: &Path) -> Option<(u64, u64)> {
+    free_space(dir)
+}
+
 /// A zero total means the system could not say (a failed query, or a mount that reports no
 /// capacity); treating that as an empty disk would pause spilling, so it counts as unknown.
 #[cfg(any(unix, windows))]

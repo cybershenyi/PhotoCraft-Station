@@ -909,6 +909,11 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                         tl!(label).to_string()
                     };
                     out.push(Entry::new(id.to_string(), label).enabled(enabled));
+                    #[cfg(any(target_os = "macos", windows))]
+                    if id == "layer.quickExportAsPng" && has_selection {
+                        let key = "layer.externalAiSelection";
+                        out.push(Entry::new(key.to_string(), crate::shortcuts::command_label(app, "导出选区供外部AI编辑", key)));
+                    }
                 }
             }
         }

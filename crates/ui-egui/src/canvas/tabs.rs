@@ -36,28 +36,33 @@ pub(crate) fn document_index(app: &PhotocraftApp, id: DocId) -> Option<usize> {
 /// asked for.
 pub(super) fn strip(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>) {
     let ctx = ui.ctx().clone();
-    let out = tabs(app, ui);
-    let response = out.response.clone();
-    // A floating document window's title bar dropped on the strip docks it (`document_windows`).
+    let (response, menu) = tabs(app, ui, &ctx);
     if response.rect.is_positive() {
         app.dock_drop_rect = Some(response.rect);
     }
-    if let Some(menu) = apply(app, &ctx, out) {
-        cx.keep::<TabMenu>().0 = Some(menu);
+    if menu.is_some() {
+        cx.keep::<TabMenu>().0 = menu;
     }
     tab_menu(app, ui, cx, &response);
 }
 
 /// The tab strip: a tab per docked document, in document order, then one per file still opening. The tab of the
 /// document the main canvas shows is selected, or the opening file whose progress is shown.
-pub(super) fn tabs(app: &PhotocraftApp, ui: &mut egui::Ui) -> DocumentTabsOutput<DocTab> {
+fn tabs(app: &mut PhotocraftApp, ui: &mut egui::Ui, ctx: &egui::Context) -> (Response, Option<(DocId, Pos2)>) {
     let docs = app.session.documents();
     let mut tabs: Vec<DocumentTab<DocTab>> = docked_document_indices(app)
         .into_iter()
         .filter_map(|i| {
             let st = docs.get(i)?;
             let zoom = app.ui.views.get(i).map_or(100.0, |v| v.zoom * 100.0);
-            Some(DocumentTab::new(DocTab::Doc(st.doc.id), tab_title_at(app, i, zoom)).modified(st.is_dirty()))
+            let title = tab_title_at(app, i, zoom);
+            let mut short = title.clone();
+            if st.doc.name.chars().count() > 30 {
+                let name = &st.doc.name;
+                let tail = name.char_indices().rev().nth(10).unwrap().0;
+                short = title.replacen(name, &format!("{}…{}", name.chars().take(16).collect::<String>(), &name[tail..]), 1);
+            }
+            Some(DocumentTab::new(DocTab::Doc(st.doc.id), short).tooltip(title).modified(st.is_dirty()))
         })
         .collect();
     tabs.extend(
@@ -66,12 +71,168 @@ pub(super) fn tabs(app: &PhotocraftApp, ui: &mut egui::Ui) -> DocumentTabsOutput
             .map(|(job, name, fraction)| DocumentTab::new(DocTab::Opening(job), name).progress(fraction).close_label(tl!("Cancel opening"))),
     );
     let selected = app.jobs.focus.map(DocTab::Opening).or_else(|| main_canvas_document(app).and_then(|i| docs.get(i)).map(|st| DocTab::Doc(st.doc.id)));
+    #[cfg(any(target_os = "macos", windows))]
+    if tabs.iter().any(|t| rename_path(app, t.id).is_some()) {
+        return editable_strip(app, ui, ctx, &tabs, selected);
+    }
     let mut strip =
         DocumentTabs::new(tl!("Documents"), &tabs).reorderable(true).tear_off(true).large(app.session.prefs().workspace.large_tabs).takes_files(true);
     if let Some(tab) = selected {
         strip = strip.selected(tab);
     }
-    strip.show(ui)
+    let out = strip.show(ui);
+    (out.response.clone(), apply(app, ctx, out))
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn rename_path(app: &PhotocraftApp, key: DocTab) -> Option<&str> {
+    let DocTab::Doc(id) = key else { return None };
+    let path = app.session.documents()[document_index(app, id)?].path.as_deref()?;
+    let ext = std::path::Path::new(path).extension()?;
+    (ext.eq_ignore_ascii_case("psd") || ext.eq_ignore_ascii_case("psb")).then_some(path)
+}
+
+// Use the framework's laid-out rectangles so hidden overflow tabs never have a button
+// and a pencil follows its document during reorder, zoom or a title change.
+#[cfg(any(target_os = "macos", windows))]
+fn editable_strip(
+    app: &mut PhotocraftApp,
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    tabs: &[DocumentTab<DocTab>],
+    selected: Option<DocTab>,
+) -> (Response, Option<(DocId, Pos2)>) {
+    use craft::behavior::{EditEvent, SelectionChange, keyed};
+    use craft::ui::contract::{CollectionEvent, DropAt, DropKind, DropPlace, ListDrag, OsFiles, ReorderRule, Props as _, ShowCollection as _};
+    use craft::ui::tabs::{Tab, TabStrip};
+    let source = keyed(tabs, |t: &DocumentTab<DocTab>| t.id).with_text(|t| std::borrow::Cow::Borrowed(t.label.as_str()));
+    let mut strip = TabStrip::new(tl!("Documents"))
+        .takes_drop(DropKind::new(DropPlace::Between, |_: &ListDrag<DocTab>, _| true))
+        .takes_drop(DropKind::new(DropPlace::Between, |_: &OsFiles, _| true))
+        .can_close(|_: &DocTab| true)
+        .tear_off()
+        .reorder(ReorderRule::new())
+        .drag_preview(craft::ui::contract::RowPreview::None);
+    if app.session.prefs().workspace.large_tabs {
+        strip = strip.large();
+    }
+    if let Some(key) = selected {
+        strip = strip.shown(key);
+    }
+    let shown = strip.show_items(ui, &source, &mut |key, _| {
+        let t = tabs.iter().find(|t| t.id == *key).unwrap();
+        let mut tab = Tab::new(t.label.clone()).closable(t.closable);
+        if t.modified {
+            tab = tab.modified();
+        }
+        if let Some(progress) = t.progress {
+            tab = tab.progress(progress);
+        }
+        if let Some(label) = &t.close_label {
+            tab = tab.close_label(label.clone());
+        }
+        if let Some(title) = &t.tooltip {
+            tab = tab.tooltip(title.clone());
+        }
+        if rename_path(app, *key).is_some() {
+            tab = tab.detail("　　");
+        }
+        tab
+    });
+    let response = shown.response.response;
+    let mut rename = None;
+    for &(key, rect) in &shown.tab_rects {
+        let DocTab::Doc(id) = key else { continue };
+        let Some(path) = rename_path(app, key) else { continue };
+        let dx = if crate::direction::is_rtl() { rect.left() + 13. } else { rect.right() - 13. };
+        let hit = egui::Rect::from_center_size(egui::pos2(dx, rect.center().y), egui::vec2(22., rect.height().min(23.)));
+        if rect.width() < 55. || !ui.is_rect_visible(hit) {
+            continue;
+        }
+        let enabled = crate::jobs_ui::save_progress(app, id).is_none();
+        let r = ui.interact(hit, ui.scope_id().with(("rename-psd", id.0)), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+        let title = if crate::i18n::current().code() == "en" { "Rename file" } else { "重命名文件" };
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, title));
+        let c = hit.center();
+        let ink = ui.visuals().text_color().gamma_multiply(if !enabled {
+            0.35
+        } else if selected == Some(key) || r.hovered() {
+            1.
+        } else {
+            0.7
+        });
+        if r.hovered() && enabled {
+            ui.painter().rect_filled(hit.shrink(1.), 4., ink.gamma_multiply(0.13));
+        }
+        let point = |x, y| c + egui::vec2(x, y);
+        let stroke = egui::Stroke::new(1.35, ink);
+        ui.painter().add(egui::Shape::closed_line(vec![point(-6., 6.), point(-5., 2.), point(3., -6.), point(6., -3.), point(-2., 5.)], stroke));
+        ui.painter().line_segment([point(1., -4.), point(4., -1.)], stroke);
+        if enabled && r.clicked() {
+            rename = Some((id, path.to_owned()));
+        }
+        r.on_hover_text(title);
+    }
+    if let Some((id, path)) = rename {
+        show_tab(app, DocTab::Doc(id));
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("fox-tab-rename"), (id.0, path)));
+        return (response, None);
+    }
+    if let Some(pos) = ctx.pointer_hover_pos()
+        && crate::layer_transfer::pointer_if_armed(app, ctx).is_some()
+        && let Some((DocTab::Doc(id), _)) = shown.tab_rects.iter().find(|(_, r)| r.contains(pos))
+        && let Some(i) = document_index(app, *id)
+    {
+        crate::layer_transfer::over_tab(app, ctx, i);
+    }
+    for event in shown.response.events {
+        match event {
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
+                if let Some(key) = keys.last() {
+                    show_tab(app, *key);
+                }
+            }
+            CollectionEvent::Picked { key, .. } | CollectionEvent::Activate(key) => show_tab(app, key),
+            CollectionEvent::Reorder(edit) => {
+                if let (Some(moved), true) = (edit.value(), matches!(edit, EditEvent::Set { .. } | EditEvent::Commit { .. })) {
+                    let before = tabs.iter().filter(|t| !moved.keys.contains(&t.id)).nth(moved.to).map(|t| t.id);
+                    reorder(app, ctx, &moved.keys, before);
+                }
+            }
+            CollectionEvent::Dropped { at: DropAt::Gap { insert, .. }, payload, .. } => {
+                if let Some(files) = payload.get::<OsFiles>() {
+                    let slot = tabs
+                        .get(insert)
+                        .and_then(|t| match t.id {
+                            DocTab::Doc(id) => document_index(app, id),
+                            _ => None,
+                        })
+                        .unwrap_or(app.session.documents().len());
+                    app.open_dropped(ctx, files.files.clone(), DropTo::Slot(slot));
+                }
+            }
+            _ => {}
+        }
+    }
+    for key in shown.closed {
+        match key {
+            DocTab::Doc(id) => close_tab(app, ctx, id),
+            DocTab::Opening(job) => {
+                let _ = crate::jobs_ui::cancel(app, job);
+            }
+        }
+    }
+    if let Some(key) = shown.picked {
+        show_tab(app, key);
+    }
+    if let Some(torn) = shown.torn_off {
+        for key in torn.keys {
+            if let DocTab::Doc(id) = key {
+                run(app, ctx, "window.arrange.floatInWindow", json!({"document":id.0,"position":[torn.pointer.x,torn.pointer.y]}));
+            }
+        }
+    }
+    (response, shown.menu.and_then(|m| if let DocTab::Doc(id) = m.key { Some((id, m.at)) } else { None }))
 }
 
 /// Applies what the user did on the strip this pass. The strip reports only the input its own pass received, so a
@@ -140,6 +301,8 @@ pub(super) fn close_document(app: &mut PhotocraftApp, ctx: &egui::Context, id: D
 
 /// A chosen tab: a document tab shows that document, an opening tab its progress.
 fn show_tab(app: &mut PhotocraftApp, tab: DocTab) {
+    #[cfg(any(target_os = "macos", windows))]
+    { app.ui.chrome.home = None; }
     match tab {
         DocTab::Doc(id) => {
             if let Some(i) = document_index(app, id) {
@@ -233,10 +396,7 @@ pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, has_path
     ]
 }
 
-/// Photoshop's tab title: "name @ 50% (Layer 1, RGB/8)" at `zoom` percent, with "(Layer 1, Layer Mask/8)" when the
-/// mask is targeted, "(Layer 1, Quick Mask/8)" in Quick Mask mode and "(Layer 1, Red/8)" or "(Layer 1, Alpha 1/8)"
-/// when a single colour or alpha channel is; the Background layer's name is omitted. The tab's modified mark shows
-/// unsaved changes, so the text carries none.
+/// Show zoom and color or mask target without the active layer name.
 pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     use photocraft_engine::channel_cmds::{self, ChannelTarget};
     let Some(st) = app.session.documents().get(i) else { return String::new() };
@@ -277,7 +437,7 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
         && !quick_mask
         && st.channel_view.target == ChannelTarget::Composite
         && matches!(st.doc.mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Lab);
-    let layer = if crop_preview { format!("{}, ", tl!("Crop Preview")) } else { active_layer.map(|l| format!("{}, ", l.name)).unwrap_or_default() };
+    let layer = if crop_preview { format!("{}, ", tl!("Crop Preview")) } else { String::new() };
     let bits = if crop_preview { 8 } else { st.doc.depth.bits() };
     // An Indexed or Bitmap document names only its mode, with no bit depth: "(Index)",
     // "(Bitmap)" (#17607). Indexed Quick Mask also omits the bit depth (#19009).
@@ -287,7 +447,7 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
         (false, false, photocraft_doc::ColorMode::Bitmap) => "Bitmap".to_string(),
         _ => format!("{model}/{bits}"),
     };
-    // A save in progress: "name @ 100% (Layer 1, RGB/16) - Saving 45%", as Photoshop does (#3389).
+    // A save in progress: "name @ 100% (RGB/16) - Saving 45%", as Photoshop does (#3389).
     let saving = crate::jobs_ui::save_progress(app, st.doc.id).map(|s| format!(" - {s}")).unwrap_or_default();
     let preview = if app.session.active_index() == Some(i) && crate::filter_dialog::convert_profile_previewing(app) {
         format!("/{}", tl!("Preview"))

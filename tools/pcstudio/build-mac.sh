@@ -3,27 +3,38 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 proj="$PWD"
+export CRAFT_I18N_DIR="${CRAFT_I18N_DIR:-$proj/../../开发文档/PhotoCraft Studio/v02/i18n}"
+export CRAFT_I18N_REQUIRED=1
+test -s "$CRAFT_I18N_DIR/locales/zh-hans/photocraft.tsv" || { echo "缺少简体中文翻译" >&2; exit 1; }
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$proj/target}"
 export PC_LAB_DATE="${PC_LAB_DATE:-$(date '+%Y-%m-%d %H:%M')}"
 doc="$CARGO_TARGET_DIR/studio-helpers"
 mkdir -p "$doc"
 swiftc -O tools/pcstudio/recognize.swift -o "$doc/recognize"
+swiftc -O tools/pcstudio/proof.swift -o "$doc/proof"
+swiftc -O tools/pcstudio/player.swift -o "$doc/player"
 swiftc -O tools/pcstudio/ambience.swift -o "$doc/ambience"
 cargo build --locked --release -p photocraft --bin photocraft
-app="$proj/out/PhotoCraft Studio.app"
+app="${PC_STUDIO_APP:-$proj/out/PhotoCraft Station.app}"
 export app
 mkdir -p "$app/Contents/"{MacOS,Resources}
 cp "$CARGO_TARGET_DIR/release/photocraft" "$app/Contents/MacOS/photocraft"
 cp "$doc/recognize" "$app/Contents/MacOS/recognize"
+cp "$doc/proof" "$app/Contents/MacOS/proof"
+cp "$doc/player" "$app/Contents/MacOS/player"
+mkdir -p "$app/Contents/Resources"
+cp tools/pcstudio/focus_radio_player.js "$app/Contents/Resources/"
 cp "$doc/ambience" "$app/Contents/MacOS/ambience"
-cp crates/ui-egui/src/dialogs/export_dialog/studio/icons/LICENSE-Patchy LICENSE-APACHE LICENSE-MIT NOTICE assets/app-icon/{photocraft-nightly.icns,LICENSE.txt} "$app/Contents/Resources/"
+cp crates/ui-egui/src/dialogs/export_dialog/studio/icons/LICENSE-Patchy LICENSE-APACHE LICENSE-MIT NOTICE assets/app-icon/{studio-fox.icns,LICENSE.txt} "$app/Contents/Resources/"
 cp -R licenses "$app/Contents/Resources/"
 python3 - <<'PY'
 import plistlib,os,pathlib
 a=pathlib.Path(os.environ["app"])/"Contents"
-(a/"Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable="photocraft",CFBundleName="PhotoCraft Studio",CFBundleDisplayName="PhotoCraft Studio",CFBundleIdentifier="local.photocraft.studio",CFBundlePackageType="APPL",CFBundleIconFile="photocraft-nightly.icns",CFBundleVersion="1",CFBundleShortVersionString="0.24.6",NSHighResolutionCapable=True,LSMinimumSystemVersion="15.0",LSEnvironment={"PHOTOCRAFT_CONFIG_DIR":str(pathlib.Path.home()/"Library/Application Support/PhotoCraft Studio")})))
+(a/"Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable="photocraft",CFBundleName="PhotoCraft Station",CFBundleDisplayName="PhotoCraft Station",CFBundleIdentifier="local.photocraft.studio",CFBundlePackageType="APPL",CFBundleIconFile="studio-fox.icns",CFBundleVersion="3",CFBundleShortVersionString="0.3.0",NSHighResolutionCapable=True,LSMinimumSystemVersion="15.0")))
 PY
+codesign --force -s - "$app/Contents/MacOS/proof"
 codesign --force -s - "$app/Contents/MacOS/recognize"
+codesign --force -s - "$app/Contents/MacOS/player"
 codesign --force -s - "$app/Contents/MacOS/ambience"
 codesign --force -s - "$app"
 codesign --verify --deep --strict --verbose=2 "$app"

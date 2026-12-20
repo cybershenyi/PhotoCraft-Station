@@ -48,7 +48,7 @@ fn the_layer_name_stays_in_front_of_the_indexed_label() {
     indexed(&mut app);
     app.run("layer.new.layer", json!({})).unwrap();
 
-    assert_eq!(title(&app), "oracle @ 100% (Layer 1, Index)");
+    assert_eq!(title(&app), "oracle @ 100% (Index)");
 }
 
 #[test]

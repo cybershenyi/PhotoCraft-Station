@@ -507,7 +507,10 @@ pub fn apply_para_props(s: &mut ParagraphStyle, p: &Value) -> bool {
         };
         any = true;
     }
-    if let Some(v)=p.get("mixedGap").and_then(Value::as_u64){s.mixed_gap=v.min(100) as u8;any=true;}
+    if let Some(v) = p.get("mixedGap").and_then(Value::as_u64) {
+        s.mixed_gap = v.min(100) as u8;
+        any = true;
+    }
     if let Some(v) = p.get("hyphenate").and_then(Value::as_bool) {
         s.hyphenate = v;
         any = true;
@@ -595,7 +598,7 @@ pub fn style_paragraphs(t: &mut TextLayer, a: usize, b: usize, f: &dyn Fn(&mut P
 /// The part of `old` that differs from `new`: its byte range in `old` and the text that replaces
 /// it, after the longest common prefix and then the longest common suffix that doesn't overlap it
 /// (both on character boundaries).
-fn changed_span<'a>(old: &str, new: &'a str) -> (usize, usize, &'a str) {
+pub(crate) fn changed_span<'a>(old: &str, new: &'a str) -> (usize, usize, &'a str) {
     let prefix = old.char_indices().zip(new.chars()).find(|((_, a), b)| a != b).map_or_else(|| old.len().min(new.len()), |((i, _), _)| i);
     let (old_rest, new_rest) = (&old[prefix..], &new[prefix..]);
     let suffix: usize = old_rest.chars().rev().zip(new_rest.chars().rev()).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum();
@@ -631,10 +634,11 @@ pub fn replace_text(t: &mut TextLayer, a: usize, b: usize, new: &str) {
                     Some((s, s + r.0))
                 })
                 .position(|(s, e)| {
-                    if a == 0 {
-                        e > 0 || s == 0
-                    } else if a < b {
+                    // Replacements inherit the first selected character, skipping empty runs.
+                    if a < b {
                         a >= s && a < e
+                    } else if a == 0 {
+                        e > 0 || s == 0
                     } else {
                         a > s && a <= e
                     }
@@ -687,6 +691,13 @@ pub fn refresh(doc: &Document, t: &mut TextLayer) {
 pub fn refresh_at(dpi: f32, format: PixelFormat, t: &mut TextLayer) {
     let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
     let (layout, r) = eng.render(t, dpi, format);
+    if t.orientation == Orientation::Horizontal
+        && t.paragraphs.first().is_some_and(|r| r.style.auto_height)
+        && let TextShape::Box { y, height, .. } = &mut t.shape
+        && let Some(b) = layout.bounds()
+    {
+        *height = (b[3] - *y).ceil().max(1.);
+    }
     t.cache = Some(r.surface);
     t.psd_raw = photocraft_text::psd::build_tysh(t, dpi, layout.bounds()).map(Arc::new);
 }
@@ -827,7 +838,17 @@ pub(crate) fn with_text_targets(
             let Some(LayerContent::Text(t)) = doc.layer_mut(*id).map(|l| &mut l.content) else { return Err(EngineError::NoLayer(*id)) };
             let before = t.cache.as_ref().map(|c| c.tile_bounds());
             let range = if p.get("layers").is_none() || p.get("layer").is_some() { range_param(&t.text, p) } else { (0, t.text.len()) };
+            let pin = if p.get("align").is_some()
+                && matches!(t.shape, TextShape::Point)
+                && t.orientation == Orientation::Horizontal
+                && !t.text.contains(['\r', '\n'])
+            {
+                first_origin(t, dpi)
+            } else {
+                None
+            };
             f(t, range)?;
+            pin_origin(t, dpi, pin);
             refresh_at(dpi, format, t);
             // An unknown old/new cache retains Session.edit's full-refresh fallback.
             damage = damage.zip(before).zip(t.cache.as_ref().map(|c| c.tile_bounds())).map(|((all, a), b)| all.union(&a).union(&b));
@@ -1130,7 +1151,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Type",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}?,"runs":[{"start":char,"end":char,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth"?,"name":str?,"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
+            params: r##"{"layer":id?,"sizing":"autoWidth|autoHeight|fixed"?,"frameWidth":px?,"frameHeight":px?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}?,"runs":[{"start":char,"end":char,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth"?,"name":str?,"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
             enabled: has_doc,
             journal: true,
             run: |s, p| {
@@ -1213,6 +1234,7 @@ pub fn specs() -> Vec<CommandSpec> {
                             });
                         }
                     }
+                    if let Some(mode)=p.get("sizing").and_then(Value::as_str){set_sizing(t,dpi,mode,p)?;}
                     let lin = t.transform.m;
                     if let Some(b) = p.get("box").and_then(Value::as_array).filter(|b| b.len() == 4) {
                         let mut v = [0.0; 4];
@@ -1394,3 +1416,49 @@ mod tests;
 #[cfg(test)]
 #[path = "type_vertical_history_name_tests.rs"]
 mod vertical_history_name_tests;
+
+// The baseline is in text space. Project the difference through the existing
+// linear part so rotation, shear and scale survive changing the paragraph anchor.
+fn first_origin(t: &TextLayer, dpi: f32) -> Option<(f32, f32)> {
+    let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+    eng.layout(t, dpi).lines.first().map(|l| (l.x0, l.baseline))
+}
+fn pin_origin(t: &mut TextLayer, dpi: f32, before: Option<(f32, f32)>) {
+    if let Some((x, y)) = before
+        && let Some((u, v)) = first_origin(t, dpi)
+    {
+        let (dx, dy) = (f64::from(x - u), f64::from(y - v));
+        let m = &mut t.transform.m;
+        m[4] += m[0] * dx + m[2] * dy;
+        m[5] += m[1] * dx + m[3] * dy;
+    }
+}
+fn set_sizing(t: &mut TextLayer, dpi: f32, mode: &str, p: &Value) -> Result<()> {
+    if t.orientation != Orientation::Horizontal || !matches!(t.shape, TextShape::Point | TextShape::Box { .. }) {
+        return Err(bad("type.edit", "sizing requires horizontal point or paragraph text"));
+    }
+    if !matches!(mode, "autoWidth" | "autoHeight" | "fixed") {
+        return Err(bad("type.edit", "unknown sizing mode"));
+    }
+    let before = first_origin(t, dpi);
+    let boxed = matches!(t.shape, TextShape::Box { .. });
+    let (x, y, w, h) = if let TextShape::Box { x, y, width, height } = t.shape {
+        (x, y, width, height)
+    } else {
+        let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+        let b = eng.layout(t, dpi).bounds().unwrap_or([0., 0., 12., 12.]);
+        (0., 0., (b[2] - b[0]).ceil() + 2., (b[3] - b[1]).ceil() + 2.)
+    };
+    let dim = |key, default: f32| f32p(p, key).unwrap_or(default).clamp(1., 300_000.);
+    t.shape = if mode == "autoWidth" { TextShape::Point } else { TextShape::Box { x, y, width: dim("frameWidth", w), height: dim("frameHeight", h) } };
+    if t.paragraphs.is_empty() {
+        t.paragraphs.push(ParagraphRun { len: t.text.len(), style: ParagraphStyle::default() });
+    }
+    for r in &mut t.paragraphs {
+        r.style.auto_height = mode == "autoHeight";
+    }
+    if boxed != matches!(t.shape, TextShape::Box { .. }) {
+        pin_origin(t, dpi, before);
+    }
+    Ok(())
+}

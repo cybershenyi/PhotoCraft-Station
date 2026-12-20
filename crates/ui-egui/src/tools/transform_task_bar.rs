@@ -85,6 +85,17 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     let mut place = app.ui.panels.task_bar;
     let shown = TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place)).show(ui, area, |ui, cx| {
         let mut action = None;
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            let w = corners[0].distance(corners[1]);
+            let h = corners[0].distance(corners[3]);
+            // The shell measures compact task bars with an unconstrained cross
+            // axis. Its native Button reports a finite height in both passes.
+            let dimensions = format!("{w:.0} × {h:.0} px");
+            if Button::new(dimensions.clone()).show(ui).clicked() {
+                ui.ctx().copy_text(dimensions);
+            }
+        }
         for (icon, label, id) in [
             ("rotate_ccw", tl!("Rotate 90° Counter Clockwise"), "edit.transform.rotate90Ccw"),
             ("rotate_cw", tl!("Rotate 90° Clockwise"), "edit.transform.rotate90Cw"),

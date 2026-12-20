@@ -48,6 +48,9 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         return false;
     }
     // Shortcut-only: the tool host owns presses during a gesture.
+    if id == "layer.externalAiSelection" {
+        return app.session.active().is_some_and(|s| s.doc.selection.is_some());
+    }
     if id == "layer.selectUnderCursor" {
         return app.session.active().is_some() && !app.brush_resize.active();
     }

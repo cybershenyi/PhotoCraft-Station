@@ -12,6 +12,11 @@ use super::{PhotocraftApp, brand};
 /// window's title bar and the caption buttons take its ends; with the system's frame it shows the content and no title.
 pub fn title_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let title = title_text(app);
+    #[cfg(any(target_os = "macos", windows))]
+    let title = if app.session.active().is_none() { String::from("PhotoCraft Station  ·  0.3.0") } else { title };
+    #[cfg(any(target_os = "macos", windows))]
+    let (scale, theme, mut action) =
+        (app.session.prefs().interface.ui_scale.name(), app.ui.theme.clone(), crate::export_dialog::studio::chrome::Appearance::default());
     let out = TitleBar::new().show_titled(
         ui,
         Title::new(title),
@@ -22,9 +27,27 @@ pub fn title_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 crate::menus::menu_bar(app, ui);
             }
         },
-        |_, _| {},
+        |ui, _| {
+            #[cfg(any(target_os = "macos", windows))]
+            if ui.ctx().content_rect().width() > 730. {
+                action = crate::export_dialog::studio::chrome::appearance(scale, &theme, ui);
+            }
+            #[cfg(not(any(target_os = "macos", windows)))]
+            let _ = ui;
+        },
     );
     // The bar never closes the window: File › Exit asks about unsaved work first.
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        if let Some((key, val)) = action.prefs
+            && let Err(e) = app.run("prefs.set", serde_json::json!({"path":key,"value":val}))
+        {
+            app.ui.status = e;
+        }
+        if let Some(t) = action.theme {
+            app.set_theme(ui.ctx(), t);
+        }
+    }
     if out.close_requested {
         let _ = crate::menus::invoke(app, ui.ctx(), "file.exit", serde_json::json!({}));
     }

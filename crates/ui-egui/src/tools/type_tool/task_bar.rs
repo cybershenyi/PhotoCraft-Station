@@ -151,6 +151,8 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) 
     };
 
     // 1. Font family dropdown
+    #[cfg(any(target_os = "macos", windows))]
+    super::fonts::related_search(app, ui);
     let font_families = families();
     let entries: Vec<Entry<String>> = font_families.iter().map(|f| Entry::new(f.clone(), f.clone())).collect();
     let pick = Select::new(label(tl!("Font")), Bind::bound(&mut fam), &entries).show(ui);

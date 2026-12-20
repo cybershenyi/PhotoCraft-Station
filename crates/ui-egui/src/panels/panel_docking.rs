@@ -40,6 +40,8 @@ fn permissions(panel: &str) -> Permissions {
 
 /// Whether `panel` is in the workspace, docked or floating.
 pub(crate) fn is_shown(app: &PhotocraftApp, id: &str) -> bool {
+    #[cfg(any(target_os = "macos", windows))]
+    if let Some(open) = crate::export_dialog::studio::special_open(app,id) { return open; }
     app.ui.docking.layout().contains(&id.to_owned())
 }
 
@@ -55,6 +57,8 @@ pub(crate) fn is_checked(app: &PhotocraftApp, id: &str) -> bool {
 /// tab. Not measured, so as [`is_checked`] has it: a column collapsed to icons ticks the panel whose flyout is open, and
 /// a panel in a stack of entries (no tabs) is ticked while it is in the layout.
 pub(crate) fn window_menu_checked(app: &PhotocraftApp, id: &str) -> bool {
+    #[cfg(any(target_os = "macos", windows))]
+    if let Some(open) = crate::export_dialog::studio::special_open(app,id) { return open; }
     let panel = id.to_owned();
     let layout = app.ui.docking.layout();
     if layout.opens_in_flyout(&panel) {
@@ -70,6 +74,8 @@ pub(crate) fn window_menu_checked(app: &PhotocraftApp, id: &str) -> bool {
 /// Whether `panel` shows: the active tab of its group in an expanded column, neither the group minimized nor its column
 /// collapsed, or the panel open in a collapsed column's flyout.
 pub(crate) fn is_front(app: &PhotocraftApp, id: &str) -> bool {
+    #[cfg(any(target_os = "macos", windows))]
+    if let Some(open) = crate::export_dialog::studio::special_open(app,id) { return open; }
     let panel = id.to_owned();
     let layout = app.ui.docking.layout();
     layout.panel_state(&panel) == PanelState::Front || (layout.opens_in_flyout(&panel) && app.ui.flyout.as_ref() == Some(&panel))
@@ -84,6 +90,12 @@ const TRANSIENT_PANEL: &str = "brushSettings";
 /// closes its flyout instead, and stays in the layout. Returns whether the panel shows.
 pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) -> Result<bool, String> {
     let panel = registry::normalize(id).ok_or_else(|| format!("`{id}` is not a registered panel"))?;
+    #[cfg(any(target_os = "macos", windows))]
+    if let Some(active) = crate::export_dialog::studio::special_open(app,panel) {
+        let next=show.unwrap_or(!active);
+        crate::export_dialog::studio::set_special(app,panel,next);
+        return Ok(next);
+    }
     let owned = panel.to_owned();
     // Brush Settings is a transient window (#17659): it shares the Brushes tab group, which is an icon, so a toggle
     // (F5) that finds it in front closes it as it did when it floated, and does not only close the flyout. A locked
@@ -102,6 +114,10 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) 
         return Ok(false);
     }
     let show = show.unwrap_or_else(|| !is_front(app, panel));
+    #[cfg(any(target_os = "macos", windows))]
+    if show && panel == "studioWords" {
+        crate::export_dialog::studio::ocr::start(app)?;
+    }
     if app.ui.docking.layout().opens_in_flyout(&owned) {
         app.ui.flyout = show.then_some(owned);
         return Ok(show);
@@ -118,6 +134,25 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) 
         app.ui.flyout = Some(owned);
     }
     Ok(show)
+}
+
+/// Reposition only standalone floats. Keep user-created docks and tab groups intact.
+pub(crate) fn toggle_at_status(app: &mut PhotocraftApp, panel: &str, button: egui::Rect, screen: egui::Rect) -> Result<(), String> {
+    if is_front(app, panel) || is_shown(app, panel) {
+        return show_panel(app, panel, None).map(|_| ());
+    }
+    let open = Action::open(panel.to_owned(), None);
+    let (next, _) = planned(app, std::slice::from_ref(&open))?;
+    if !next.layout().floating.iter().any(|w| w.contains(panel) && w.panels().count() == 1) {
+        return show_panel(app, panel, None).map(|_| ());
+    }
+    let mut size = float_rect(&Map::new(), panel)?.size();
+    size.y += 42.;
+    let x = (button.center().x - size.x * 0.5).min(screen.right() - size.x - 4.).max(screen.left() + 4.);
+    let y = (button.top() - size.y - 5.).max(screen.top() + 4.);
+    let rect = egui::Rect::from_min_size(egui::pos2(x,y), size);
+    apply(app, vec![open, Action::move_floating(panel.to_owned(), rect)])?;
+    Ok(())
 }
 
 /// Applies `actions` to the workspace in order, all or none, under the lock: every change of the workspace from the
@@ -314,7 +349,7 @@ struct Panels<'a> {
 impl DockPanels<String> for Panels<'_> {
     /// A panel body is a memoized view keyed by its version (#16118).
     fn body(&mut self, panel: &String, ui: &mut egui::Ui, _: &mut BodyCx<'_>) {
-        if panel == CANVAS {
+        if panel == CANVAS || panel.starts_with("studio") {
             body(self.app, ui, panel);
         } else {
             super::region_versions::show_panel(self.app, ui, panel);
@@ -327,8 +362,11 @@ impl DockPanels<String> for Panels<'_> {
     /// which every version holds.
     fn content(&self, panel: &String) -> Option<u64> {
         match panel.as_str() {
+            #[cfg(any(target_os = "macos", windows))]
+            CANVAS if self.app.session.documents().is_empty() || self.app.ui.chrome.home.is_some() => None,
             CANVAS => Some(super::region_versions::canvas_dock(self.app)),
             TOOLBAR => Some(super::region_versions::toolbar(self.app)),
+            id if id.starts_with("studio") && is_front(self.app, id) => None,
             id if !is_front(self.app, id) => Some(super::region_versions::hidden_panel(self.app)),
             id => Some(super::region_versions::panel(self.app, id)),
         }
@@ -346,10 +384,24 @@ impl DockPanels<String> for Panels<'_> {
     fn group_view(&mut self, panels: &[String], _: usize, ui: &mut egui::Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
         if panels.iter().any(|panel| panel == TOOLBAR) {
             return Some(match at {
-                GroupAt::Measure(width) => super::toolbar::measure(self.app, ui, width),
+                GroupAt::Measure(width) => {
+                    let height = super::toolbar::measure(self.app, ui, width);
+                    #[cfg(any(target_os = "macos", windows))]
+                    let height = height + self.app.delivery.last_saved.rail_height(width);
+                    height
+                }
                 GroupAt::Show(rect) => {
                     // The rail is a memoized view of the framework: it replays while nothing it reads changed.
                     super::toolbar::toolbar(self.app, ui);
+                    #[cfg(any(target_os = "macos", windows))]
+                    {
+                        let h = self.app.delivery.last_saved.rail_height(rect.width());
+                        let mut area = rect;
+                        area.min.y = (rect.bottom() - h).max(rect.top() + super::toolbar::measure(self.app, ui, rect.width()));
+                        if h > 0. && area.height() >= h - 1. && self.app.delivery.last_saved.rail_button(ui, area, !self.app.dialog_open()) {
+                            crate::export_dialog::studio::last_saved::reopen(self.app);
+                        }
+                    }
                     rect.height()
                 }
             });
@@ -361,6 +413,9 @@ impl DockPanels<String> for Panels<'_> {
             // Protected, the canvas never sits in a flyout, which is what measures.
             GroupAt::Measure(_) => Some(CANVAS_MIN[1]),
             GroupAt::Show(rect) => {
+                #[cfg(any(target_os = "macos", windows))]
+                crate::export_dialog::studio::workspace::fixed_canvas(self.app, ui);
+                #[cfg(not(any(target_os = "macos", windows)))]
                 crate::canvas::document_area(self.app, ui);
                 Some(rect.height())
             }
@@ -368,7 +423,21 @@ impl DockPanels<String> for Panels<'_> {
     }
 
     fn panel_rows(&mut self, panel: &String) -> Vec<PanelRow> {
-        registry::entry(panel).map(|entry| (entry.rows)(self.app)).unwrap_or_default()
+        let mut rows = registry::entry(panel).map(|entry| (entry.rows)(self.app)).unwrap_or_default();
+        let lang = crate::i18n::current().code();
+        if lang.starts_with("zh") && matches!(self.app.ui.docking.layout().place(panel), Some(PanelPlace::Dock { .. })) {
+            use craft::ui::runtime::commands::CommandRef;
+            if !rows.is_empty() { rows.push(PanelRow::Separator); }
+            for (cmd, hans, hant) in [
+                (DockCommands::ToggleMinimized, "最小化", "最小化"),
+                (DockCommands::StepGroupUp, "上移面板组", "上移面板群組"),
+                (DockCommands::StepGroupDown, "下移面板组", "下移面板群組"),
+            ] {
+                let label = if lang=="zh-hant" {hant} else {hans};
+                rows.push(PanelRow::Labelled(label.to_owned().into(),CommandRef::from(cmd)));
+            }
+        }
+        rows
     }
 }
 
@@ -406,7 +475,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
             if matches!(layout.root.as_ref().and_then(|root| node_at(root, path)),
                 Some(Node::Dock { side: DockEdge::Start, columns, .. }) if columns.len() == 2));
     // A dock revealed at a window edge covers the canvas instead of taking room from it (#19876).
-    let config = DockConfig::default().group_order_items(true).native_windows(cfg!(not(target_arch = "wasm32"))).overlay_edge_reveals(true);
+    let config = DockConfig::default().group_order_items(!crate::i18n::current().code().starts_with("zh")).native_windows(cfg!(not(target_arch = "wasm32"))).overlay_edge_reveals(true);
     let output: DockAreaOutput<String> = {
         let mut panels = Panels { app: &mut *app };
         let mut area = DockArea::new(tl!("Panels").to_string(), Bind::given(workspace), &*specs, &mut panels, config);
@@ -441,6 +510,17 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     }
     let dragging = dragging(&edit);
     let changes: Vec<Action<String>> = actions.into_iter().chain(requested).collect();
+    #[cfg(any(target_os = "macos", windows))]
+    let changes = {
+        let mut edits = changes;
+        for id in ["studioStrip","studioDeal"] {
+            if app.ui.docking.layout().contains(&id.to_owned()) {
+                crate::export_dialog::studio::set_special(app,id,true);
+                edits.push(Action::close(id.to_owned()));
+            }
+        }
+        edits
+    };
     let applied = !changes.is_empty()
         && match apply_during(app, changes, dragging) {
             Ok(_) => true,
@@ -449,6 +529,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
                 false
             }
         };
+    #[cfg(any(target_os = "macos", windows))]
+    crate::export_dialog::studio::finish_dock(app);
     // A drag that ends with no change of its own in this pass still saves the steps it held.
     if !applied && !dragging && edit.ended().is_some() {
         crate::dock::persist(app);

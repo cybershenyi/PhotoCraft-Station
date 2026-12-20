@@ -101,15 +101,13 @@ pub(super) fn system_theme(_app: &PhotocraftApp, ctx: &egui::Context) -> Option<
     })
 }
 
-/// Resolve an absolute pixels-per-point preference without multiplying the OS DPI twice.
+/// Apply manual zoom relative to the system scale.
 /// Monitor dimensions are physical pixels, independent of window size and UI zoom.
 pub(super) fn display_scale(pref: prefs::UiScale, native: Option<f32>) -> f32 {
     let native = native.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0);
     match pref {
-        // The system's scale, fractional ones included (125%, 150%, 175%: #1072), and 100% on a
-        // large 4K display run unscaled (#1278); 200% there is a fixed choice.
         prefs::UiScale::Auto => native,
-        fixed => fixed.name().parse::<f32>().map_or(1.0, |pct| pct / 100.0),
+        fixed => native * fixed.name().parse::<f32>().map_or(1.0, |pct| pct / 100.0),
     }
 }
 

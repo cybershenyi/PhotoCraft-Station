@@ -470,3 +470,14 @@ fn language_cache_separates_catalogs_and_keys() {
     with_language(second, || assert_eq!(cache.get_or_build(1, || t("All").to_owned()), "second"));
     with_language(first, || assert_eq!(cache.get_or_build(1, || "unexpected rebuild".to_owned()), "first"));
 }
+
+#[test]
+fn station_ui_chinese_dock_commands() {
+    let catalog = super::framework_i18n();
+    if !super::catalogs_embedded() { return; }
+    for (code, close, float) in [("zh-hans", "关闭标签组", "浮动面板"), ("zh-hant", "關閉標籤群組", "浮動面板")] {
+        let lang = catalog.from_code(code).unwrap();
+        assert_eq!(catalog.tid(lang, "dockCommands.closeGroup", "Close Panel Group"), close);
+        assert_eq!(catalog.tid(lang, "dockCommands.undockPanel", "Undock Panel"), float);
+    }
+}

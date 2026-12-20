@@ -237,6 +237,10 @@ pub(super) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value)
 /// a type target, prepare the defaults for the next layer instead. `coalesce` is the gesture's history key
 /// (`history_keys::coalesce`); a running type session's key wins.
 pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce: Option<String>) {
+    if app.ui.text_edit.is_some() && props.get("align").is_some() {
+        super::editing::focus_editor(app.ctx());
+        app.ctx().request_repaint();
+    }
     if insertion_style::set_font(app, &props) {
         return;
     }

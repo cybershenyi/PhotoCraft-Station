@@ -17,7 +17,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["File"], "Save", Some("Cmd+S"), "file.save"),
     (&["File"], "Save As…", Some("Cmd+Shift+S"), "file.saveAs"),
     (&["File"], "Save a Copy…", Some("Cmd+Alt+S"), "file.saveACopy"),
-    (&["File"], "Revert", if cfg!(target_os = "macos") { None } else { Some("F12") }, "file.revert"),
+    (&["File"], "Revert", if cfg!(any(target_os = "macos", windows)) { None } else { Some("F12") }, "file.revert"),
     (&["File"], "---", None, "---"),
     (&["File", "Export"], "Quick Export as PNG", None, "file.export.quickExportAsPng"),
     (&["File", "Export"], "Export As…", Some("Cmd+Alt+Shift+W"), "file.export.exportAs"),
@@ -273,6 +273,8 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "Delete"], "Hidden Layers", None, "layer.delete.hiddenLayers"),
     (&["Layer"], "---", None, "---"),
     (&["Layer"], "Quick Export as PNG", Some("Cmd+Shift+'"), "layer.quickExportAsPng"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Layer"], "导出选区供外部AI编辑", None, "layer.externalAiSelection"),
     (&["Layer"], "Export As…", Some("Cmd+Alt+Shift+'"), "layer.exportAs"),
     (&["Layer"], "---", None, "---"),
     (&["Layer"], "Rename Layer…", None, "layer.renameLayer"),
@@ -815,6 +817,50 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Window"], "Paths", None, "window.panel.paths"),
     (&["Window"], "Patterns", None, "window.panel.patterns"),
     (&["Window"], "Properties", None, "window.panel.properties"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Window"], "OneStep", None, "window.panel.studioStrip"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Window"], "AI 图像工具", None, "window.panel.studioImage"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Window"], "AI 创作台", None, "window.panel.studioCreate"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Window"], "AI发牌手", None, "window.panel.studioDeal"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Window"], "API 控制台", None, "window.panel.studioAccounts"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Window"], "究极大爆炸", None, "window.panel.studioUltimate"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Window"], "大爆炸", None, "window.panel.studioWords"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Window"], "整理图层", None, "window.panel.studioTidy"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Window"], "计时与记账", None, "window.panel.studioLedger"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Window"], "白噪音", None, "window.panel.studioSound"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Window"], "在线音乐", None, "window.panel.studioMusic"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Window"], "番茄钟", None, "window.panel.studioTimer"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Window"], "参考图钉", None, "window.panel.studioNotes"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Window"], "画面对比", None, "window.panel.studioLook"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Window"], "生图任务", None, "window.panel.studioTasks"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Window"], "区域画质", None, "window.panel.studioLocal"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Window"], "图片填充与描边", None, "window.panel.studioPhoto"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Window"], "文字透视", None, "window.panel.studioPerspective"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Window"], "批量文案", None, "window.panel.studioText"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Window"], "跨文档复制", None, "window.panel.studioCopy"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Window"], "审稿水印", None, "window.panel.studioProof"),
+    #[cfg(any(target_os = "macos", windows))]
+    (&["Window"], "智能滤镜", None, "window.panel.studioFilters"),
     (&["Window"], "Shapes", None, "window.panel.shapes"),
     (&["Window"], "Styles", None, "window.panel.styles"),
     (&["Window"], "Swatches", None, "window.panel.swatches"),

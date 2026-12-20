@@ -40,7 +40,9 @@ pub(crate) fn render_content(layer: &Layer, rect: Rect, cx: &Ctx) -> Option<Buff
 }
 
 pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: &A) -> Result<Option<Buffer>, A::Error> {
-    let mut buf = match &layer.content {
+    let output = rect;
+    let rect = crate::studio_filters::padded(output, layer);
+    let buf = match &layer.content {
         LayerContent::Group(g) => {
             let mut b = alloc.filled(rect, [0.0; 4])?;
             super::composite::composite_stack_at_with(&g.children, &mut b, cx, super::advanced::Scope::ISOLATED, alloc)?;
@@ -66,6 +68,10 @@ pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx:
             None => alloc.filled(rect, [0.0; 4])?,
         },
     };
+    let rect = output;
+    let mut buf = buf;
+    crate::studio_surface::paint(&mut buf, layer, cx);
+    let mut buf = crate::studio_filters::apply(buf, layer, rect, alloc)?;
     if let Some(m) = mask_vals(layer, rect, cx) {
         for (p, k) in buf.px.iter_mut().zip(&m) {
             p[3] *= k;
@@ -215,6 +221,10 @@ pub(crate) fn render_fill(f: &Fill, rect: Rect, canvas: Rect, patterns: &pattern
 /// could reach in from outside). Clipped layers depend on the base, so they
 /// vanish with it.
 pub(crate) fn empty_in(layer: &Layer, rect: Rect) -> bool {
+    if crate::studio_surface::quad(layer).is_some() {
+        return false;
+    }
+    let rect = crate::studio_filters::padded(rect, layer);
     if effects::has_effects(layer) {
         // Render tiles away from a small text layer and its effects skip it entirely.
         return effects_reach(layer).is_some_and(|r| r.intersect(&rect).is_empty());

@@ -60,6 +60,9 @@ pub fn plan(doc: &Document) -> Result<Plan<'_>, Unsupported> {
     if doc.mode == photocraft_color::ColorMode::Multichannel {
         return Err(Unsupported("Multichannel inks (printed on the CPU)".into()));
     }
+    if doc.walk().iter().any(|(_, _, l)| l.visible && photocraft_compose::studio_filters::active(l)) {
+        return Err(Unsupported("Studio live filters use the CPU compositor".into()));
+    }
     let mut p = Planner::new(DocCtx::of(doc));
     let root = p.clear();
     // Start at the topmost layer that hides everything beneath it (an opaque fill layer): the

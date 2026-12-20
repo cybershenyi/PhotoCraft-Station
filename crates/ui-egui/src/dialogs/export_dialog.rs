@@ -27,7 +27,7 @@ use photocraft_engine::export_preset_cmds::{DEFAULT_RESAMPLE, export_resample};
 
 use crate::{ExportSettings, PhotocraftApp};
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) mod studio;
 const FORMATS: [(&str, &str); 7] = [("png", "PNG"), ("jpg", "JPG"), ("webp", "WebP"), ("tif", "TIFF"), ("tga", "TGA"), ("ico", "ICO"), ("jxl", "JPEG XL")];
 
@@ -1219,10 +1219,27 @@ fn write_export_file(
     source_profile: &Profile,
     new_file_only: bool,
 ) -> Result<Value, String> {
+    encode_and_save(app, doc, f, path, source_profile, new_file_only, false)
+}
+
+fn encode_and_save(
+    app: &mut PhotocraftApp,
+    doc: &Document,
+    f: &Map<String, Value>,
+    path: &str,
+    source_profile: &Profile,
+    new_file_only: bool,
+    flat_delivery: bool,
+) -> Result<Value, String> {
     let out = export_for_encoding(doc, f, None, source_profile)?;
     crate::app::ensure_memory_to_save(&out, path)?;
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;
-    let (bytes, warnings) = export(&out, path, &settings(f))?;
+    let (bytes, mut warnings) = export(&out, path, &settings(f))?;
+    if flat_delivery {
+        // The layered original was already archived (F10) or remains open (F12).
+        warnings
+            .retain(|w| !w.ends_with(" layer(s) flattened; layers, masks and blend modes are not kept") && !(w == "lossy compression" && s_fmt(f) == "jpg"));
+    }
     let write = if new_file_only {
         app.services.write_new.as_mut().ok_or("no exclusive export writer configured")?
     } else {

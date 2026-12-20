@@ -35,6 +35,8 @@ pub mod psblend;
 pub mod scripted_pattern;
 pub mod shape_split;
 pub mod smart_mix;
+pub mod studio_filters;
+pub mod studio_surface;
 mod uniform;
 pub mod viewport;
 

@@ -347,7 +347,10 @@ impl Layouter {
         let run_starts = running_starts(runs.iter().map(|r| r.len));
         let para_starts = running_starts(paras.iter().map(|r| r.len));
         let (box_rect, is_box) = match t.shape {
-            TextShape::Box { x, y, width, height } => ((x, y, width, height), true),
+            TextShape::Box { x, y, width, height } => {
+                let grow = !vertical && t.paragraphs.first().is_some_and(|r| r.style.auto_height);
+                ((x, y, width, if grow { f32::MAX } else { height }), true)
+            }
             // Path text is laid out as one point-text line, then bent onto the path. Area text
             // places its own lines (`area` below).
             TextShape::Point | TextShape::Path { .. } | TextShape::Area { .. } => ((0.0, 0.0, 0.0, 0.0), false),

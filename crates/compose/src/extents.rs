@@ -7,6 +7,9 @@ use super::{
 /// Bounds of a layer's own pixels (union over group children; the canvas
 /// for fill layers; an artboard's board).
 pub fn layer_bounds(layer: &Layer, canvas: Rect) -> Rect {
+    crate::studio_filters::padded(crate::studio_surface::bounds(layer, unfiltered_bounds(layer, canvas)), layer)
+}
+fn unfiltered_bounds(layer: &Layer, canvas: Rect) -> Rect {
     if let Some(f) = &layer.frame {
         // Empty placeholders are shell overlays, so they must not schedule a full frame-sized
         // mask/composite on either renderer (particularly on 24+ MP documents).

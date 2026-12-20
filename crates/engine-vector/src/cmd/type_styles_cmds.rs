@@ -128,7 +128,9 @@ fn perturbed_para() -> ParagraphStyle {
         space_after_pt: -1.0,
         auto_leading: -1.0,
         direction: TextDirection::Rtl,
-        hyphenate: true,mixed_gap:100,
+        hyphenate: true,
+        mixed_gap: 100,
+        auto_height: true,
         style_sheet: None,
     }
 }

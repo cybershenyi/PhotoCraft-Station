@@ -22,7 +22,8 @@ use super::{DOCUMENT_ITEM, PhotocraftApp, TOP_MENUS, UI_COMMANDS};
 /// the scans of the bridged rows and the workspace commands last.
 pub fn is_live(id: &str) -> bool {
     static UI_IDS: std::sync::OnceLock<std::collections::HashSet<&'static str>> = std::sync::OnceLock::new();
-    photocraft_engine::commands::find(id).is_some()
+    (cfg!(any(target_os = "macos", windows)) && id == "layer.externalAiSelection")
+        || photocraft_engine::commands::find(id).is_some()
         || UI_IDS.get_or_init(|| UI_COMMANDS.iter().map(|c| c.0).collect()).contains(id)
         || id.starts_with(super::DOCUMENT_ITEM)
         || id == "view.proofSetup.custom"
@@ -206,6 +207,8 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             }
             // Keyboard Shortcuts also belongs to Edit; only its duplicate Workspace row is disabled.
             let workspace_shortcuts = perspective_crop && id == "edit.keyboardShortcuts" && path == ["Window", "Workspace"];
+            #[cfg(any(target_os = "macos", windows))]
+            let label = if id == "window.panel.studioStrip" { crate::export_dialog::studio::workspace::strip_name() } else { label };
             let mut row = Row::new(path, id, label).enabled(!workspace_shortcuts && is_live(id) && is_enabled(app, id));
             if let Some(chord) = shortcut_of(app, id, sc) {
                 row = row.shortcut(chord);

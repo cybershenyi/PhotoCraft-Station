@@ -34,7 +34,7 @@ fn indexed_quick_mask_omits_the_depth_and_restores_index_on_exit() {
 
     app.run("layer.new.layer", json!({"name": "Top"})).unwrap();
     quick_mask(&mut app, true);
-    assert_eq!(title(&app), "oracle @ 100% (Top, Quick Mask)");
+    assert_eq!(title(&app), "oracle @ 100% (Quick Mask)");
 }
 
 #[test]
@@ -72,5 +72,5 @@ fn indexed_layer_mask_keeps_its_depth() {
     let layer = app.session.active().unwrap().active_layer.unwrap();
     app.run("layer.layerMask.revealAll", json!({"layer": layer.0})).unwrap();
     app.run("channel.target", json!({"channel": "mask"})).unwrap();
-    assert_eq!(title(&app), "oracle @ 100% (Top, Layer Mask/8)");
+    assert_eq!(title(&app), "oracle @ 100% (Layer Mask/8)");
 }

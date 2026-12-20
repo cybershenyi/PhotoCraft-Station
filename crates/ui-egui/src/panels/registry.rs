@@ -238,6 +238,62 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     floating("gradientEditor", || tl!("Gradient Editor").to_string(), "blend", [520.0, 440.0], |app, ui| scrolled(app, ui, crate::gradient_ui::editor::show)),
     floating("measurementLog", || tl!("Measurement Log").to_string(), "ruler", [620.0, 320.0], crate::tools::analysis::log_panel::body),
     floating("notes", || tl!("Notes").to_string(), "square_plus", [260.0, 300.0], |app, ui| scrolled(app, ui, crate::tools::analysis::notes_panel::body)),
+    #[cfg(any(target_os = "macos", windows))]
+    PanelEntry {
+        min: [112., 86.],
+        ..panel("studioStrip", || crate::export_dialog::studio::workspace::strip_name().into(), "grid", LEAST, |app, ui| crate::export_dialog::studio::panel(app, ui, "studioStrip"))
+    },
+    #[cfg(any(target_os = "macos", windows))]
+    PanelEntry {
+        min: [244., 86.],
+        ..panel("studioImage", || "AI 图像工具".into(), "contrast", LEAST, |app, ui| crate::export_dialog::studio::panel(app, ui, "studioImage"))
+    },
+    #[cfg(any(target_os = "macos", windows))]
+    floating("studioCreate", || "AI 创作台".into(), "palette", [978., 660.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioCreate")),
+    #[cfg(any(target_os = "macos", windows))]
+    floating("studioDeal", || "AI发牌手".into(), "grid", [1160., 724.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioDeal")),
+    #[cfg(any(target_os = "macos", windows))]
+    floating("studioAccounts", || "API 控制台".into(), "adjustments", [788., 545.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioAccounts")),
+    #[cfg(any(target_os = "macos", windows))]
+    floating("studioUltimate", || "究极大爆炸".into(), "text_cursor", [280., 120.], |_, _| {}),
+    #[cfg(any(target_os = "macos", windows))]
+    floating("studioWords", || "大爆炸".into(), "text_cursor", [480., 550.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioWords")),
+    #[cfg(any(target_os = "macos", windows))]
+    floating("studioTidy", || "整理图层".into(), "layers", [416., 510.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioTidy")),
+    #[cfg(any(target_os = "macos", windows))]
+    floating("studioLedger", || "计时与记账".into(), "ruler", [415., 470.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioLedger")),
+    #[cfg(any(target_os = "macos", windows))]
+    floating("studioSound", || "白噪音".into(), "blend", [356., 186.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioSound")),
+    #[cfg(any(target_os = "macos", windows))]
+    floating("studioMusic", || "在线音乐".into(), "history", [264., 318.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioMusic")),
+    #[cfg(any(target_os = "macos", windows))]
+    floating("studioTimer", || "番茄钟".into(), "history", [316., 134.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioTimer")),
+    #[cfg(any(target_os = "macos", windows))]
+    floating("studioNotes", || "参考图钉".into(), "square_plus", [382., 440.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioNotes")),
+    #[cfg(any(target_os = "macos", windows))]
+    floating("studioLook", || "画面对比".into(), "split_horizontal", [750., 530.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioLook")),
+    #[cfg(any(target_os = "macos", windows))]
+    floating("studioTasks", || "生图任务".into(), "history", [320., 448.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioTasks")),
+    #[cfg(any(target_os = "macos", windows))]
+    floating("studioLocal", || "区域画质".into(), "contrast", [362., 439.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioLocal")),
+    #[cfg(any(target_os = "macos", windows))]
+    floating("studioPhoto", || "图片填充与描边".into(), "grid", [374., 520.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioPhoto")),
+    #[cfg(any(target_os = "macos", windows))]
+    floating(
+        "studioPerspective",
+        || "文字透视".into(),
+        "text_cursor",
+        [490., 532.],
+        |app, ui| crate::export_dialog::studio::panel(app, ui, "studioPerspective"),
+    ),
+    #[cfg(any(target_os = "macos", windows))]
+    floating("studioText", || "批量文案".into(), "text_cursor", [462., 550.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioText")),
+    #[cfg(any(target_os = "macos", windows))]
+    floating("studioCopy", || "跨文档复制".into(), "layers", [336., 460.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioCopy")),
+    #[cfg(any(target_os = "macos", windows))]
+    floating("studioProof", || "审稿水印".into(), "text_cursor", [366., 445.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioProof")),
+    #[cfg(any(target_os = "macos", windows))]
+    floating("studioFilters", || "智能滤镜".into(), "adjustments", [336., 510.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioFilters")),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
@@ -401,6 +457,13 @@ fn full_layout() -> Layout<String> {
         Column::new(LEGACY_GROUPS.iter().map(|(key, _)| *key).filter(|key| !EXPANDED_GROUPS.contains(key)).map(legacy_group).collect()).with_iconic(true);
     let canvas =
         Node::split(Axis::Y, SplitSize::FixedSecond(TIMELINE_HEIGHT), Node::tabs(vec![CANVAS.to_owned()], 0), Node::tabs(vec!["timeline".to_owned()], 0));
+    #[cfg(any(target_os = "macos", windows))]
+    let canvas = Node::split(
+        Axis::X,
+        SplitSize::FixedFirst(152.),
+        Node::tabs(vec!["studioStrip".to_owned()], 0),
+        Node::split(Axis::X, SplitSize::FixedSecond(283.), canvas, Node::tabs(vec!["studioImage".to_owned()], 0)),
+    );
     let beside = Node::split(Axis::X, SplitSize::Ratio(0.8), canvas, Node::dock(DockEdge::End, vec![expanded, icons]));
     let root = Node::split(Axis::X, SplitSize::FixedFirst(TOOLBAR_DOCK_WIDTH), Node::dock(DockEdge::Start, vec![toolbar]), beside);
     // Ids from the table order, so the built-in layout's windows are the same on every build of it.
@@ -431,6 +494,10 @@ fn preset_panels(name: &str) -> Vec<&'static str> {
     shown.extend(
         LEGACY_GROUPS.iter().filter(|(key, _)| groups.contains(key)).flat_map(|(_, panels)| panels.iter().copied()).filter(|panel| *panel != "brushSettings"),
     );
+    #[cfg(any(target_os = "macos", windows))]
+    if name == "Essentials" {
+        shown.push("studioStrip");
+    }
     if name == "Motion" {
         shown.push("timeline");
     }

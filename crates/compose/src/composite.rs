@@ -352,6 +352,9 @@ fn composite_artboard_with<A: BufferAlloc>(
 
 /// The surface `render_content` reads `layer`'s pixels from, when that is all it draws.
 pub(crate) fn pixel_surface(layer: &Layer) -> Option<&Surface> {
+    if crate::studio_filters::active(layer) {
+        return None;
+    }
     if matches!(layer.content, LayerContent::Group(_) | LayerContent::Fill(_) | LayerContent::Adjustment(_)) {
         return None;
     }
@@ -423,6 +426,7 @@ fn composite_layer_plain_with<A: BufferAlloc>(
         && matches!(&layer.content, LayerContent::Group(g) if g.children.iter().any(|c| c.visible && matches!(c.content, LayerContent::Adjustment(_))));
     if let LayerContent::Group(g) = &layer.content
         && layer.frame.is_none()
+        && !crate::studio_filters::active(layer)
         && layer.blend == BlendMode::PassThrough
         && layer.fill_opacity >= 1.0
         && !effects::has_effects(layer)
@@ -561,6 +565,7 @@ fn composite_layer_plain_with<A: BufferAlloc>(
         return Ok(());
     }
     if !matches!(layer.content, LayerContent::Group(_) | LayerContent::Fill(_) | LayerContent::Adjustment(_))
+        && !crate::studio_filters::active(layer)
         && let Some(s) = layer.surface()
         && layer.blend == BlendMode::Normal
         && opacity >= 1.0

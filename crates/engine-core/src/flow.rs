@@ -372,9 +372,223 @@ pub fn apply_names(s: &mut Session, p: &Value) -> Result<Value> {
             }
             l.name = new.trim().to_string();
         }
+        if p["group"] == true {
+            let mut end = doc.layers.len();
+            while end > 1 {
+                let qualifies = |i: usize| {
+                    let l = &doc.layers[i];
+                    !l.locks.all
+                        && !l.locks.position
+                        && !l.clipped
+                        && l.children().is_none()
+                        && !doc.is_background(l.id)
+                        && !doc.layers.get(i + 1).is_some_and(|l| l.clipped)
+                        && changes.iter().any(|(id, _, _)| *id == l.id.0)
+                };
+                let mut first = end - 1;
+                if qualifies(first) {
+                    while first > 0 && qualifies(first - 1) && doc.layers[first - 1].content.kind_name() == doc.layers[end - 1].content.kind_name() {
+                        first -= 1;
+                    }
+                }
+                if end - first > 1 {
+                    let name = format!("{}  ·  {}", doc.layers[first].name, end - first);
+                    let stack = doc.layers.drain(first..end).collect();
+                    let group = Layer::group(name, stack);
+                    doc.layers.insert(first, group);
+                }
+                end = first;
+            }
+        }
         Ok(())
     })?;
     Ok(json!({"count":changes.len()}))
+}
+
+/// A normalized quad follows a text edit even if it changes the glyph bounds.
+pub fn perspective(s: &mut Session, p: &Value) -> Result<Value> {
+    use photocraft_compose::studio_surface as fx;
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let bad = || EngineError::Other("请选择可编辑文字层，四角不可交叉".into());
+    let q: fx::Quad = serde_json::from_value(p["quad"].clone()).map_err(|_| bad())?;
+    let ids = match p.get("layers") {
+        None => st.selected_layers().to_vec(),
+        Some(v) => v.as_array().ok_or_else(bad)?.iter().map(|a| a.as_u64().map(LayerId).ok_or_else(bad)).collect::<Result<Vec<_>>>()?,
+    };
+    if ids.is_empty() || ids.len() > 256 || !fx::valid(q) {
+        return Err(bad());
+    }
+    s.edit("Type perspective", |doc, _| {
+        for &id in &ids {
+            crate::type_cmds::check_text_unlocked(doc, id)?;
+            if doc.effective_locks(id).position || !fx::set_quad(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?, q) {
+                return Err(bad());
+            }
+        }
+        Ok(())
+    })?;
+    Ok(json!({"count":ids.len()}))
+}
+/// Commit a photo to a shape as an editable paint rather than rasterizing its outline.
+pub fn picture(s: &mut Session, p: &Value) -> Result<Value> {
+    use base64::Engine as _;
+    use photocraft_compose::studio_surface as fx;
+    let bad = || EngineError::Other("请选择可编辑形状，并使用 4096 像素以内的图片".into());
+    let id = LayerId(p["layer"].as_u64().ok_or_else(bad)?);
+    let stroke = p["stroke"] == true;
+    let remove = p["remove"] == true;
+    let bytes = if let Some(v) = p["rgba"].as_str() {
+        if v.len() > 90_000_000 {
+            return Err(bad());
+        }
+        Some(base64::engine::general_purpose::STANDARD.decode(v).map_err(|_| bad())?)
+    } else {
+        None
+    };
+    s.edit("Shape image paint", |doc, _| {
+        let locked = doc.effective_locks(id);
+        if locked.all || locked.pixels {
+            return Err(bad());
+        }
+        let mut layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?.clone();
+        if !matches!(layer.content, LayerContent::Shape(_)) {
+            return Err(bad());
+        }
+        if remove {
+            if !fx::set_photo(&mut layer, stroke, None) {
+                return Err(bad());
+            }
+        } else {
+            let dims = |key: &str| p[key].as_u64().and_then(|v| u32::try_from(v).ok()).ok_or_else(bad);
+            let src = doc.layer(id).ok_or_else(bad)?;
+            let mut img = if let Some(data) = &bytes {
+                fx::Photo { width: dims("width")?, height: dims("height")?, data, options: [1., 0., 0., 0., 0.], tint: [0; 3] }
+            } else {
+                fx::photo(src, stroke).ok_or_else(bad)?
+            };
+            if let Some(v) = p.get("tint") {
+                img.tint = serde_json::from_value(v.clone()).map_err(|_| bad())?;
+            }
+            if let Some(v) = p.get("options") {
+                img.options = serde_json::from_value(v.clone()).map_err(|_| bad())?;
+            }
+            if !fx::set_photo(&mut layer, stroke, Some(img)) {
+                return Err(bad());
+            }
+            if let LayerContent::Shape(sh) = &mut layer.content {
+                if stroke && sh.stroke.is_none() {
+                    sh.stroke = Some(Default::default());
+                }
+                if !stroke && sh.fill.is_none() {
+                    sh.fill = Some(photocraft_doc::Fill::Solid(photocraft_color::Color::BLACK));
+                }
+                crate::vector_cmds::refresh_shape(doc, sh);
+            }
+        }
+        *doc.layer_mut(id).ok_or_else(bad)? = layer;
+        Ok(())
+    })?;
+    Ok(json!({"layer":id.0}))
+}
+
+/// Replace each layer's changed span in a single history item, with the same
+/// text run boundary rules as direct typing. A stale preview is never applied.
+pub fn batch_text(s: &mut Session, p: &Value) -> Result<Value> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let stale = || EngineError::Other("文字已变化，请刷新文案列表".into());
+    if p["doc"].as_u64() != Some(st.doc.id.0) || p["revision"].as_u64() != Some(st.revision) {
+        return Err(stale());
+    }
+    let rows: Vec<(u64, String, String)> = serde_json::from_value(p["changes"].clone()).map_err(|_| stale())?;
+    if rows.is_empty() || rows.len() > 1024 || rows.iter().any(|(_, _, t)| t.len() > 128 * 1024 || t.contains('\0')) {
+        return Err(stale());
+    }
+    s.edit("Batch text", |doc, _| {
+        let dpi = doc.resolution_dpi;
+        for (id, before, after) in &rows {
+            let id = LayerId(*id);
+            crate::type_cmds::check_text_unlocked(doc, id)?;
+            let fmt = doc.pixel_format();
+            let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            let LayerContent::Text(t) = &mut l.content else { return Err(stale()) };
+            if &t.text != before {
+                return Err(stale());
+            }
+            let normalized = crate::type_cmds::norm_text(after);
+            let (a, b, span) = crate::type_cmds::changed_span(&t.text, &normalized);
+            crate::type_cmds::replace_text(t, a, b, span);
+            crate::type_cmds::refresh_at(dpi, fmt, t);
+        }
+        Ok(())
+    })?;
+    Ok(json!({"count":rows.len()}))
+}
+
+/// One edit per stack replacement or cross-layer transfer. The underlying
+/// bitmap, type, group and Photoshop smart-object representation stay intact.
+pub fn live_filters(s: &mut Session, p: &Value) -> Result<Value> {
+    use photocraft_compose::studio_filters::{self as filters, Filter};
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    if st.doc.mode != photocraft_color::ColorMode::Rgb || st.doc.depth != photocraft_color::SampleType::U8 {
+        return Err(EngineError::Other("Studio filters require RGB 8-bit".into()));
+    }
+    let id = p["layer"].as_u64().map(LayerId).or(st.active_layer).ok_or_else(|| EngineError::Other("Select a layer".into()))?;
+    let l = st.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if st.doc.effective_locks(id).all || matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Fill(_)) {
+        return Err(EngineError::Other("Select an unlocked image, shape, text or group layer".into()));
+    }
+    let invalid = || EngineError::Other("Invalid live filter parameters".into());
+    let mut stack = filters::read(l);
+    let mut update = None;
+    if let Some(from) = p["source"].as_u64().map(LayerId) {
+        if from == id {
+            return Err(invalid());
+        }
+        let mut source = filters::read(st.doc.layer(from).ok_or(EngineError::NoLayer(from))?);
+        if source.is_empty() {
+            return Err(invalid());
+        }
+        if let Some(n) = p["index"].as_u64() {
+            if n >= source.len() as u64 {
+                return Err(invalid());
+            }
+            stack.push(source.remove(n as usize));
+        } else {
+            stack.append(&mut source)
+        }
+        if p["copy"] == false {
+            if st.doc.effective_locks(from).all {
+                return Err(invalid());
+            }
+            update = Some((from, source));
+        }
+    } else {
+        let a = p["filters"].as_array().ok_or_else(invalid)?;
+        if a.len() > filters::MAX {
+            return Err(invalid());
+        }
+        stack.clear();
+        for v in a {
+            let kind = filters::KINDS.iter().position(|&k| v["kind"] == k).ok_or_else(invalid)? as u8;
+            let radius = u8::try_from(v["radius"].as_u64().ok_or_else(invalid)?).map_err(|_| invalid())?;
+            let angle = i16::try_from(v["angle"].as_i64().unwrap_or(0)).map_err(|_| invalid())?;
+            let mix = u8::try_from(v["mix"].as_u64().unwrap_or(100)).map_err(|_| invalid())?;
+            stack.push(Filter { kind, radius, angle, mix, enabled: v["enabled"].as_bool().unwrap_or(true) });
+        }
+    }
+    let count = stack.len();
+    s.edit("Studio live filters", move |doc, _| {
+        if !filters::write(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?, &stack) {
+            return Err(EngineError::Other("最多 8 个滤镜，作用半径之和不超过 96 像素".into()));
+        }
+        if let Some((from, remaining)) = update
+            && !filters::write(doc.layer_mut(from).ok_or(EngineError::NoLayer(from))?, &remaining)
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    })?;
+    Ok(json!({"layer":id.0,"count":count}))
 }
 
 #[cfg(test)]

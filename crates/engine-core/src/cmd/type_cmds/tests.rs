@@ -1069,3 +1069,52 @@ fn apply_box_clamps_sizes_to_a_finite_minimum_and_maximum() {
     apply_box(&mut t, [0.0, 0.0, -20.0, 0.25]);
     assert_eq!(box_size(&t), (1.0, 1.0));
 }
+
+#[test]
+fn studio_alignment_keeps_single_point_line_in_place() -> Result<()> {
+    let mut s = session();
+    let layer = s.execute("type.create", json!({"text":"Align", "x":41, "y":47, "size":18}))?["layer"].clone();
+    let before = s.execute("type.info", json!({"layer":layer}))?["bounds"].clone();
+    assert!(before.is_array());
+    for alignment in ["center", "right", "left"] {
+        s.execute("type.setStyle", json!({"layer":layer,"align":alignment}))?;
+        assert_eq!(s.execute("type.info", json!({"layer":layer}))?["bounds"], before);
+    }
+    Ok(())
+}
+
+#[test]
+fn studio_text_sizing_round_trip() -> Result<()> {
+    let mut s = session();
+    let layer = s.execute("type.create", json!({"text":"Frame", "x":27, "y":26, "size":16}))?["layer"].clone();
+    let id = layer.as_u64().ok_or_else(|| EngineError::BadParams { cmd: "type.create".into(), msg: "missing layer".into() })?;
+    s.execute("type.edit", json!({"layer":layer,"sizing":"autoHeight","frameWidth":96}))?;
+    let first = text_layer(&s, id).shape;
+    s.execute("type.edit", json!({"layer":layer,"text":"One\nTwo\nThree\nFour"}))?;
+    let next = text_layer(&s, id).shape;
+    assert!(matches!((first,next),(TextShape::Box{height:a,..},TextShape::Box{height:b,..}) if b>a));
+    s.execute("type.edit", json!({"layer":layer,"sizing":"fixed","frameHeight":40}))?;
+    assert!(matches!(text_layer(&s,id).shape,TextShape::Box{height,..} if (height-40.).abs()<0.001));
+    s.execute("type.edit", json!({"layer":layer,"sizing":"autoWidth"}))?;
+    assert!(matches!(text_layer(&s, id).shape, TextShape::Point));
+    Ok(())
+}
+
+#[test]
+fn replacement_uses_selected_font_at_run_boundary() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x":0,"y":40,"text":"LIU, YUHAN!"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("type.setStyle", json!({"layer":id,"range":[5,10],"font":"Courier","size":21,"weight":700})).unwrap();
+    let wanted = text_layer(&s,id).runs[1].style.clone();
+    let left = text_layer(&s,id).runs[0].style.clone();
+    assert_ne!(wanted.font_family, left.font_family);
+    for (start,end,text) in [(5,10,"A"),(6,6,"BC"),(5,8,"小明")] {
+        s.execute("type.edit",json!({"layer":id,"replace":{"start":start,"end":end,"text":text}})).unwrap();
+        let t = text_layer(&s,id);
+        assert_eq!(t.runs.len(),3);
+        assert_eq!(t.runs[0].style,left);
+        assert_eq!(t.runs[1].style,wanted);
+        assert_eq!(t.runs[2].style,left);
+    }
+    assert_eq!(text_layer(&s,id).text,"LIU, 小明!");
+}

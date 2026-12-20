@@ -20,6 +20,19 @@ const HOME_CARD_ZOOM: f32 = 1.65;
 /// Show Home Recent Files off.
 pub(super) fn start_screen(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
+    #[cfg(any(target_os = "macos", windows))]
+    if ui.is_visible() {
+        crate::export_dialog::studio::chrome::home(app, ui);
+        if !app.session.documents().is_empty()
+            && !app.dialog_open()
+            && !ctx.any_popup_open()
+            && !overlay::any_open(&ctx, OpenFilter::Keys)
+            && crate::window_keys::take_escape(&ctx)
+        {
+            app.ui.chrome.home = None;
+        }
+        return;
+    }
     let show_recent = !cfg!(target_arch = "wasm32") && app.session.prefs().interface.show_home_recent_files;
     let recent = if show_recent { crate::home_recent_ui::recent_files(app, HOME_RECENT) } else { Vec::new() };
     let thumbs = crate::home_recent_ui::thumbnails(&ctx);

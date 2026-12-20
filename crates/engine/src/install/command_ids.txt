@@ -11,6 +11,10 @@ select.rect
 layer.new.layer
 layer.new.group
 layer.groupLayers
+layer.studioPerspective
+layer.studioPhoto
+layer.studioText
+layer.liveFilters
 layer.reviewNames
 layer.studioMix
 layer.flow

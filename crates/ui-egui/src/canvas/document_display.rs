@@ -166,7 +166,14 @@ pub(crate) fn view_follows_pointer(app: &PhotocraftApp, idx: usize) -> bool {
 pub(crate) fn navigation(app: &PhotocraftApp) -> NavigationOptions {
     let p = app.session.prefs();
     let mut options = NavigationOptions::default();
-    options.wheel = if p.general.zoom_with_scroll_wheel { WheelScheme::Zoom } else { WheelScheme::Scroll };
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        // Alt inverts the wheel scheme. Acrobat maps Command to zoom.
+        options.wheel = app.ctx().input(|i| if i.modifiers.command { WheelScheme::Acrobat } else if i.modifiers.alt { WheelScheme::Scroll } else { WheelScheme::Zoom });
+        options.middle_button = craft::behavior::MiddleButton::Pan;
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    { options.wheel = if p.general.zoom_with_scroll_wheel { WheelScheme::Zoom } else { WheelScheme::Scroll }; }
     options.animated_zoom = p.general.animated_zoom;
     options.zoom_clicked_point_to_center = p.tools.zoom_clicked_point_to_center;
     options.flick_panning = p.tools.enable_flick_panning;
@@ -396,6 +403,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         // A costly Move drag's picture of the layers, at the pointer, in every view of the dragged document (its
         // canvas hides them meanwhile).
         clipping.extend(crate::move_ui::snapshot_shapes(app, ctx, &space.view, idx));
+        #[cfg(any(target_os = "macos", windows))]
+        if primary {
+            clipping.extend(crate::export_dialog::studio::proof::shapes(app, ctx, &space.view, idx));
+        }
         // Color Range's Selection Preview: the dialog's proxy mask, drawn by the selection overlay without ants.
         if let Some(preview) = crate::color_range_ui::selection_preview(app, ctx) {
             SelectionOverlay::new(format!("{label} Selection Preview"), &*preview.mask)

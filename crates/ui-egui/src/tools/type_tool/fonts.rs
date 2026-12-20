@@ -224,3 +224,88 @@ pub(crate) fn finish_font_state(app: &mut PhotocraftApp, state: FontSourceState)
     }
     app.ui.font_filters = filters;
 }
+
+#[cfg(any(target_os = "macos", windows))]
+fn associated(family: &str, query: &str) -> bool {
+    const NAMES: &[(&str, &str)] = &[
+        ("misans", "小米 米家 红米"),
+        ("opposans", "欧珀 绿厂 黑厂 一加"),
+        ("harmonyos", "华为 鸿蒙 花厂"),
+        ("huaweisans", "华为 花厂"),
+        ("vivo", "维沃 蓝厂"),
+        ("pingfang", "苹果 苹方 萍方 pf"),
+        ("sfpro", "苹果 三藩 旧金山"),
+        ("sourcehansans", "思源黑体 思黑 adobe"),
+        ("sourcehanserif", "思源宋体 思宋 adobe"),
+        ("notosans", "谷歌 思源黑体 google"),
+        ("notoserif", "谷歌 思源宋体 google"),
+        ("alibaba", "阿里巴巴 普惠体 淘宝"),
+        ("dingtalk", "钉钉 进步体"),
+        ("tencent", "腾讯 企鹅"),
+        ("wechat", "微信 微信读书"),
+        ("douyin", "抖音 字节"),
+        ("microsoftyahei", "微软 微软雅黑 微软正黑 雅黑 windows"),
+        ("simhei", "黑体 中易"),
+        ("simsun", "宋体 中易"),
+        ("kaiti", "楷体"),
+        ("songti", "宋体"),
+        ("heiti", "黑体"),
+        ("fangsong", "仿宋"),
+        ("youyuan", "幼圆"),
+        ("fz", "方正"),
+        ("hanyi", "汉仪"),
+        ("helvetica", "赫尔维提卡 瑞士"),
+        ("arial", "爱丽儿 微软"),
+        ("timesnewroman", "新罗马 衬线"),
+        ("din", "数字 德国"),
+        ("hanzipen", "翩翩 手写"),
+        ("yuanti", "圆体"),
+        ("wenquanyi", "文泉驿"),
+    ];
+    let key: String = family.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+    key.contains(query) || NAMES.iter().any(|(name, aliases)| key.contains(name) && aliases.contains(query))
+}
+#[cfg(any(target_os = "macos", windows))]
+pub(super) fn related_search(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let id = ui.scope_id().with("studio-find-font");
+    let mut pick = None;
+    ui.menu_button("搜字", |ui| {
+        ui.set_min_width(218.);
+        let mut query = ui.ctx().data(|v| v.get_temp::<String>(id)).unwrap_or_default();
+        let edit = ui.add(egui::TextEdit::singleline(&mut query).hint_text("字体名、米、绿厂、苹果…").desired_width(214.));
+        if !ui.ctx().memory(|m| m.has_focus(edit.id)) && ui.input(|i| !i.pointer.any_down()) {
+            edit.request_focus();
+        }
+        let term: String = query.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+        if edit.changed() {
+            ui.ctx().data_mut(|d| d.insert_temp(id, query));
+        }
+        let names = families();
+        let found: Vec<_> = names.iter().filter(|n| term.is_empty() || associated(n, &term)).collect();
+        ui.weak(format!("{} 个字体家族", found.len()));
+        egui::ScrollArea::vertical().max_height(290.).show(ui, |ui| {
+            for family in found {
+                if ui.button(family.as_str()).clicked() {
+                    pick = Some(family.clone());
+                    ui.close();
+                }
+            }
+        });
+    })
+    .response
+    .on_hover_text("按名称或别名查找字体");
+    if let Some(family) = pick {
+        photocraft_text::served::request(&family);
+        let variants = styles(&family);
+        let style = variants
+            .iter()
+            .find(|v| **v == app.ui.tool_options.type_style)
+            .or_else(|| variants.iter().find(|v| matches!(v.as_str(), "Regular" | "常规" | "Normal")))
+            .or_else(|| variants.first())
+            .cloned()
+            .unwrap_or_else(|| "Regular".into());
+        app.ui.tool_options.type_font = family.clone();
+        app.ui.tool_options.type_style = style.clone();
+        super::defaults::apply(app, serde_json::json!({"font":family,"fontStyle":style}), None);
+    }
+}

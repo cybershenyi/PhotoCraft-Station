@@ -29,6 +29,10 @@ pub(crate) enum LayersMenuCommand {
     /// Cmd+/ (`layer.lockLayers`) lock All directly.
     #[command(label = "Lock Layers…")]
     LockLayersDialog,
+    #[command(label = "创建调色大师")]
+    CreateMix,
+    #[command(label = "一键通道抠图")]
+    ChannelCutout,
 }
 
 /// The saved name of a thumbnail size: the one rule both the saved entry and the panel's row menu use.
@@ -155,12 +159,34 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         command("layer.new.groupFromLayers"),
         command("layer.flow"),
     ]);
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        rows.extend([
+            PanelRow::Command(CommandRef::from(LayersMenuCommand::CreateMix)),
+            command("window.panel.studioTidy"),
+            PanelRow::Command(CommandRef::from(LayersMenuCommand::ChannelCutout)),
+            command("window.panel.studioFilters"),
+            command("window.panel.studioCopy"),
+            command("window.panel.studioText"),
+        ]);
+        if let Some(layer) = active {
+            match &layer.content {
+                photocraft_doc::LayerContent::Text(_) => rows.push(command("window.panel.studioPerspective")),
+                photocraft_doc::LayerContent::Shape(_) => rows.push(command("window.panel.studioPhoto")),
+                _ => {}
+            }
+        }
+    }
     // Ungroup Layers, exports, Merge, Merge Visible and Create/Release Clipping Mask (#18480).
     if group_active {
         rows.push(command("layer.ungroupLayers"));
     }
     if !adjustment {
         rows.push(command("layer.quickExportAsPng"));
+        #[cfg(any(target_os = "macos", windows))]
+        if app.session.active().is_some_and(|s| s.doc.selection.is_some()) {
+            rows.push(command("layer.externalAiSelection"));
+        }
         rows.push(command("layer.exportAs"));
     }
     rows.push(PanelRow::Separator);
@@ -204,6 +230,10 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
         row(LayersPanelCommands::CollapseAll, CommandState::new().enabled(app.session.is_enabled("layer.setExpanded"))),
         (CommandRef::from(LayersMenuCommand::LockLayersDialog), CommandState::new().enabled(app.session.is_enabled(LOCK_LAYERS))),
     ];
+    #[cfg(any(target_os = "macos", windows))]
+    for cmd in [LayersMenuCommand::CreateMix, LayersMenuCommand::ChannelCutout] {
+        states.push((CommandRef::from(cmd), CommandState::new().enabled(app.session.active().is_some())));
+    }
     if app.session.active().is_some_and(|st| st.selected_layers().len() > 1) {
         let duplicate = CommandState::new().enabled(crate::menus::is_enabled(app, DUPLICATE)).title(tl!("Duplicate Layers…"));
         states.push((CommandRef::new(DUPLICATE), duplicate));
@@ -253,8 +283,16 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
 /// Runs a fired settings command of the panel menu. `false` for every other command: PhotoCraft's `layer.arrange.*`
 /// bindings stay the one path of the stacking keys, and the catalogue commands run through the menus.
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
-    if LayersMenuCommand::from_ref(command).is_some() {
-        open_lock_layers(app);
+    if let Some(which) = LayersMenuCommand::from_ref(command) {
+        match which {
+            LayersMenuCommand::LockLayersDialog => { open_lock_layers(app); }
+            #[cfg(any(target_os = "macos", windows))]
+            LayersMenuCommand::CreateMix => crate::export_dialog::studio::workspace::create_mix(app),
+            #[cfg(any(target_os = "macos", windows))]
+            LayersMenuCommand::ChannelCutout => crate::export_dialog::studio::workspace::cut_layer(app, _ctx),
+            #[cfg(not(any(target_os = "macos", windows)))]
+            _ => return false,
+        }
         return true;
     }
     let Some(which) = LayersPanelCommands::from_ref(command) else { return false };

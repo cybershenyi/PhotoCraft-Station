@@ -172,6 +172,8 @@ fn layer_pixels_cmp(a: &Layer, b: &Layer, surf: SurfaceCmp) -> bool {
         xmp: _,
     } = a;
     *id == b.id
+        && photocraft_compose::studio_filters::read(a)==photocraft_compose::studio_filters::read(b)
+        && !(photocraft_compose::studio_surface::active(a)||photocraft_compose::studio_surface::active(b))
         && *visible == b.visible
         && *blend == b.blend
         && *opacity == b.opacity
@@ -451,6 +453,13 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
 /// smart-object cache, fill cache) damages only the tiles that changed ([`tile_damage`]), so
 /// undoing a brush dab on a full-canvas layer redraws the dab's tiles, not the canvas (#9329).
 pub fn step_damage(a: &Document, b: &Document) -> Option<Rect> {
+    // Edits can cross tile boundaries through a live filter on an ancestor.
+    fn decorators(layers: &[Layer]) -> bool {
+        layers.iter().any(|l| photocraft_compose::studio_filters::active(l) || l.children().is_some_and(|c| decorators(c)))
+    }
+    if decorators(&a.layers) || decorators(&b.layers) {
+        return None;
+    }
     if !doc_pixels_equal(a, b) {
         return None;
     }
@@ -817,6 +826,7 @@ pub fn layer_bounds(l: &Layer) -> Option<Rect> {
         LayerContent::Group(g) => g.children.iter().filter_map(layer_bounds).fold(Rect::EMPTY, |a, b| a.union(&b)),
         _ => l.surface().map(|s| s.content_bounds()).unwrap_or(Rect::EMPTY),
     };
+    let r = photocraft_compose::studio_surface::bounds(l, r);
     (!r.is_empty()).then_some(r)
 }
 

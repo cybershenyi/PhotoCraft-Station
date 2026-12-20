@@ -41,13 +41,27 @@ pub fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         crate::distort_ui::drop_foreign(app, ui.ctx());
         crate::layer_transfer::prepare(app, ui.ctx());
         if app.home_screen_up() {
-            // The Home screen hides the tabs: a floating window dropped on it docks nowhere (#16415).
+            // Home has no document drop target. On macOS keep the docked tabs live above it.
             app.dock_drop_rect = None;
             app.drop_canvas_rect = None;
             app.ui.task_bar_shown = None;
+            #[cfg(any(target_os = "macos", windows))]
+            if app.ui.document_windows.docked.iter().any(|group| !group.documents.is_empty()) {
+                let shared = RefCell::new(&mut *app);
+                let _ = CanvasPanel::new()
+                    .tabs(|ui, cx| tabs::strip(&mut shared.borrow_mut(), ui, cx))
+                    .show(ui, |ui, _| start_screen(&mut shared.borrow_mut(), ui));
+            } else {
+                start_screen(app, ui);
+            }
+            #[cfg(not(any(target_os = "macos", windows)))]
             start_screen(app, ui);
         } else {
             crate::panels::region_versions::show_canvas(app, ui, documents);
+            #[cfg(any(target_os = "macos", windows))]
+            crate::export_dialog::studio::workspace::compare_button(app, ui);
+            #[cfg(any(target_os = "macos", windows))]
+            crate::export_dialog::studio::ocr::overlay(app, ui);
         }
         crate::layer_transfer::finish(app, ui.ctx());
         // The Shift+Alt+right-click HUD Color Picker (#6098), while its gesture is held.

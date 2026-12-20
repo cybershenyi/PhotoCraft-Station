@@ -726,6 +726,13 @@ fn open_path(app: &mut PhotocraftApp, path: &str) -> Result<Value, String> {
 fn invoke_export_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> Result<Option<Result<Value, String>>, String> {
     let result = match id {
         "file.export.exportAs" => Some(Ok(json!({"dialog": crate::export_dialog::open(app)?.value()}))),
+        #[cfg(any(target_os = "macos", windows))]
+        "layer.externalAiSelection" => Some(crate::export_dialog::studio::external_selection(app)),
+        #[cfg(any(target_os = "macos", windows))]
+        "layer.quickExportAsPng" if params.as_object().is_none_or(|o| o.is_empty()) => Some(crate::export_dialog::studio::quick_layers(app)),
+        #[cfg(any(target_os = "macos", windows))]
+        "file.export.quickExportAsPng" if matches!(app.session.prefs().export.quick_export_format, photocraft_engine::prefs::QuickExportFormat::Png) =>
+            Some(crate::export_dialog::studio::quick_document(app)),
         "file.export.quickExportAsPng" => Some(crate::export_dialog::quick_export_png(app)),
         "file.export.shareJpg" => Some(crate::export_dialog::share(app)),
         "file.export.renderVideo" if params.get("dir").is_none() => {

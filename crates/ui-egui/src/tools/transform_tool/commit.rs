@@ -127,7 +127,31 @@ pub fn commit(app: &mut PhotocraftApp) {
         return;
     }
     let made = t.made;
-    let r = if let Some(w) = &warp {
+    let mut projection = None;
+    if warp.is_none()
+        && t.target.is_none()
+        && t.layers.is_empty()
+        && let Some(l) = app.session.active().and_then(|st| st.doc.layer(LayerId(t.layer)))
+        && matches!(&l.content,LayerContent::Text(text) if text.warp.is_none())
+        && let Some(src) = l.surface().map(|s| s.content_bounds()).filter(|b| !b.is_empty())
+    {
+        use photocraft_compose::studio_surface as fx;
+        let original = fx::quad(l);
+        let affine = rect_to_quad_affine(rect, quad);
+        // Ordinary affine edits keep native type metrics. A keystone is stored
+        // relative to glyph bounds so later text changes can re-use it.
+        if (affine.is_none() || original.is_some() && affine.as_ref().is_some_and(|m| m.m[1].abs() + m.m[2].abs() > 1e-7))
+            && let Some(h) = super::Homography::rect_to_quad(rect, quad)
+        {
+            projection = Some(fx::corners(original.unwrap_or(fx::UNIT), src).map(|[x, y]| {
+                let (u, v) = h.apply(f64::from(x), f64::from(y));
+                [(u as f32 - src.x0 as f32) / src.width() as f32, (v as f32 - src.y0 as f32) / src.height() as f32]
+            }));
+        }
+    }
+    let r = if let Some(q) = projection {
+        app.run("layer.studioPerspective", json!({"layers":[t.layer],"quad":q}))
+    } else if let Some(w) = &warp {
         // The warp's bounds are the frame it was built over (a stored smart warp's, or Warp Text's).
         let mut p = json!({"layer": t.layer, "rect": w.bounds, "warp": w, "interpolation": interpolation});
         // Free Transform's warp toggle on a pixel layer is a Free Transform step (#17579).

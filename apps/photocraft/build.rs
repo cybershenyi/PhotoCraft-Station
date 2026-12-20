@@ -42,7 +42,7 @@ fn main() {
             }
         }
     } else {
-        std::env::var("CARGO_PKG_VERSION").unwrap_or_default()
+        "0.3.0".to_owned()
     };
     println!("cargo:rustc-env=PHOTOCRAFT_BUILT_VERSION={built_version}");
 
@@ -63,9 +63,13 @@ fn main() {
     }
     let mut res = winresource::WindowsResource::new();
     res.set_icon(build_channel::windows_icon_path(nightly))
-        .set("ProductName", if nightly { "PhotoCraft Nightly" } else { "PhotoCraft" })
-        .set("FileDescription", if nightly { "PhotoCraft Nightly image editor" } else { "PhotoCraft image editor" })
-        .set("CompanyName", "Learning Machines LLC")
+        .set("ProductName", if nightly { "PhotoCraft Nightly" } else { "PhotoCraft Station" })
+        .set("FileDescription", if nightly { "PhotoCraft Nightly image editor" } else { "PhotoCraft Station image editor" })
+        .set("CompanyName", "PhotoCraft Station")
+        .set("ProductVersion", &built_version)
+        .set("FileVersion", &built_version)
+        .set_version_info(winresource::VersionInfo::PRODUCTVERSION, 3u64 << 32)
+        .set_version_info(winresource::VersionInfo::FILEVERSION, 3u64 << 32)
         .set("LegalCopyright", "Copyright (c) the PhotoCraft authors. MIT OR Apache-2.0.")
         .set("OriginalFilename", "photocraft.exe")
         .set("InternalName", "photocraft");

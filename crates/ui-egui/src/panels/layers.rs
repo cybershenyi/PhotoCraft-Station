@@ -30,8 +30,6 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let holds_menu = crate::crop_ui::commit_on_panel_press(app, ui);
     // Thumbnail Contents is the clip preference alone, so the panel reads it each pass.
     app.ui.layers_settings.options.thumbnail_contents = crate::layers_panel_ui::thumbnail_contents(app);
-    #[cfg(target_os = "macos")]
-    crate::export_dialog::studio::workspace::layers(app,ui);
     let Some(st) = app.session.active_tracked() else {
         layers_tree::no_model(app);
         static TREE: LazyLock<Tracked<EmptyLayers>> = LazyLock::new(|| Tracked::new(EmptyLayers));
@@ -64,7 +62,36 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(tree) = &*model else { return };
     let thumbs = Thumbnails::<LayerThumb<LayerId>>::in_context(&ctx, "photocraft-layer-thumbs", ThumbnailOptions::new());
     let source = PhotoThumbs::new(app, &st.doc);
+    // Keep the framework filter and its bindings, reserving only the trailing icon.
+    #[cfg(any(target_os = "macos", windows))]
+    let inline_export = settings.show_filters && ui.available_width() >= 232.;
+    #[cfg(any(target_os = "macos", windows))]
+    let mut export = false;
+    #[cfg(any(target_os = "macos", windows))]
+    let mut filter_selection = None;
+    #[cfg(any(target_os = "macos", windows))]
+    if inline_export {
+        use craft::layers::ui::filter::LayerFilterBar;
+        use craft::ui::contract::Props as _;
+        let modes = tree.blend_modes(false, &filter.mode);
+        let mut room = ui.available_rect_before_wrap();
+        let right = room.right();
+        room.max.x -= 29.;
+        let bar = ui.scope_builder(egui::UiBuilder::new().id_salt("layer-filter").max_rect(room), |ui| {
+            ui.shrink_clip_rect(room);
+            LayerFilterBar::new(Bind::bound(&mut filter)).blend_modes(&modes).focus_name(app.find_layers_focus).show(ui)
+        });
+        if bar.inner.changed {
+            filter_selection = filter.deselect_hidden(&**tree);
+        }
+        let rect = egui::Rect::from_center_size(egui::pos2(right - 13., bar.response.rect.center().y), egui::vec2(26., 22.));
+        let mut button = ui.new_child(egui::UiBuilder::new().id_salt("layer-quick-png").max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)));
+        export = crate::export_dialog::studio::workspace::quick_png_button(&mut button);
+    }
     let mut panel = LayersPanel::new(tree).settings(settings).thumbnails(&thumbs, &source).filter(Bind::bound(&mut filter)).document(st.doc.id);
+    #[cfg(any(target_os = "macos", windows))]
+    if inline_export { panel = panel.filter_bar(false); }
     if !holds_menu {
         panel = panel.row_menu(|target| layers_tree::row_menu_rows(app, tree, target));
     }
@@ -105,6 +132,8 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if filter != before {
         app.ui.layer_filter = filter;
     }
+    #[cfg(any(target_os = "macos", windows))]
+    crate::export_dialog::studio::live::drop_on_layer(app, ui, out.hovered);
     if out.hovered.is_some() {
         app.hover_layer = out.hovered;
     }
@@ -113,7 +142,13 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         Some(mv) => crate::layers_panel_ui::preview_reorder(app, &super::layers_events::move_params(mv)),
         None => app.reorder_preview = None,
     }
+    #[cfg(any(target_os = "macos", windows))]
+    if let Some(selection) = filter_selection {
+        super::layers_events::apply_layers_events(app, &ctx, vec![craft::layers::ui::panel::LayersEvent::Select(selection)]);
+    }
     super::layers_events::apply_layers_events(app, &ctx, out.events);
+    #[cfg(any(target_os = "macos", windows))]
+    if export { crate::export_dialog::studio::workspace::export_layers(app); }
 }
 
 /// Arrow keys held after a press on the Layers panel, until a pass of the panel has taken the press.

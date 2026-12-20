@@ -41,7 +41,7 @@ fn draw_crop(app: &mut PhotocraftApp) {
 fn a_pending_crop_names_crop_preview_at_depth_8_for_every_depth() {
     for depth in [8, 16, 32] {
         let mut app = app(depth);
-        assert_eq!(title(&app), format!("oracle @ 100% (Quads, RGB/{depth})"), "the untouched default frame keeps the title");
+        assert_eq!(title(&app), format!("oracle @ 100% (RGB/{depth})"), "the untouched default frame keeps the title");
 
         draw_crop(&mut app);
         assert_eq!(title(&app), "oracle @ 100% (Crop Preview, RGB/8)", "{depth}-bit document");
@@ -56,7 +56,7 @@ fn a_lab_16_bit_crop_reads_8_bits_and_commits_at_16() {
     assert_eq!(title(&app), "oracle @ 100% (Crop Preview, Lab/8)");
 
     assert!(crate::crop_ui::apply(&mut app), "the crop commits");
-    assert_eq!(title(&app), "oracle @ 100% (Quads, Lab/16)", "the committed document keeps its depth");
+    assert_eq!(title(&app), "oracle @ 100% (Lab/16)", "the committed document keeps its depth");
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn cancel_brings_the_active_layer_and_depth_back() {
     let mut app = app(16);
     draw_crop(&mut app);
     crate::crop_ui::discard(&mut app);
-    assert_eq!(title(&app), "oracle @ 100% (Quads, RGB/16)");
+    assert_eq!(title(&app), "oracle @ 100% (RGB/16)");
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn classic_mode_keeps_the_active_layer_and_depth() {
     let mut app = app(16);
     app.ui.tool_options.crop.shield.classic_mode = true;
     draw_crop(&mut app);
-    assert_eq!(title(&app), "oracle @ 100% (Quads, RGB/16)");
+    assert_eq!(title(&app), "oracle @ 100% (RGB/16)");
 }
 
 /// Only the document being cropped changes; CMYK was not measured and keeps today's title.
@@ -92,12 +92,12 @@ fn other_tabs_and_unmeasured_modes_keep_their_title() {
     app.run("file.new", json!({"width": 32, "height": 32, "name": "other", "depth": 16})).unwrap();
     app.sync_views();
     draw_crop(&mut app);
-    assert_eq!(title(&app), "oracle @ 100% (Quads, RGB/16)", "the tab of the document not being cropped");
+    assert_eq!(title(&app), "oracle @ 100% (RGB/16)", "the tab of the document not being cropped");
 
     let mut app = self::app(8);
     app.run("image.mode.cmyk", json!({})).unwrap();
     draw_crop(&mut app);
-    assert_eq!(title(&app), "oracle @ 100% (Quads, CMYK/8)");
+    assert_eq!(title(&app), "oracle @ 100% (CMYK/8)");
 }
 
 /// Two colour channels targeted together were not measured: the title keeps the active layer and depth.
@@ -106,5 +106,5 @@ fn two_targeted_colour_channels_keep_the_title() {
     let mut app = app(16);
     app.run("channel.target", json!({"channel": {"color": "red", "colors": [0, 1]}})).unwrap();
     draw_crop(&mut app);
-    assert_eq!(title(&app), "oracle @ 100% (Quads, RGB/16)");
+    assert_eq!(title(&app), "oracle @ 100% (RGB/16)");
 }

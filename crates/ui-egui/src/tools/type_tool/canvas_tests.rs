@@ -1697,7 +1697,7 @@ mod multi_layer_formatting {
         number(&mut h, "Leading", "84");
         h.get_by_label("Faux Bold").click();
         h.run();
-        h.get_by_label("Center text").click();
+        h.query_all_by_label("Center text").min_by(|a,b| a.rect().top().total_cmp(&b.rect().top())).unwrap().click();
         h.run();
         number(&mut h, "Indent left margin", "9");
         for (id, scale) in [(ids[0], 2.0), (ids[1], 4.0)] {
@@ -2464,4 +2464,29 @@ fn styles_at_a_collapsed_caret_shows_the_caret_s_paragraph() {
         let (_, p) = super::styles_at(&app).unwrap();
         assert_eq!(p.align, want, "caret {caret}");
     }
+}
+
+#[test]
+fn station_ui_numeric_input_after_align() {
+    let mut app = new_app();
+    let id = LayerId(app.run("type.create", json!({"text":"AB","size":60,"x":400,"y":400})).unwrap()["layer"].as_u64().unwrap());
+    let ctx = app.ctx().clone();
+    let mut h = Harness::builder().allow_missing_glyphs().with_context(ctx).with_size(vec2(1500.,900.)).build_app(
+        |ui, app: &mut PhotocraftApp| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.horizontal(|ui| super::options_bar(app,ui));
+                crate::canvas::testing::document_area(app,ui);
+            });
+        }, app);
+    h.run_steps(4);
+    let p = glyph(&mut h,id,0,0.5);
+    click(&mut h,p);
+    assert!(h.state().ui.text_edit.is_some());
+    h.query_all_by_label("Center text").min_by(|a,b| a.rect().top().total_cmp(&b.rect().top())).unwrap().click();
+    h.run_steps(3);
+    h.event(egui::Event::Key {key:egui::Key::Num7, physical_key:None,pressed:true,repeat:false,modifiers:Modifiers::NONE});
+    h.event(egui::Event::Text("7".into()));
+    h.run_steps(3);
+    assert!(h.state().ui.text_edit.is_some());
+    assert!(text(h.state(),id).text.contains('7'));
 }

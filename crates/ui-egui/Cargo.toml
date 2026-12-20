@@ -14,7 +14,7 @@ workspace = true
 suite = ["craft/suite"]
 
 [dependencies]
-chrono = { workspace = true }
+chrono = { workspace = true, features = ["clock"] }
 craft-print = { workspace = true }
 craft-xml = { workspace = true }
 craft = { workspace = true, features = ["ui", "layers", "color-ui", "draw", "imaging", "window", "keymap", "automation", "theme-store", "print", "menu", "timeline", "text", "text-font-picker", "font-catalog", "font-manager", "quit", "cms", "tracked-serde"] }
@@ -74,10 +74,16 @@ sys-locale = "=0.3.2"
 winsafe = { version = "=0.0.29", default-features = false, features = ["kernel", "dxgi", "advapi", "user"] }
 # Share window on Windows (`dialogs/export_dialog.rs`, `share`). Pinned like winsafe above.
 robius-share = "=0.3.0"
+sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }
+rfd = { workspace = true }
+ureq = "3.5"
+image = { workspace = true, features = ["webp","png","jpeg"] }
 
 # Safe physical display dimensions for View > Actual Size. Both are already in the lockfile.
 [target.'cfg(target_os = "macos")'.dependencies]
+sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }
 core-graphics = "=0.23.2"
+rfd = { workspace = true }
 security-framework = "3.7"
 ureq = "3.5"
 image = { workspace = true, features = ["webp","png","jpeg"] }
@@ -107,6 +113,7 @@ craft = { workspace = true, features = ["screen-testing", "settings-testing"] }
 toml = { version = "1.1", default-features = false, features = ["std", "serde", "display"] }
 
 [build-dependencies]
+chrono = { workspace = true }
 serde_json = { workspace = true }
 toml = "1"
 

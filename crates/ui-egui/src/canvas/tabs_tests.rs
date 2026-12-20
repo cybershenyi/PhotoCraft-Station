@@ -125,17 +125,17 @@ fn quick_mask_mode_names_the_quick_mask_in_the_tab() {
 
     let detail = title(&h);
     assert!(detail.starts_with("ch1-p01.png @ 100%"), "{detail}");
-    assert!(detail.contains("Layer 1") && detail.contains("RGB"), "the active layer and the mode: {detail}");
+    assert!(!detail.contains("Layer 1") && detail.contains("RGB"), "only the mode: {detail}");
     assert!(!detail.contains('*'), "the tab's modified mark shows unsaved changes, not the text");
 
     h.state_mut().run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     let detail = title(&h);
     assert!(detail.contains("Quick Mask"), "Quick Mask mode is named: {detail}");
-    assert!(detail.contains("Layer 1") && !detail.contains("RGB"), "the quick mask replaces the mode, the layer stays: {detail}");
+    assert!(!detail.contains("Layer 1") && !detail.contains("RGB"), "the quick mask replaces the mode, the layer stays hidden: {detail}");
 
     h.state_mut().run("select.editInQuickMaskMode", json!({"on": false})).unwrap();
     let detail = title(&h);
-    assert!(detail.contains("Layer 1") && detail.contains("RGB") && !detail.contains("Quick Mask"), "{detail}");
+    assert!(!detail.contains("Layer 1") && detail.contains("RGB") && !detail.contains("Quick Mask"), "{detail}");
 }
 
 #[test]
@@ -185,7 +185,7 @@ fn tiled_document_titles_follow_individual_views() {
         let name = &app.session.documents()[0].doc.name;
         let title = tiled_control(&h, Role::Tab, name).expect("the edited document's title is inside its tile");
         let label = title.accesskit_node().label().unwrap();
-        assert!(label.contains("@ 50% (Retouch, RGB/16)") && label.ends_with(", modified"), "{label}");
+        assert!(label.contains("@ 50% (RGB/16)") && label.ends_with(", modified"), "{label}");
         let panes = super::document_area::arranged_panes(app, app.last_canvas_rect).unwrap();
         let cell = panes.iter().find(|(i, _)| *i == 0).unwrap().1;
         let canvases = super::arranged_cells(app, app.last_canvas_rect).unwrap();

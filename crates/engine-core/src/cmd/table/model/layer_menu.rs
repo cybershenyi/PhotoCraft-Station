@@ -62,7 +62,35 @@ fn creation() -> Vec<CommandSpec> {
             crate::layer_multi_cmds::can_group_layers,
             crate::layer_multi_cmds::group_layers
         ),
-        cmd!("layer.reviewNames", "Review Names", ["Layer"], None, r#"{"doc":uint,"revision":uint,"changes":array}"#, has_doc, crate::flow::apply_names),
+        cmd!("layer.studioPerspective", "Type Perspective", ["Layer"], None, r#"{"layers":array?,"quad":array}"#, has_layer, crate::flow::perspective),
+        cmd!(
+            "layer.studioPhoto",
+            "Shape Image Paint",
+            ["Layer"],
+            None,
+            r#"{"layer":id,"stroke":bool?,"options":array?,"tint":array?,"rgba":str?,"width":uint?,"height":uint?,"remove":bool?}"#,
+            has_layer,
+            crate::flow::picture
+        ),
+        cmd!("layer.studioText", "Replace Layer Text", ["Layer"], None, r#"{"doc":uint,"revision":uint,"changes":array}"#, has_doc, crate::flow::batch_text),
+        cmd!(
+            "layer.liveFilters",
+            "Studio Live Filters",
+            ["Layer"],
+            None,
+            r#"{"layer":id?,"filters":array?,"source":id?,"index":uint?,"copy":bool?}"#,
+            has_layer,
+            crate::flow::live_filters
+        ),
+        cmd!(
+            "layer.reviewNames",
+            "Review Names",
+            ["Layer"],
+            None,
+            r#"{"doc":uint,"revision":uint,"changes":array,"group":bool?}"#,
+            has_doc,
+            crate::flow::apply_names
+        ),
         cmd!("layer.studioMix", "Color Mixer", ["Layer"], None, r#"{"values":array,"create":bool}"#, has_doc, crate::flow::mix),
         cmd!("layer.flow", "Auto Layout", ["Layer"], Some("Shift+A"), "{}", crate::layer_multi_cmds::can_group_layers, |s, _| {
             crate::layer_multi_cmds::group_layers(s, &json!({"name":"自动布局","flow":true}))

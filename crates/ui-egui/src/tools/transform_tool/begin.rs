@@ -38,6 +38,32 @@ fn configured(app: &PhotocraftApp, session: TransformSession<SessionWarp>, allow
 /// pixels) and what the box needs to map document points ([`Placed`]), when `layer` has one
 /// (`smart_cmds::placed_box`). `b` is the document-space rect the preview texture covers.
 fn placed_of(doc: &Document, layer: &photocraft_doc::Layer, b: photocraft_geom::Rect) -> Option<([f64; 4], [[f64; 2]; 4], Placed)> {
+    // Give editable type the same relative transform as a placed source. The
+    // bitmap used for interactive preview is still in document coordinates.
+    if let LayerContent::Text(text) = &layer.content
+        && text.warp.is_none()
+        && doc.selection.is_none()
+    {
+        use photocraft_compose::studio_surface as fx;
+        let frame = Rect::new(b.x0.into(), b.y0.into(), b.x1.into(), b.y1.into());
+        let (source, quad) = if let Some(q) = fx::quad(layer) {
+            let r = layer.surface()?.content_bounds();
+            let src = [r.x0, r.y0, r.x1, r.y1].map(f64::from);
+            (src, fx::corners(q, r).map(|p| p.map(f64::from)))
+        } else {
+            let [a, b, c, d, e, f] = text.transform.m;
+            if b.abs() + c.abs() < 1e-8 {
+                return None;
+            }
+            let mut eng = photocraft_text::shared().lock().unwrap_or_else(|p| p.into_inner());
+            let source = eng.layout(text, doc.resolution_dpi).bounds()?.map(f64::from);
+            let [x, y, u, v] = source;
+            let corners = [[x, y], [u, y], [u, v], [x, v]].map(|[i, j]| [a * i + c * j + e, b * i + d * j + f]);
+            (source, corners)
+        };
+        let inverse = Homography::rect_to_quad(source, quad)?.inverse()?;
+        return Some((source, quad, Placed { inverse, quad: placed_state(quad).quad, frame }));
+    }
     let (source, quad) = photocraft_engine::smart_cmds::placed_box(doc, layer)?;
     let LayerContent::Smart(sm) = &layer.content else { return None };
     let inverse = photocraft_engine::smart_cmds::placement(sm).inverse()?;
@@ -166,7 +192,11 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     // pixels move whole, so no selection lifts any.
     let placed = if frame_only { None } else { placed_of(&doc, layer, b) };
     let session = app.ui.alloc_id();
-    let allow = type_allow(matches!(layer.content, LayerContent::Text(_)));
+    let perspective_type = matches!(&layer.content,LayerContent::Text(t) if t.warp.is_none())
+        && doc.selection.is_none()
+        && doc.mode == photocraft_color::ColorMode::Rgb
+        && doc.depth == photocraft_color::SampleType::U8;
+    let allow = type_allow(matches!(layer.content, LayerContent::Text(_)) && !perspective_type);
     let warp_ok = !frame_only && !matches!(layer.content, LayerContent::Group(_));
     let transform = FreeTransform {
         session: match &placed {

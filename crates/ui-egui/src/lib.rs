@@ -13,7 +13,7 @@
 /// prompt shows both, and an AppImage's menu entry gets the icon.
 #[cfg(not(target_arch = "wasm32"))]
 pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
-    icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.photocraft.png")),
+    icon_png: Some(include_bytes!("../../../assets/app-icon/studio-fox.png")),
     accent: Some([0x2f, 0x7b, 0xf5]),
     ..craft::update::suite::PHOTOCRAFT
 };
@@ -323,7 +323,7 @@ pub use tools::vector_ui;
 type InfoSampleKey = (DocId, i32, i32, u64, u32, u32);
 
 pub struct PhotocraftApp {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     delivery: export_dialog::studio::Delivery,
     pub session: Session,
     pub ui: UiState,
