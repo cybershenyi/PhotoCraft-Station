@@ -242,6 +242,19 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
         LayersEvent::ShowOnly(row) | LayersEvent::UndoShowOnly(row) => {
             actions.push(("layer.showOnly".into(), json!({"layer": row.layer().0})));
         }
+        #[cfg(any(target_os="macos", windows))]
+        LayersEvent::CustomLabel { rows, color } => {
+            let Some(id) = rows.first() else {return};
+            let multi = rows.len() > 1 || (selection.len() > 1 && selection.contains(id));
+            let target = if multi {selection.to_vec()} else {rows};
+            if let Some([r,g,b]) = color {
+                let color = format!("#{r:02X}{g:02X}{b:02X}");
+                let params = if multi {json!({"color": color})} else {json!({"layer": target[0].0, "color":color})};
+                actions.push(("layer.setLabelColor".into(),params));
+            } else {
+                app.delivery.labels.open(doc.id.0,target);
+            }
+        }
         LayersEvent::LabelColor { rows, color, .. } => {
             let color = layers_tree::doc_label(color).id();
             if rows.len() > 1 || (rows.len() == 1 && selection.len() > 1 && rows.iter().all(|r| selection.contains(r))) {
@@ -294,7 +307,11 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
                             actions.push(("layer.frame.setContent".into(), p));
                         }
                     } else {
-                        actions.push(("layer.moveTo".into(), move_params(&mv)));
+                        let mut params = move_params(&mv);
+                        if doc.is_background(mv.target) {
+                            params["position"] = json!("above");
+                        }
+                        actions.push(("layer.moveTo".into(), params));
                     }
                 }
                 LayerDrop::SubRows(mv) if mv.group == SubRowGroup::SmartFilters => {
@@ -665,6 +682,15 @@ fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, target: &MenuTarget<L
             return;
         }
     }
+    #[cfg(any(target_os="macos",windows))]
+    if command == layers_tree::COPY_SVG {
+        if let (Some(st), Some(id)) = (app.session.active(), layer) {
+            let single = [id];
+            let ids = if target.on_selection || st.selected_layers().contains(&id) { st.selected_layers() } else { &single };
+            app.ui.status = crate::export_dialog::studio::layer_svg::copy(ctx, &st.doc, ids);
+        }
+        return;
+    }
     if command == layers_tree::RENAME {
         if let Some(id) = layer {
             app.layers_rename = Some(id);
@@ -817,6 +843,11 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             continue;
         }
         // Double-clicking a mask thumbnail opens its settings: show Properties.
+        #[cfg(any(target_os = "macos", windows))]
+        if id == "layers.createMix" {
+            crate::export_dialog::studio::workspace::create_mix(app);
+            continue;
+        }
         if id == "ui.properties" {
             if let Err(e) = crate::panel_docking::show_panel(app, "properties", Some(true)) {
                 app.ui.status = e;

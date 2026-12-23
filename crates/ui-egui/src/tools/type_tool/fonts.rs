@@ -40,12 +40,32 @@ pub(crate) fn families_key() -> (u64, u64) {
 /// "Regular" when it has none. The picker's style rows list the same faces.
 pub fn styles(family: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    for face in photocraft_text::fonts::catalog().styles(family) {
+    let mut faces=photocraft_text::fonts::catalog().styles(family);
+    faces.sort_by_key(|f|(!regular(&f.style),f.weight as u16,f.italic));
+    for face in faces {
         if !names.contains(&face.style) {
             names.push(face.style);
         }
     }
+
     if names.is_empty() { vec!["Regular".into()] } else { names }
+}
+
+fn regular(name:&str)->bool {
+    name.eq_ignore_ascii_case("regular") || matches!(name,"常规"|"標準"|"常規")
+}
+
+#[cfg(any(target_os="macos",windows))]
+fn display_family(family:&str,english:bool)->String {
+    if !english {
+        let faces=photocraft_text::fonts::catalog().styles(family);
+        if let Some(local)=faces.iter().flat_map(|f|&f.localized_families)
+            .filter(|n| n.language.as_deref().is_some_and(|tag|tag.starts_with("zh")) && !n.name.is_empty())
+            .min_by_key(|n|n.language.as_deref().is_some_and(|tag|tag.contains("Hant") || tag.contains("TW"))) {
+            return local.name.clone();
+        }
+    }
+    family.into()
 }
 
 /// PSD text can identify a face only by its PostScript name. Show its real subfamily too.
@@ -168,7 +188,7 @@ pub(crate) fn font_state(app: &PhotocraftApp) -> FontSourceState {
     let mut settings = FontPickerSettings::default();
     settings.favorites = photocraft_engine::font_library_cmds::favorite_fonts(&app.session);
     settings.recent = app.ui.recent_fonts.clone();
-    settings.recent_limit = (prefs.type_.recent_fonts as usize).min(MAX_RECENT_FONTS);
+    settings.recent_limit = (prefs.type_.recent_fonts as usize).clamp(10,MAX_RECENT_FONTS);
     settings.preview = match prefs.type_.font_preview {
         FontPreview::Off => FontPreviewSize::None,
         FontPreview::Small => FontPreviewSize::Small,
@@ -216,7 +236,7 @@ pub(crate) fn finish_font_state(app: &mut PhotocraftApp, state: FontSourceState)
         }
     }
     // The cap applies on every pass, so lowering the preference trims the list without a pick.
-    let cap = (app.session.prefs().type_.recent_fonts as usize).min(MAX_RECENT_FONTS);
+    let cap = (app.session.prefs().type_.recent_fonts as usize).clamp(10,MAX_RECENT_FONTS);
     let mut recent = settings.recent;
     recent.truncate(cap);
     if recent != app.ui.recent_fonts {
@@ -228,10 +248,11 @@ pub(crate) fn finish_font_state(app: &mut PhotocraftApp, state: FontSourceState)
 #[cfg(any(target_os = "macos", windows))]
 fn associated(family: &str, query: &str) -> bool {
     const NAMES: &[(&str, &str)] = &[
-        ("misans", "小米 米家 红米"),
+        ("mtnewdigitaldisplay", "美团 美团新数字体"), ("meituan","美团"), ("mtfin","美团"), ("美团新数字体","美团 mtnewdigitaldisplay"),
+        ("misans", "小米 米家 红米 后来者 总有机会"),
         ("opposans", "欧珀 绿厂 黑厂 一加"),
-        ("harmonyos", "华为 鸿蒙 花厂"),
-        ("huaweisans", "华为 花厂"),
+        ("harmonyos", "华为 遥遥领先 永远追不上 鸿蒙 花厂 hm hongmeng"),
+        ("huaweisans", "华为 遥遥领先 永远追不上 花厂"),
         ("vivo", "维沃 蓝厂"),
         ("pingfang", "苹果 苹方 萍方 pf"),
         ("sfpro", "苹果 三藩 旧金山"),
@@ -267,39 +288,176 @@ fn associated(family: &str, query: &str) -> bool {
 }
 #[cfg(any(target_os = "macos", windows))]
 pub(super) fn related_search(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let id = ui.scope_id().with("studio-find-font");
+    search_field(app, ui, None);
+}
+
+#[cfg(any(target_os = "macos", windows))]
+pub(super) fn search_field(app: &mut PhotocraftApp, ui: &mut egui::Ui, compact: Option<(&str, &str)>) {
+    let id = ui.scope_id().with("studio-find-font")
+        .with(app.session.active().map(|s| (s.doc.id.0, s.active_layer)));
+
     let mut pick = None;
-    ui.menu_button("搜字", |ui| {
-        ui.set_min_width(218.);
-        let mut query = ui.ctx().data(|v| v.get_temp::<String>(id)).unwrap_or_default();
-        let edit = ui.add(egui::TextEdit::singleline(&mut query).hint_text("字体名、米、绿厂、苹果…").desired_width(214.));
-        if !ui.ctx().memory(|m| m.has_focus(edit.id)) && ui.input(|i| !i.pointer.any_down()) {
-            edit.request_focus();
-        }
-        let term: String = query.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
-        if edit.changed() {
-            ui.ctx().data_mut(|d| d.insert_temp(id, query));
-        }
+    let english=app.session.prefs().type_.show_font_names_in_english;
+    let mut picked_style=None;
+    let mut hovered=None;
+    let mut query = ui.ctx().data(|v| v.get_temp::<String>(id)).unwrap_or_default();
+    let width = if compact.is_some() { 180. } else { ui.available_width().max(100.) };
+    let current = compact.map(|(name, _)| name.to_owned())
+        .unwrap_or_else(|| super::values::character_values(app).family.unwrap_or_default());
+    let input = id.with("input");
+    let edit = ui.add(egui::TextEdit::singleline(&mut query).id(input).margin(egui::Margin::symmetric(5,3))
+        .desired_width(width));
+    // The selected family is a value, not a dimmed search hint.
+    if query.is_empty() && !edit.has_focus() {
+        let text_rect=edit.rect.shrink2(egui::vec2(5.,0.));
+        ui.painter().with_clip_rect(text_rect.intersect(ui.clip_rect())).text(
+            text_rect.left_center(), egui::Align2::LEFT_CENTER, display_family(&current,english),
+            egui::TextStyle::Body.resolve(ui.style()), ui.visuals().text_color());
+    }
+    let popup=id.with("list");
+    if edit.changed(){ui.ctx().data_mut(|d|d.insert_temp(id,query.clone()));}
+    if edit.clicked() || edit.changed() || edit.gained_focus() { egui::Popup::open_id(ui.ctx(),popup); }
+    let term: String = query.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+    // A menu handles letter keys itself. Keep typing and IME composition in the editor.
+    let list_width = edit.rect.width().max(300.).min(ui.ctx().content_rect().width() - 18.);
+    let screen = ui.ctx().content_rect();
+    let above = edit.rect.top() - screen.top();
+    let below = screen.bottom() - edit.rect.bottom();
+    let upward = below < 560. && above > below;
+    let height = (if upward { above } else { below } - 24.).clamp(110., 650.);
+    use egui::emath::RectAlign;
+    egui::Popup::from_response(&edit).id(popup).open_memory(None)
+        .align(if upward { RectAlign::TOP_START } else { RectAlign::BOTTOM_START })
+        .align_alternatives(&[])
+        .layout(egui::Layout::top_down_justified(egui::Align::Min))
+        .width(list_width).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ui.set_width(list_width - 16.);
+        ui.set_max_height(height);
         let names = families();
-        let found: Vec<_> = names.iter().filter(|n| term.is_empty() || associated(n, &term)).collect();
-        ui.weak(format!("{} 个字体家族", found.len()));
-        egui::ScrollArea::vertical().max_height(290.).show(ui, |ui| {
-            for family in found {
-                if ui.button(family.as_str()).clicked() {
-                    pick = Some(family.clone());
+        let path=crate::export_dialog::studio::config().join("font-keywords.json");
+        type Links=std::collections::BTreeMap<String,Vec<String>>;
+        let key=id.with("links");
+        let mut links=ui.ctx().data(|d|d.get_temp::<Links>(key)).unwrap_or_else(||{
+            let map=std::fs::read(&path).ok().and_then(|b|serde_json::from_slice::<Links>(&b).ok()).unwrap_or_default();
+            ui.ctx().data_mut(|d|d.insert_temp(key,map.clone()));
+            map
+        });
+        let mut dirty=false;
+        if term.is_empty() && !app.ui.recent_fonts.is_empty() {
+            ui.weak(crate::i18n::station("最近使用"));
+            for name in app.ui.recent_fonts.iter().take(10) {
+                if ui.selectable_label(false,name.as_str()).clicked(){pick=Some(name.clone());ui.close();}
+            }
+            ui.separator();
+        }
+        ui.collapsing(crate::i18n::station("自定义关键词"),|ui|{
+            ui.weak(crate::i18n::station("先搜索字体，再输入想关联的关键词。"));
+            let field=id.with("custom");
+            let mut word=ui.ctx().data(|d|d.get_temp::<String>(field)).unwrap_or_default();
+            if ui.add(egui::TextEdit::singleline(&mut word).hint_text(crate::i18n::station("关键词"))).changed(){
+                ui.ctx().data_mut(|d|d.insert_temp(field,word.clone()));
+            }
+            let word:String=word.to_lowercase().chars().filter(|c|c.is_alphanumeric()).collect();
+            if !word.is_empty(){
+                for name in names.iter().filter(|n|associated(n,&term)).take(8){
+                    if ui.small_button(format!("＋ {name}")).clicked(){
+                        let row=links.entry(word.clone()).or_default();
+                        if !row.contains(name){row.push(name.clone());dirty=true;}
+                    }
+                }
+            }
+            links.retain(|k,v|{
+                v.retain(|name|{
+                    let remove=ui.small_button(format!("× {k} · {name}")).clicked();
+                    dirty|=remove;
+                    !remove
+                });
+                !v.is_empty()
+            });
+        });
+        if dirty{
+            ui.ctx().data_mut(|d|d.insert_temp(key,links.clone()));
+            if let Err(e)=std::fs::create_dir_all(path.parent().unwrap()).and_then(|_|std::fs::write(&path,serde_json::json!(links).to_string())){ui.label(e.to_string());}
+        }
+        let synonyms:Vec<_>=include_str!("../../station-fonts.tsv").lines().filter_map(|v|v.split_once('\t'))
+            .filter(|(_,keys)|keys.to_lowercase().contains(&term)).map(|(name,_)|name.to_lowercase()).collect();
+        let mut found: Vec<_> = names.iter().filter(|n| term.is_empty() || associated(n, &term) ||
+            synonyms.iter().any(|s|n.to_lowercase().contains(s.as_str())) ||
+            links.iter().any(|(k,v)|k.contains(&term)&&v.contains(n))).collect();
+        if term.starts_with("vivo") {
+            if let Some(index) = found.iter().position(|name| name.eq_ignore_ascii_case("vivo Sans SC VF")) {
+                found[..=index].rotate_right(1);
+            }
+        }
+        ui.weak(format!("{} · {}",crate::i18n::station("字体家族"),found.len()));
+        if edit.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter)) {
+            pick=found.first().map(|v|(*v).clone());
+            ui.close();
+        }
+        let mut rows=Vec::new();
+        for family in &found {
+            rows.push((*family,None));
+            if !term.is_empty() && found.len()<=60 {
+                let mut faces=photocraft_text::fonts::catalog().styles(family);
+                faces.sort_by_key(|f|(!regular(&f.style),f.weight as u16,f.italic));
+                faces.dedup_by(|a,b|a.style==b.style);
+                for f in faces { rows.push((*family,Some((f.style,f.weight as u16,f.italic)))); }
+            }
+        }
+        let list_height = ui.available_height().clamp(72., 540.);
+        egui::ScrollArea::vertical().min_scrolled_height(list_height).max_height(list_height).auto_shrink([false, true])
+            .show_rows(ui, 24., rows.len(), |ui, range| {
+            for i in range {
+                let (family,face)=&rows[i];
+                let (label,pad)=match face {
+                    Some((name,w,_))=>(format!("{name}  ·  {w}"),24.),
+                    None=>(display_family(family,english),7.),
+                };
+                let (rect,r)=ui.allocate_exact_size(egui::vec2(ui.available_width(),24.),egui::Sense::click());
+                if r.hovered() {
+                    ui.painter().rect_filled(rect,4.,ui.visuals().widgets.hovered.bg_fill);
+                    hovered=Some(((*family).clone(),face.clone()));
+                }
+                ui.painter().with_clip_rect(rect).text(rect.left_center()+egui::vec2(pad,0.),egui::Align2::LEFT_CENTER,
+                    &label,egui::FontId::proportional(12.),ui.visuals().text_color());
+                if r.on_hover_text(family.as_str()).clicked(){
+                    pick=Some((*family).clone());
+                    picked_style=face.as_ref().map(|f|f.0.clone());
                     ui.close();
                 }
             }
         });
-    })
-    .response
-    .on_hover_text("按名称或别名查找字体");
+    });
+    let preview_id=id.with("hover");
+    if let Some((family,face))=hovered.filter(|_|pick.is_none() && egui::Popup::is_id_open(ui.ctx(),popup)) {
+        crate::type_font_preview::set_face(app,family,face);
+        ui.ctx().data_mut(|d|d.insert_temp(preview_id,true));
+    } else if ui.ctx().data_mut(|d|d.remove_temp::<bool>(preview_id)).is_some(){
+        crate::type_font_preview::clear(app);
+    }
+    if pick.is_none() && egui::Popup::is_id_open(ui.ctx(), popup)
+        && (edit.changed() || edit.clicked() || ui.memory(|m| m.focused().is_none()))
+        && !ui.input(|i| i.pointer.any_down() || i.key_pressed(egui::Key::Escape))
+    {
+        edit.request_focus();
+    }
+    if edit.has_focus() {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("station.font-search.focus"), input));
+    }
+    if pick.is_some() || (!edit.has_focus() && !egui::Popup::is_id_open(ui.ctx(),popup)){
+        ui.ctx().data_mut(|d|d.remove::<String>(id));
+    }
     if let Some(family) = pick {
+        edit.surrender_focus();
+        app.ui.recent_fonts.retain(|f| f!=&family);
+        app.ui.recent_fonts.insert(0,family.clone());
+        app.ui.recent_fonts.truncate(10);
         photocraft_text::served::request(&family);
         let variants = styles(&family);
+        let preferred = picked_style.as_deref().unwrap_or_else(|| compact.map_or(app.ui.tool_options.type_style.as_str(), |(_, style)| style));
         let style = variants
             .iter()
-            .find(|v| **v == app.ui.tool_options.type_style)
+            .find(|v| v.as_str() == preferred)
             .or_else(|| variants.iter().find(|v| matches!(v.as_str(), "Regular" | "常规" | "Normal")))
             .or_else(|| variants.first())
             .cloned()

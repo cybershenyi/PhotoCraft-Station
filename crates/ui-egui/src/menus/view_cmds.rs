@@ -51,7 +51,7 @@ impl Default for Show {
             layer_edges: false,
             selection_edges: true,
             target_path: true,
-            pixel_grid: true,
+            pixel_grid: false,
             smart_guides: true,
             brush_preview: true,
             slices: false,

@@ -1,5 +1,7 @@
 // Private helpers for local proof sheets and native file drags. No global input monitors.
 import AppKit
+import QuartzCore
+import AVFoundation
 import Foundation
 
 struct Style: Decodable {
@@ -9,6 +11,7 @@ struct Style: Decodable {
     var tilt: Double
     var strength: Double
     var black: Bool
+    var ink: [UInt8]?
     var pattern: Int
     var spacing: Double
 }
@@ -24,8 +27,13 @@ func render() throws {
           let context = NSGraphicsContext(bitmapImageRep:buf) else {exit(2)}
     let w=Double(width), h=Double(height), axis=min(w,h)
     let font = NSFont.systemFont(ofSize:max(3,axis * style.size / 100),weight:.semibold)
+    var color = style.black ? NSColor.black : NSColor.white
+    if let rgb = style.ink, rgb.count == 3 {
+        color = NSColor(srgbRed: CGFloat(rgb[0])/255, green: CGFloat(rgb[1])/255, blue: CGFloat(rgb[2])/255, alpha: 1)
+    }
+    let ink = color.withAlphaComponent(style.strength/100)
     let label = NSAttributedString(string:String(style.label.prefix(90)),attributes:[
-        .font:font,.foregroundColor:(style.black ? NSColor.black : NSColor.white).withAlphaComponent(style.strength/100)])
+        .font:font,.foregroundColor:ink])
     let text = label.size()
     let u = font.pointSize
     let design = style.design ?? 0
@@ -41,7 +49,7 @@ func render() throws {
         cg.translateBy(x:x,y:y)
         cg.rotate(by:angle * .pi/180)
         cg.scaleBy(x:fit,y:fit)
-        let ink = (style.black ? NSColor.black : NSColor.white).withAlphaComponent(style.strength/100)
+
         cg.setStrokeColor(ink.cgColor)
         cg.setFillColor(ink.cgColor)
         cg.setLineWidth(0.06*u)
@@ -118,19 +126,38 @@ func render() throws {
 
 final class FilePreview: NSImageView, NSDraggingSource {
     var file:URL?
+    private let paths = (try? JSONDecoder().decode([String].self,from:Data((ProcessInfo.processInfo.environment["PCS_FILES"] ?? "[]").utf8))) ?? []
+    var files:[URL] {
+        if paths.isEmpty {return file.map{[$0]} ?? []}
+        return paths.filter{ FileManager.default.fileExists(atPath:$0) }.map{URL(fileURLWithPath:$0)}
+    }
     var tracking=false
     override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
-    override func mouseDown(with event:NSEvent){tracking=true}
+    override var needsPanelToBecomeKey:Bool{false}
+    override func shouldDelayWindowOrdering(for event:NSEvent)->Bool{true}
+    override func mouseDown(with event:NSEvent){
+        NSApp.preventWindowOrdering()
+        tracking=true
+    }
     override func mouseUp(with event:NSEvent){
-        if tracking,let file {NSWorkspace.shared.activateFileViewerSelecting([file]);NSApp.terminate(nil)}
+        if tracking,!files.isEmpty {NSWorkspace.shared.activateFileViewerSelecting(files);NSApp.terminate(nil)}
         tracking=false
     }
     override func mouseDragged(with event:NSEvent){
-        guard tracking,let file,let image else{return}
+        guard tracking,!files.isEmpty,let image else{return}
         tracking=false
-        let item=NSDraggingItem(pasteboardWriter:file as NSURL)
-        item.setDraggingFrame(bounds,contents:image)
-        beginDraggingSession(with:[item],event:event,source:self)
+        NSApp.preventWindowOrdering()
+        let items=files.reversed().enumerated().map { index,url in
+            let item=NSDraggingItem(pasteboardWriter:url as NSURL)
+            let shift=CGFloat(min(3,index))*4
+            item.setDraggingFrame(bounds.offsetBy(dx:shift,dy:shift),contents:index==0 ? image : NSWorkspace.shared.icon(forFile:url.path))
+            return item
+        }
+        let session=beginDraggingSession(with:items,event:event,source:self)
+        session.draggingFormation = .stack
+        let marker=NSPasteboard.PasteboardType("local.photocraft.station.export-receipt")
+        session.draggingPasteboard.addTypes([marker],owner:nil)
+        session.draggingPasteboard.setString(String(getppid()),forType:marker)
     }
     func draggingSession(_ session:NSDraggingSession,sourceOperationMaskFor context:NSDraggingContext)->NSDragOperation{.copy}
     func draggingSession(_ session:NSDraggingSession,endedAt screenPoint:NSPoint,operation:NSDragOperation){
@@ -140,41 +167,222 @@ final class FilePreview: NSImageView, NSDraggingSource {
 final class Receipt:NSObject,NSWindowDelegate{
     var panel:NSPanel?
     func windowWillClose(_ notification:Notification){NSApp.terminate(nil)}
+    private var expanded=false
+    private var baseRect=NSRect.zero
+    private let image=FilePreview()
+    private let label=NSTextField(labelWithString:"")
+    private let rename=NSButton(title:"改名",target:nil,action:nil)
+    private let preview=NSButton(title:"放大",target:nil,action:nil)
+    private var editing=false
+    private let zh=ProcessInfo.processInfo.environment["PCS_ZH"] != "0"
+    private func metadata(_ file:URL, width:CGFloat) -> NSTextField {
+        let size=Int64((try? file.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0)
+        var detail=ProcessInfo.processInfo.environment["PCS_DETAIL"] ?? file.pathExtension.uppercased()
+        if !zh {
+            detail=detail.replacingOccurrences(of:"PNG 无损",with:"Lossless PNG")
+                .replacingOccurrences(of:"无个人元数据",with:"No personal metadata")
+                .replacingOccurrences(of:"液化已存入 .pcraft",with:"Liquify saved to .pcraft")
+                .replacingOccurrences(of:"已导出 ([0-9]+) 个文件",with:"$1 files exported",options:.regularExpression)
+        }
+        let bytes=NSTextField(wrappingLabelWithString:"")
+        bytes.font = .systemFont(ofSize:11)
+        bytes.alignment = .center
+        bytes.textColor = .secondaryLabelColor
+        let full=ByteCountFormatter.string(fromByteCount:size,countStyle:.file)+"  "+detail
+        var rows=[String]()
+        for part in full.components(separatedBy:" · ") {
+            let joined=rows.isEmpty ? part : rows.last!+" · "+part
+            if !rows.isEmpty && (joined as NSString).size(withAttributes:[.font:bytes.font!]).width <= width-22 {
+                rows[rows.count-1]=joined
+            } else { rows.append(part) }
+        }
+        bytes.stringValue=rows.joined(separator:"\n")
+        bytes.preferredMaxLayoutWidth=width-16
+        bytes.frame=NSRect(x:8,y:35,width:width-16,height:max(18,ceil(bytes.fittingSize.height)+2))
+        return bytes
+    }
+    private func layout(){
+        guard let w=panel,let file=image.file else{return}
+        let width=w.contentView!.bounds.width
+        let bytes=metadata(file,width:width)
+        let extra=bytes.frame.height-18
+        image.frame=NSRect(x:7,y:79+extra,width:width-14,height:w.contentView!.bounds.height-87-extra)
+        label.frame=NSRect(x:8,y:56+extra,width:width-16,height:19)
+        let files=image.files
+        let zh=ProcessInfo.processInfo.environment["PCS_ZH"] != "0"
+        let batch=files.count>1
+        let title=zh ? "共 \(files.count) 张 · 拖动全部" : "Drag all \(files.count) files"
+        label.stringValue=batch ? title : file.lastPathComponent
+        label.toolTip=files.map{$0.path}.joined(separator:"\n")
+        image.toolTip=label.toolTip
+        rename.title=batch ? (zh ? "全部显示" : "Reveal All") : (zh ? "改名":"Rename")
+        preview.title=expanded ? (zh ? "缩小":"Shrink") : (zh ? "放大":"Enlarge")
+        w.contentView?.viewWithTag(90)?.removeFromSuperview()
+        bytes.tag=90
+        w.contentView?.addSubview(bytes)
+        rename.frame=NSRect(x:width/2-97,y:4,width:94,height:27)
+        preview.frame=NSRect(x:width/2+3,y:4,width:94,height:27)
+    }
+    @objc func toggle(){
+        guard let window=panel, let screen=window.screen else{return}
+        expanded.toggle()
+        if expanded {baseRect=window.frame}
+        preview.title=expanded ? "缩小":"放大"
+        let f=screen.visibleFrame
+        let size=NSSize(width:min(720,f.width*0.7),height:min(740,f.height*0.8))
+        let big=NSRect(x:max(f.minX,baseRect.maxX-size.width),y:max(f.minY,baseRect.maxY-size.height),width:size.width,height:size.height)
+        window.setFrame(expanded ? big:baseRect,display:true)
+        layout()
+    }
+    @objc func changeName(){
+        if image.files.count>1 {NSWorkspace.shared.activateFileViewerSelecting(image.files);return}
+        exit(42)
+    }
+    private func anchor()->NSRect?{
+        // WindowServer bounds use a top-left origin in logical points.
+        guard let windows=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]],
+              let top=NSScreen.screens.first?.frame.maxY else{return nil}
+        return windows.compactMap{ row -> NSRect? in
+            guard (row[kCGWindowOwnerPID as String] as? Int32)==getppid(),
+                  (row[kCGWindowLayer as String] as? Int)==0,
+                  let d=row[kCGWindowBounds as String] as? [String:Any],
+                  let b=CGRect(dictionaryRepresentation:d as CFDictionary) else{return nil}
+            return NSRect(x:b.minX,y:top-b.maxY,width:b.width,height:b.height)
+        }.max{$0.width*$0.height<$1.width*$1.height}
+    }
+    // Animate only the decoded thumbnail on the compositor. Moving an NSPanel
+    // from the main thread every frame stalls when the window server is busy.
+    private func flyThumbnail(_ thumb: CGImage, from start: CGPoint, to end: CGRect, on screen: NSScreen, landing: NSPanel) {
+        let origin = CGPoint(x: start.x + end.width / 2, y: start.y + end.height / 2)
+        let goal = CGPoint(x: end.midX, y: end.midY)
+        let lift = min(64, max(0, screen.visibleFrame.maxY - max(origin.y, goal.y) - end.height / 2))
+        let frame = CGRect(origin: start, size: end.size).union(end).insetBy(dx: -16, dy: -lift - 16).integral
+        let overlay = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        overlay.isOpaque = false
+        overlay.backgroundColor = .clear
+        overlay.ignoresMouseEvents = true
+        overlay.hasShadow = false
+        overlay.hidesOnDeactivate = false
+        overlay.level = .floating
+        let view = NSView(frame: CGRect(origin: .zero, size: frame.size))
+        overlay.contentView = view
+        view.wantsLayer = true
+        let card = CALayer()
+        card.contents = thumb
+        card.contentsGravity = .resizeAspect
+        card.contentsScale = screen.backingScaleFactor
+        card.bounds = CGRect(origin: .zero, size: end.size)
+        card.shadowOpacity = 0.22
+        card.shadowRadius = 8
+        card.shadowOffset = CGSize(width: 0, height: -3)
+        card.shadowPath = CGPath(rect: card.bounds, transform: nil)
+        let from = CGPoint(x: origin.x - frame.minX, y: origin.y - frame.minY)
+        let to = CGPoint(x: goal.x - frame.minX, y: goal.y - frame.minY)
+        card.position = to
+        let path = CGMutablePath()
+        path.move(to: from)
+        path.addCurve(to: to, control1: CGPoint(x: from.x, y: from.y + lift),
+                      control2: CGPoint(x: to.x - (to.x - from.x) * 0.35, y: to.y + lift))
+        let flight = CAKeyframeAnimation(keyPath: "position")
+        flight.path = path
+        flight.duration = 0.60
+        flight.timingFunction = CAMediaTimingFunction(controlPoints: 0.18, 0.43, 0.32, 1)
+        if #available(macOS 12.0, *) {
+            let hz = Float(max(1, screen.maximumFramesPerSecond))
+            flight.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, hz), maximum: hz, preferred: hz)
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock {
+            landing.orderFrontRegardless()
+            overlay.orderOut(nil)
+        }
+        view.layer?.addSublayer(card)
+        card.add(flight, forKey: "receiptFlight")
+        overlay.orderFrontRegardless()
+        CATransaction.commit()
+    }
+
     func show(_ path:String){
         let file=URL(fileURLWithPath:path)
         let app=NSApplication.shared
         app.setActivationPolicy(.accessory)
-        guard let screen=NSScreen.screens.first(where:{$0.frame.contains(NSEvent.mouseLocation)}) ?? NSScreen.main,
-              let src=CGImageSourceCreateWithURL(file as CFURL,nil),
-              let thumb=CGImageSourceCreateThumbnailAtIndex(src,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceThumbnailMaxPixelSize:400,kCGImageSourceCreateThumbnailWithTransform:true] as CFDictionary) else{return}
+        let owner=anchor()
+        guard let screen=NSScreen.screens.max(by:{ a,b in
+            func area(_ s:NSScreen)->CGFloat{
+                let r=s.frame.intersection(owner ?? NSRect(origin:NSEvent.mouseLocation,size:CGSize(width:1,height:1)))
+                return r.width*r.height
+            }
+            return area(a)<area(b)
+        }),let src=CGImageSourceCreateWithURL(file as CFURL,nil),
+              let thumb=CGImageSourceCreateThumbnailAtIndex(src,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceThumbnailMaxPixelSize:1500,kCGImageSourceCreateThumbnailWithTransform:true] as CFDictionary) else{return}
         let f=screen.visibleFrame
-        let rect=NSRect(x:f.maxX-217,y:f.maxY-248,width:197,height:145)
+        let bounds=owner ?? f
+        let ratio = CGFloat(thumb.width) / CGFloat(max(thumb.height, 1))
+        let maxHeight = min(410, max(160, f.height * 0.48))
+        let photoHeight = min(maxHeight, max(148, 300 / sqrt(ratio)))
+        let width = min(400, max(216, photoHeight * ratio + 14))
+        let height = min(photoHeight, (width - 14) / ratio) + 69 + metadata(file,width:width).frame.height
+        let rect = NSRect(origin: bounds.origin, size: NSSize(width: width, height: height))
         let window=NSPanel(contentRect:rect,styleMask:[.titled,.closable,.nonactivatingPanel],backing:.buffered,defer:false)
         panel=window
         window.isReleasedWhenClosed=false
+        window.titlebarAppearsTransparent=true
         window.hidesOnDeactivate=false
-        window.title="拖走成品 · 点击定位"
+        window.becomesKeyOnlyIfNeeded=true
+        window.title = zh ? (width < 300 ? "交付记录" : "交付记录 · 拖出成片或点击定位") : (width < 300 ? "Export" : "Export · Drag or click to reveal")
         window.isFloatingPanel=true
         window.delegate=self
-        let image=FilePreview(frame:NSRect(x:6,y:24,width:185,height:115))
         image.file=file
         image.image=NSImage(cgImage:thumb,size:.zero)
         image.imageScaling = .scaleProportionallyUpOrDown
-        window.contentView?.addSubview(image)
-        let label=NSTextField(labelWithString:file.lastPathComponent)
-        label.frame=NSRect(x:8,y:3,width:181,height:19)
         label.lineBreakMode = .byTruncatingMiddle
         label.alignment = .center
-        window.contentView?.addSubview(label)
-        window.orderFrontRegardless()
+        rename.target=self
+        rename.action=#selector(changeName)
+        preview.target=self
+        preview.action=#selector(toggle)
+        for v in [image,label,rename,preview] as [NSView]{window.contentView?.addSubview(v)}
+        layout()
+        DispatchQueue.global(qos:.utility).async {
+            while let line=readLine(){
+                let c=line.split(separator:" ").compactMap{Double($0)}
+                guard c.count==3 else{continue}
+                DispatchQueue.main.async {
+                    window.appearance=NSAppearance(named:c[1]<128 ? .darkAqua : .aqua)
+                    window.backgroundColor=NSColor(srgbRed:c[0]/255,green:c[1]/255,blue:c[2]/255,alpha:1)
+                }
+            }
+        }
+        let size = window.frame.size
+        func fit(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
+            NSPoint(x:max(f.minX,min(f.maxX-size.width,x)),
+                    y:max(f.minY,min(f.maxY-size.height,y)))
+        }
+        let target = fit(min(f.maxX,bounds.maxX)-size.width-8,
+                         min(f.maxY,bounds.maxY)-size.height-70)
+        let xy = (ProcessInfo.processInfo.environment["PCS_CANVAS_CENTER"] ?? "")
+            .split(separator:" ").compactMap { Double($0) }
+        let center = xy.count == 2 ? CGPoint(x:xy[0],y:xy[1]) : CGPoint(x:0.38,y:0.55)
+        let start = fit(bounds.minX+bounds.width*center.x-size.width/2,
+                        bounds.maxY-bounds.height*center.y-size.height/2)
+        let fly = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        window.setFrameOrigin(target)
+        if fly {
+            let end = window.convertToScreen(image.convert(AVMakeRect(aspectRatio: CGSize(width: thumb.width, height: thumb.height), insideRect: image.bounds), to: nil))
+            let offset = CGPoint(x: start.x + size.width / 2 - end.width / 2, y: start.y + size.height / 2 - end.height / 2)
+            flyThumbnail(thumb, from: offset, to: end, on: screen, landing: window)
+        } else {
+            window.orderFrontRegardless()
+        }
         var idle=0
         Timer.scheduledTimer(withTimeInterval:1,repeats:true){ timer in
-            if window.frame.contains(NSEvent.mouseLocation) || image.tracking || NSEvent.pressedMouseButtons != 0 {
+            if self.editing || self.expanded || window.frame.contains(NSEvent.mouseLocation) || self.image.tracking || NSEvent.pressedMouseButtons != 0 {
                 idle=0
             } else {
                 idle += 1
             }
-            if idle>=12 {timer.invalidate(); NSApp.terminate(nil)}
+            if idle>=5 {timer.invalidate(); NSApp.terminate(nil)}
         }
         app.run()
     }

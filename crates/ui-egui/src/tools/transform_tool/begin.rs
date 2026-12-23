@@ -180,6 +180,11 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     }
     // With a selection the box is the selection's (#5297).
     let b = photocraft_engine::transform_cmds::transform_frame(&doc, layer);
+    // The quad lives outside the unwarped cache. The preview texture and
+    // placed frame must cover the same projected document-space rectangle.
+    let b=if matches!(layer.content,LayerContent::Text(_)){
+        photocraft_compose::studio_surface::bounds(layer,b)
+    }else{b};
     if b.is_empty() {
         return Err("Could not transform: the layer is empty".into());
     }

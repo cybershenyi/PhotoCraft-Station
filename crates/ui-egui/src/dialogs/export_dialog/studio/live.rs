@@ -155,19 +155,61 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut Ui) {
 }
 
 fn apply(app: &mut PhotocraftApp, id: u64, stack: Vec<Filter>) {
+    app.delivery.message = write_stack(app,id,stack).err().unwrap_or_default();
+}
+
+pub(crate) fn group_filter_kind(id:&str)->Option<u8>{
+    Some(match id {
+        "filter.blur.gaussianBlur"=>0,
+        "filter.blur.motionBlur" => 1,
+        "filter.distort.ripple" => 2,
+        "filter.sharpen.sharpen" => 3,
+        "filter.pixelate.mosaic" => 4,
+        "filter.noise.addNoise" => 5,
+        _ => return None,
+    })
+}
+
+pub(crate) fn text_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value,String>> {
+    let kind = group_filter_kind(id)?;
+    let st = app.session.active()?;
+    let layer = st.doc.layer(st.active_layer?)?;
+    if !(layer.is_group() || matches!(layer.content,photocraft_doc::LayerContent::Text(_)))
+        || st.doc.mode != photocraft_color::ColorMode::Rgb || st.doc.depth != photocraft_color::SampleType::U8
+        || st.doc.selection.is_some() || params.as_object().is_some_and(|o|!o.is_empty()) {return None;}
+    let mut stack=fx::read(layer);
+    if stack.len() >= fx::MAX {return Some(Err("智能滤镜已达上限，请先移除一个滤镜".into()));}
+    stack.push(Filter{kind,radius:if kind==1 {12}else{4},angle:0,mix:100,enabled:true});
+    Some(write_stack(app,layer.id.0,stack).inspect(|_| {
+        app.delivery.live.pending=None;
+        if let Err(e)=crate::panel_docking::show_panel(app,"studioFilters",Some(true)){app.delivery.message=e;}
+    }))
+}
+
+fn write_stack(app: &mut PhotocraftApp, id: u64, stack: Vec<Filter>) -> Result<Value,String> {
     let values = stack
         .into_iter()
         .map(|f| json!({"kind":fx::KINDS[f.kind as usize],"radius":f.radius,"angle":f.angle,"mix":f.mix,"enabled":f.enabled}))
         .collect::<Vec<_>>();
-    app.delivery.message = app.run("layer.liveFilters", json!({"layer":id,"filters":values})).err().unwrap_or_default();
+    app.run("layer.liveFilters", json!({"layer":id,"filters":values}))
 }
 
+pub(crate) fn weight_active(app:&PhotocraftApp)->bool{
+    app.session.active().and_then(|s|s.active_layer.and_then(|id|s.doc.layer(id))).is_some_and(|l|fx::read(l).iter().any(|f|f.kind==fx::THICKEN&&f.enabled))
+}
+pub(crate) fn weight_off(app:&mut PhotocraftApp){
+    if !weight_active(app){return;}
+    let Some(l)=app.session.active().and_then(|s|s.active_layer.and_then(|id|s.doc.layer(id))) else{return};
+    let mut stack=fx::read(l);
+    for f in &mut stack{if f.kind==fx::THICKEN{f.enabled=false;}}
+    apply(app,l.id.0,stack);
+}
 pub(crate) fn weight_control(app: &mut PhotocraftApp, ui: &mut Ui) {
-    let Some(st) = app.session.active() else { return };
-    let Some(l) = st.active_layer.and_then(|i| st.doc.layer(i)) else { return };
-    if !matches!(&l.content, photocraft_doc::LayerContent::Text(_)) {
+    let Some((st,l))=app.session.active().and_then(|st|Some((st,st.doc.layer(st.active_layer?)?)))
+        .filter(|(_,l)|matches!(&l.content,photocraft_doc::LayerContent::Text(_))) else {
+        ui.add_enabled(false,egui::Button::selectable(false,crate::i18n::station("浑厚 Plus")));
         return;
-    }
+    };
     let id = l.id.0;
     let mut stack = fx::read(l);
     let i = stack.iter().position(|f| f.kind == fx::THICKEN);
@@ -179,8 +221,10 @@ pub(crate) fn weight_control(app: &mut PhotocraftApp, ui: &mut Ui) {
         && st.doc.mode == photocraft_color::ColorMode::Rgb
         && st.doc.depth == photocraft_color::SampleType::U8;
     ui.horizontal_wrapped(|ui| {
-        if ui.add_enabled(can, egui::Checkbox::new(&mut on, "浑厚 Plus")).on_hover_text("增厚当前文字笔画，保留可编辑文字。在智能滤镜中微调。").changed()
+        if ui.add_enabled(can, egui::Button::selectable(on, crate::i18n::station("浑厚 Plus"))).on_hover_text(crate::i18n::station("增厚当前文字笔画，保留可编辑文字。在智能滤镜中微调。")).clicked()
         {
+            on = !on;
+            ui.close();
             if let Some(n) = i {
                 stack[n].enabled = on;
             } else {
@@ -188,7 +232,7 @@ pub(crate) fn weight_control(app: &mut PhotocraftApp, ui: &mut Ui) {
             }
             apply(app, id, stack);
         }
-        if on && ui.small_button("调节…").clicked() {
+        if on && ui.small_button(crate::i18n::station("调节…")).clicked() {
             let _ = crate::panel_docking::show_panel(app, "studioFilters", Some(true));
         }
     });

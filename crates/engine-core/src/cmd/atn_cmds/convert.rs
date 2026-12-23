@@ -97,12 +97,28 @@ fn convert_action(file: &AtnFile, a: &AtnAction, set: &str, unsupported: &mut Ve
     action.set = Some(clip_name(set));
     action.color = ActionColor::ALL.get(usize::from(a.color)).copied().unwrap_or_default();
     for (i, item) in a.items.iter().enumerate() {
+        // Photoshop records hiding effect #1 as a separate event.
+        if item.enabled && !item.with_dialog && item.event.id()=="hide"
+            && let Some([D::Reference(r)])=item.descriptor.as_ref().and_then(|d|super::descriptors::get_list(d,"null"))
+            && matches!(r.first(),Some(ReferenceItem::Index{class,index:1}) if class.class_id.is("DrSh"))
+            && !action.disabled.contains(&action.steps.len().saturating_sub(1))
+            && let Some(last)=action.steps.last_mut()
+            && last.command=="layer.layerStyle.replace"
+            && let Some(effects)=last.params["effects"].as_array_mut()
+            && let Some(shadow)=effects.iter_mut().find(|v|v["kind"]=="dropShadow"){
+                shadow["params"]["enabled"]=json!(false);
+                continue;
+        }
         let menu = item.descriptor.is_none().then(|| super::menu_item::from_event(&item.event)).flatten();
         let mapped = match (menu, event_for(&item.event), &item.descriptor) {
             (Some(params), _, _) => Mapped::Steps(vec![(super::MENU_ITEM.into(), params)]),
             (_, Some(e), Some(d)) => (e.from)(d),
             (_, Some(e), None) => (e.from)(&Descriptor::default()),
             _ => Mapped::Unsupported { harmless: false },
+        };
+        let mapped=match mapped {
+            Mapped::Unsupported{..}=>station_type_step(item).unwrap_or(mapped),
+            supported=>supported,
         };
         let (new_steps, enabled) = match mapped {
             Mapped::Steps(mut s) => {
@@ -435,4 +451,85 @@ pub fn export(
     }
     let bytes = atn::write(&file).map_err(|e| e.to_string())?;
     Ok((bytes, skipped))
+}
+// Photoshop uses UTF-16 offsets for text ranges. PhotoCraft counts Unicode scalars.
+fn station_type_step(item:&AtnItem)->Option<Mapped>{
+    use super::descriptors::{trimmed,get_num,get_bool,get_text,get_list,color_hex};
+    fn style(d:&Descriptor)->Value{
+        let mut p=json!({});
+        for (src,key) in [("FntN","font"),("FntS","fontStyle"),("fontPostScriptName","postscriptName")] {
+            if let Some(v)=get_text(d,src){p[key]=json!(v.trim_end_matches('\0'));}
+        }
+        for (src,key) in [("Sz  ","size"),("Trck","tracking"),("Ldng","leading"),("Bsln","baselineShift"),("HrzS","horizontalScale"),("VrtS","verticalScale")]{
+            if let Some(v)=get_num(d,src){p[key]=json!(v);}
+        }
+        if let Some(auto)=get_bool(d,"autoLeading"){
+            if auto {p["leading"]=json!("auto");}
+            else if p.get("leading").is_none(){p["stationFixedLeading"]=json!(true);}
+        }
+        if let Some(v)=get_bool(d,"contextualLigatures"){p["features"]=json!({"calt":u8::from(v)});}
+        if let Some(color)=get_obj(d,"Clr ").and_then(color_hex){p["color"]=json!(color);}
+        p
+    }
+    let d=item.descriptor.as_ref()?;
+    let create=item.event.id()=="make";
+    if !create && item.event.id()!="set"{return None;}
+    let layer=get_obj(d,if create{"Usng"}else{"T   "})?;
+    match trimmed(&layer.class_id).as_str() {
+        "Lefx" if !create=>{
+            let mut effects=Vec::new();
+            for (key,value) in &layer.items{
+                let kind=match trimmed(key).as_str(){
+                    "Scl" if get_num(layer,"Scl ")==Some(100.)=>continue,
+                    "DrSh"=>"dropShadow",
+                    "SoFi"=>"colorOverlay",
+                    _=>return None,
+                };
+                let D::Descriptor(fx)=value else{return None};
+                let mode=match super::descriptors::get_enum(fx,"Md  ")?.trim(){
+                    "normal"|"Nrml"=>"normal","multiply"|"Mltp"=>"multiply",_=>return None,
+                };
+                let mut params=json!({"enabled":get_bool(fx,"enab")?,"color":color_hex(get_obj(fx,"Clr ")?)?,"opacity":get_num(fx,"Opct")?,"blend":mode});
+                if kind=="dropShadow"{
+                    for (field,name) in [("lagl","angle"),("Dstn","distance"),("blur","size"),("Ckmt","spread"),("Nose","noise")]{
+                        params[name]=json!(get_num(fx,field)?);
+                    }
+                    params["useGlobalLight"]=json!(get_bool(fx,"uglg").unwrap_or(false));
+                }
+                effects.push(json!({"kind":kind,"params":params}));
+            }
+            return Some(super::fields::step("layer.layerStyle.replace",json!({"effects":effects})));
+        }
+        "TxtS" if !create=>{
+            let p=style(layer);
+            return (!p.as_object()?.is_empty()).then(||super::fields::step("type.edit",p));
+        }
+        "TxLr"=>{},
+        _=>return None,
+    }
+    let text=get_text(layer,"Txt ")?;
+    let text=text.trim_end_matches('\0');
+    let mut p=json!({"text":text});
+    if let Some(pos)=get_obj(layer,"TxtC"){
+        p["stationPosition"]=json!([get_num(pos,"Hrzn")?,get_num(pos,"Vrtc")?]);
+    }
+    let mut runs=vec![];
+    let mut offsets=vec![0];
+    for (i,ch) in text.chars().enumerate(){
+        if ch.len_utf16()==2{offsets.push(i);}
+        offsets.push(i+1);
+    }
+    let offset=|n:f64|offsets[(n as usize).min(offsets.len()-1)];
+    for range in get_list(layer,"Txtt")?{
+        let D::Descriptor(r)=range else{return None};
+        let a=offset(get_num(r,"From")?);
+        let b=offset(get_num(r,"T   ")?);
+        if b<=a{continue;}
+        let mut run=style(get_obj(r,"TxtS")?);
+        run["start"]=json!(a);
+        run["end"]=json!(b);
+        runs.push(run);
+    }
+    p["runs"]=Value::Array(runs);
+    Some(super::fields::step(if create{"type.create"}else{"type.edit"},p))
 }

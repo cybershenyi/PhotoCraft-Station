@@ -222,6 +222,26 @@ mod tests {
     }
 
     #[test]
+    fn arrange_leaves_group_and_stops_above_background() {
+        for jump in [false,true] {
+            let (mut s,[bg,a,b])=with_background();
+            s.execute("layer.new.group",json!({"name":"Group"})).unwrap();
+            let group=s.active().unwrap().active_layer.unwrap();
+            s.execute("layer.moveTo",json!({"layer":b.0,"target":group.0,"position":"into"})).unwrap();
+            assert_eq!(doc(&s).path_of(b).unwrap().len(),2);
+            if jump {
+                s.execute("layer.arrange.sendToBack",json!({"layer":b.0})).unwrap();
+            } else {
+                s.execute("layer.arrange.sendBackward",json!({"layer":b.0})).unwrap();
+                assert_eq!(order(&s),vec![bg,a,b,group]);
+                s.execute("layer.arrange.sendBackward",json!({"layer":b.0})).unwrap();
+            }
+            assert_eq!(order(&s),vec![bg,b,a,group]);
+            assert!(doc(&s).is_background(bg));
+        }
+    }
+
+    #[test]
     fn opacity_fill_or_a_blend_mode_turn_the_background_into_a_layer() {
         // Like Photoshop: the Background takes none of them, so it becomes "Layer 0" first.
         for (key, value) in [("opacity", json!(0.5)), ("fill", json!(0.5)), ("blend", json!("Multiply"))] {

@@ -11,6 +11,7 @@ use super::{label_of, shortcut_id};
 pub(crate) struct PhotoActions<'a> {
     session: &'a Session,
     /// A Step by Step or Pause For wait is running.
+    pub(super) colors: Option<&'a std::collections::BTreeMap<String,[u8;3]>>,
     paced: bool,
     recording: Option<usize>,
     /// The journal since the recording began, collected once per pass.
@@ -24,11 +25,14 @@ impl<'a> PhotoActions<'a> {
         let pending = recording
             .map(|index| actions_cmds::pending_steps(session, index).map(|(id, params)| ActionStep::new(id.clone(), params.clone())).collect())
             .unwrap_or_default();
-        Self { session, paced, recording, pending }
+        Self { session, paced, recording, pending, colors:None }
     }
 }
 
 impl ActionsHost for PhotoActions<'_> {
+    fn swatch(&self,key:&super::ActionSelection)->Option<[u8;3]> {
+        self.colors?.get(&super::color_key(self.session,key)?).copied()
+    }
     fn step_label(&self, step: &ActionStep) -> String {
         let (id, params) = (step.command.as_str(), &step.params);
         if id == "actions.play" {

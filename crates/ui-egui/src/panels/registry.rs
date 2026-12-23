@@ -85,7 +85,15 @@ const fn floating(id: &'static str, label: fn() -> String, icon: &'static str, s
 /// Shows `body`, whose content neither fills the group nor scrolls itself, in a stack that fills the group and scrolls
 /// vertically. Bodies whose root fills the group scroll themselves and are shown as they are.
 fn scrolled(app: &mut PhotocraftApp, ui: &mut egui::Ui, body: fn(&mut PhotocraftApp, &mut egui::Ui)) {
-    Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| body(app, ui));
+    Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+        let y=ui.cursor().top();
+        body(app,ui);
+        #[cfg(any(target_os="macos",windows))]
+        if let Some(id)=app.delivery.measuring.clone(){
+            let h=(ui.cursor().top()-y+12.).ceil();
+            if h.is_finite() && h>=50.{app.delivery.limits.insert(id,h);}
+        }
+    });
 }
 
 /// The least body height of a group other than Layers and Brushes.
@@ -95,7 +103,7 @@ const LEAST: f32 = 50.0;
 // Layers wants room for about ten rows at 900 points (#147).
 const COLOR_HEIGHTS: DockHeights = DockHeights::new(160.0).compact(100.0).fill(LEAST);
 const PROPERTIES_HEIGHTS: DockHeights = DockHeights::new(220.0).compact(130.0).fill(LEAST);
-const CHARACTER_HEIGHTS: DockHeights = DockHeights::new(240.0).compact(130.0).fill(LEAST);
+const CHARACTER_HEIGHTS: DockHeights = DockHeights::new(378.0).compact(340.0).fill(LEAST);
 const NAVIGATOR_HEIGHTS: DockHeights = DockHeights::new(180.0).compact(110.0).fill(LEAST);
 const HISTORY_HEIGHTS: DockHeights = DockHeights::new(170.0).compact(100.0).fill(LEAST);
 const LAYERS_HEIGHTS: DockHeights = DockHeights::new(290.0).compact(170.0).fill(470.0);
@@ -246,34 +254,32 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     #[cfg(any(target_os = "macos", windows))]
     PanelEntry {
         min: [244., 86.],
-        ..panel("studioImage", || "AI 图像工具".into(), "contrast", LEAST, |app, ui| crate::export_dialog::studio::panel(app, ui, "studioImage"))
+        ..panel("studioImage", || crate::i18n::station("AI 图像工具").into(), "station-ai", LEAST, |app, ui| crate::export_dialog::studio::panel(app, ui, "studioImage"))
     },
     #[cfg(any(target_os = "macos", windows))]
-    floating("studioCreate", || "AI 创作台".into(), "palette", [978., 660.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioCreate")),
+    floating("studioCreate", || crate::i18n::station("AI 创作台").into(), "palette", [978., 660.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioCreate")),
     #[cfg(any(target_os = "macos", windows))]
-    floating("studioDeal", || "AI发牌手".into(), "grid", [1160., 724.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioDeal")),
+    floating("studioDeal", || crate::i18n::station("AI发牌手").into(), "grid", [1160., 724.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioDeal")),
     #[cfg(any(target_os = "macos", windows))]
-    floating("studioAccounts", || "API 控制台".into(), "adjustments", [788., 545.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioAccounts")),
+    floating("studioAccounts", || crate::i18n::station("API 控制台").into(), "adjustments", [788., 545.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioAccounts")),
     #[cfg(any(target_os = "macos", windows))]
-    floating("studioUltimate", || "究极大爆炸".into(), "text_cursor", [280., 120.], |_, _| {}),
+    floating("studioUltimate", || crate::i18n::station("究极大爆炸").into(), "text_cursor", [280., 120.], |_, _| {}),
     #[cfg(any(target_os = "macos", windows))]
-    floating("studioWords", || "大爆炸".into(), "text_cursor", [480., 550.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioWords")),
+    floating("studioWords", || crate::i18n::station("大爆炸").into(), "text_cursor", [480., 550.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioWords")),
     #[cfg(any(target_os = "macos", windows))]
     floating("studioTidy", || "整理图层".into(), "layers", [416., 510.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioTidy")),
     #[cfg(any(target_os = "macos", windows))]
     floating("studioLedger", || "计时与记账".into(), "ruler", [415., 470.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioLedger")),
     #[cfg(any(target_os = "macos", windows))]
-    floating("studioSound", || "白噪音".into(), "blend", [356., 186.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioSound")),
+    floating("studioMusic", || crate::i18n::station("在线音乐").into(), "history", [660., 456.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioMusic")),
     #[cfg(any(target_os = "macos", windows))]
-    floating("studioMusic", || "在线音乐".into(), "history", [264., 318.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioMusic")),
-    #[cfg(any(target_os = "macos", windows))]
-    floating("studioTimer", || "番茄钟".into(), "history", [316., 134.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioTimer")),
+    floating("studioTimer", || crate::i18n::station("番茄钟").into(), "history", [316., 134.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioTimer")),
     #[cfg(any(target_os = "macos", windows))]
     floating("studioNotes", || "参考图钉".into(), "square_plus", [382., 440.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioNotes")),
     #[cfg(any(target_os = "macos", windows))]
     floating("studioLook", || "画面对比".into(), "split_horizontal", [750., 530.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioLook")),
     #[cfg(any(target_os = "macos", windows))]
-    floating("studioTasks", || "生图任务".into(), "history", [320., 448.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioTasks")),
+    floating("studioTasks", || crate::i18n::station("生图任务").into(), "history", [320., 448.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioTasks")),
     #[cfg(any(target_os = "macos", windows))]
     floating("studioLocal", || "区域画质".into(), "contrast", [362., 439.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioLocal")),
     #[cfg(any(target_os = "macos", windows))]
@@ -450,11 +456,19 @@ fn legacy_group(key: &str) -> Group<String> {
 /// end dock of two columns (from the window edge inward: the expanded groups, then the column of icons Photoshop keeps
 /// beside the canvas), and each floating panel in its own window. The built-in workspaces close what they do not show,
 /// so every closed panel keeps the place it comes back to.
-fn full_layout() -> Layout<String> {
+fn full_layout(essentials: bool) -> Layout<String> {
     let toolbar = Column::new(vec![Group::new(vec![TOOLBAR.to_owned()], 0)]).with_steps(1);
     let expanded = Column::new(EXPANDED_GROUPS.iter().map(|key| legacy_group(key)).collect());
     let icons =
         Column::new(LEGACY_GROUPS.iter().map(|(key, _)| *key).filter(|key| !EXPANDED_GROUPS.contains(key)).map(legacy_group).collect()).with_iconic(true);
+    #[cfg(any(target_os = "macos", windows))]
+    let (expanded, icons) = if essentials {
+        let tabs = |names: &[&str], active| Group::new(names.iter().map(|s| s.to_string()).collect(), active);
+        (Column::new(vec![tabs(&["character","paragraph","color","properties"],3), legacy_group("layers"),
+            tabs(&["swatches","gradients","patterns","adjustments"],0)]),
+         Column::new(vec![tabs(&["history"],0),tabs(&["actions"],0),tabs(&["studioImage"],0),
+            tabs(&["layerComps"],0),legacy_group("navigator"),legacy_group("brushes")]).with_iconic(true))
+    } else { (expanded,icons) };
     let canvas =
         Node::split(Axis::Y, SplitSize::FixedSecond(TIMELINE_HEIGHT), Node::tabs(vec![CANVAS.to_owned()], 0), Node::tabs(vec!["timeline".to_owned()], 0));
     #[cfg(any(target_os = "macos", windows))]
@@ -462,7 +476,7 @@ fn full_layout() -> Layout<String> {
         Axis::X,
         SplitSize::FixedFirst(152.),
         Node::tabs(vec!["studioStrip".to_owned()], 0),
-        Node::split(Axis::X, SplitSize::FixedSecond(283.), canvas, Node::tabs(vec!["studioImage".to_owned()], 0)),
+        if essentials {canvas} else {Node::split(Axis::X, SplitSize::FixedSecond(283.), canvas, Node::tabs(vec!["studioImage".to_owned()], 0))},
     );
     let beside = Node::split(Axis::X, SplitSize::Ratio(0.8), canvas, Node::dock(DockEdge::End, vec![expanded, icons]));
     let root = Node::split(Axis::X, SplitSize::FixedFirst(TOOLBAR_DOCK_WIDTH), Node::dock(DockEdge::Start, vec![toolbar]), beside);
@@ -496,7 +510,7 @@ fn preset_panels(name: &str) -> Vec<&'static str> {
     );
     #[cfg(any(target_os = "macos", windows))]
     if name == "Essentials" {
-        shown.push("studioStrip");
+        return vec![TOOLBAR,"character","paragraph","color","properties","layers","channels","paths","history","actions","studioImage"];
     }
     if name == "Motion" {
         shown.push("timeline");
@@ -509,11 +523,11 @@ fn preset_panels(name: &str) -> Vec<&'static str> {
 pub(crate) fn preset(name: &str) -> Workspace<String> {
     let shown = preset_panels(name);
     let closes = PANELS.iter().map(|panel| panel.id).filter(|id| !shown.contains(id)).map(|id| Action::close(id.to_owned()));
-    let mut workspace = Workspace::new(full_layout());
+    let mut workspace = Workspace::new(full_layout(name == "Essentials"));
     // The built-in layout holds every registered panel once and each of them may close, so a refusal does not arise; the
     // full layout with every panel shown is the fallback.
     if workspace.apply_all(closes, false, |panel: &String| permissions(panel)).is_err() {
-        workspace = Workspace::new(full_layout());
+        workspace = Workspace::new(full_layout(name == "Essentials"));
     }
     workspace
 }

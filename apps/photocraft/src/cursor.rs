@@ -149,3 +149,37 @@ mod tests {
         assert_eq!(super::client_points(pos2(500.0, 400.0), pos2(300.0, 300.0), 1.0), pos2(200.0, 100.0));
     }
 }
+
+// AppKit's animated zoom stretches the last Metal drawable while the next
+// frame is being prepared. Only intercept root title-bar zoom, never fullscreen.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+pub struct InstantZoom(Option<objc2_foundation::NSRect>);
+
+#[cfg(target_os = "macos")]
+impl egui::Plugin for InstantZoom {
+    fn debug_name(&self) -> &'static str { "Instant title-bar zoom" }
+
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        if ctx.viewport_id() != egui::ViewportId::ROOT { return; }
+        let Some(root) = output.viewport_output.get_mut(&egui::ViewportId::ROOT) else { return; };
+        root.commands.retain(|cmd| {
+            let egui::ViewportCommand::Maximized(expand) = cmd else { return true; };
+            let Some(mtm) = objc2::MainThreadMarker::new() else { return true; };
+            let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+            let Some(window) = app.mainWindow() else { return true; };
+            if window.styleMask().contains(objc2_app_kit::NSWindowStyleMask::FullScreen) { return true; }
+            let Some(screen) = window.screen() else { return true; };
+            let available = screen.visibleFrame();
+            let frame = if *expand {
+                if window.frame() != available { self.0 = Some(window.frame()); }
+                available
+            } else if let Some(previous) = self.0.take() {
+                previous
+            } else { return true; };
+            window.setFrame_display_animate(frame, true, false);
+            ctx.request_repaint();
+            false
+        });
+    }
+}

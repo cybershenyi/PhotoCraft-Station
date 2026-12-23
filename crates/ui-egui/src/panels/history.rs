@@ -55,6 +55,17 @@ pub(crate) fn rows(st: &photocraft_engine::DocState) -> Vec<HistoryRow> {
 /// engine wrote it. Snapshot names are the user's own and never pass through here. It matches on the label text, so a
 /// script that passes the same `historyName` gets the translated text too.
 pub(crate) fn step_text(label: &str) -> String {
+    if crate::i18n::current().code()=="zh-hans" {
+        return match label {
+            "Open"=>"打开", "New"=>"新建", "Load Selection"=>"载入选区", "Layer Visibility"=>"图层可见性",
+            "Deselect"=>"取消选择", "Select All"=>"全选", "Invert Selection"=>"反选", "Select Inverse"=>"反选",
+            "Move"=>"移动", "Move Layer"=>"移动图层", "New Layer"=>"新建图层", "Delete Layer"=>"删除图层",
+            "Duplicate Layer"=>"复制图层","Rename Layer"=>"重命名图层","Layer Opacity"=>"图层不透明度",
+            "Brush Tool"=>"画笔工具","Eraser Tool"=>"橡皮擦工具","Free Transform"=>"自由变换",
+            "Rectangular Marquee"=>"矩形选框","Elliptical Marquee"=>"椭圆选框","Paste"=>"粘贴","Cut"=>"剪切",
+            other=>crate::i18n::tr(crate::i18n::current(),other),
+        }.to_owned();
+    }
     match label {
         "Content-Aware Move Tool" => tl!("Content-Aware Move Tool").to_string(),
         "Content-Aware Move Selection" => tl!("Content-Aware Move Selection").to_string(),

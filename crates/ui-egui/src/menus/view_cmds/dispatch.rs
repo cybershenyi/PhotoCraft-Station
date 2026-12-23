@@ -29,8 +29,6 @@ const PANEL_IDS: &[&str] = &[
     #[cfg(any(target_os = "macos", windows))]
     "window.panel.studioLedger",
     #[cfg(any(target_os = "macos", windows))]
-    "window.panel.studioSound",
-    #[cfg(any(target_os = "macos", windows))]
     "window.panel.studioMusic",
     #[cfg(any(target_os = "macos", windows))]
     "window.panel.studioTimer",

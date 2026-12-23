@@ -1,5 +1,5 @@
 //! The Type tool's contextual task bar: a compact floating bar under the active text layer,
-//! shown while the Type tool (or a variant) is active and a text-edit session is live.
+//! shown when editing or selecting a type layer.
 //!
 //! Left to right:
 //! 1. the grip (the widget's);
@@ -10,8 +10,7 @@
 //! 6. Warp Text button;
 //! 7. the ⋯ menu (the widget's).
 //!
-//! Shown when Window → Contextual Task Bar is on, a Type-family tool is active, there is an
-//! active document, no dialog is open, and a text-edit session is live.
+//! Respects the contextual task bar toggle and modal dialogs.
 
 use craft::behavior::kurbo::Point;
 use craft::behavior::{EditEvent, IconId};
@@ -19,9 +18,10 @@ use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::canvas_controls::{TaskBar, TaskBarCx};
 use craft::ui::choice::Swatch;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
+use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::display::Divider;
-use craft::ui::pickers::Select;
+#[cfg(not(any(target_os = "macos", windows)))]
+use craft::ui::{contract::Entry, pickers::Select};
 use craft::ui::runtime::env::Label;
 use craft::ui::text::NumberField;
 use serde_json::json;
@@ -31,12 +31,17 @@ use crate::state::{TaskBarContext, Tool};
 
 /// Returns true when the bar's conditions are met (guards `ui.inspect` too).
 pub fn eligible(app: &PhotocraftApp) -> bool {
-    wanted(app) && app.ui.text_edit.is_some()
+    wanted(app)
 }
 
 /// The bar's pre-draw guard: tool, toggle, session and dialog.
 fn wanted(app: &PhotocraftApp) -> bool {
-    app.ui.tool.is_type() && app.ui.panels.context_task_bar && app.session.active().is_some() && !app.dialog_open()
+    if !app.ui.panels.context_task_bar || app.dialog_open() { return false; }
+    let Some(st) = app.session.active() else { return false };
+    if app.ui.text_edit.is_some() { return app.ui.tool.is_type(); }
+    (app.ui.tool.is_type() || app.ui.tool == Tool::Move)
+        && st.selected_layers().len() <= 1
+        && st.active_layer.is_some_and(|id| super::text_layer(&st.doc, id).is_some())
 }
 
 /// Screen rect that anchors the bar: the text layer's bounding box in document coordinates.
@@ -44,8 +49,7 @@ fn wanted(app: &PhotocraftApp) -> bool {
 fn text_anchor(app: &mut PhotocraftApp) -> Option<[Point; 4]> {
     use photocraft_doc::text::TextShape;
 
-    let ed = app.ui.text_edit.as_ref()?;
-    let id = super::LayerId(ed.layer);
+    let id = super::LayerId(super::defaults::target(app)?.0);
     let (l, aff, _) = super::layout::layout(app, id)?;
 
     let to_doc = |x: f32, y: f32| -> Point {
@@ -88,8 +92,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     }
     let Some(corners) = text_anchor(app) else { return false };
     // Another text layer or document is a new context: an unpinned bar goes back to automatic placement.
-    if let (Some(doc), Some(ed)) = (app.session.active().map(|d| d.doc.id.0), app.ui.text_edit.as_ref()) {
-        let layer = ed.layer;
+    if let (Some(doc), Some((layer, _))) = (app.session.active().map(|d| d.doc.id.0), super::defaults::target(app)) {
         app.ui.enter_task_bar_context(TaskBarContext::Text { doc, layer });
     }
     let mut place = app.ui.panels.task_bar;
@@ -138,33 +141,37 @@ fn type_unit(app: &PhotocraftApp) -> (f32, &'static str) {
 /// font family, size, colour, three alignments, warp text, ⋯ menu.
 fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) {
     use super::defaults::{apply, shown_scale};
-    use super::fonts::{families, selected_style, styles};
+    use super::fonts::selected_style;
     use super::options_bar::styles_at;
 
     // Current styles — font, size, colour.
     let char_style = styles_at(app).map(|(c, _)| c);
     let shown = char_style.as_ref().map(|c| (c.font_family.clone(), selected_style(c), c.size_pt * shown_scale(app), c.color));
     let o = app.ui.tool_options.clone();
-    let (mut fam, mut style, size) = match &shown {
+    let (fam, style, size) = match &shown {
         Some((f, s, z, _)) => (f.clone(), if s.is_empty() { "Regular".into() } else { s.clone() }, *z),
         None => (o.type_font.clone(), o.type_style.clone(), o.type_size),
     };
 
-    // 1. Font family dropdown
     #[cfg(any(target_os = "macos", windows))]
-    super::fonts::related_search(app, ui);
-    let font_families = families();
-    let entries: Vec<Entry<String>> = font_families.iter().map(|f| Entry::new(f.clone(), f.clone())).collect();
-    let pick = Select::new(label(tl!("Font")), Bind::bound(&mut fam), &entries).show(ui);
-    if pick.events.committed().is_some() {
-        app.ui.tool_options.type_font = fam.clone();
-        let st = styles(&fam);
-        if !st.contains(&style) {
-            style = st.first().cloned().unwrap_or_else(|| "Regular".into());
-            app.ui.tool_options.type_style = style.clone();
-            apply(app, json!({"font": fam, "fontStyle": style}), None);
-        } else {
-            apply(app, json!({"font": fam}), None);
+    super::fonts::search_field(app, ui, Some((&fam, &style)));
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        use super::fonts::{families, styles};
+        let (mut fam, mut style) = (fam, style);
+        let font_families = families();
+        let entries: Vec<Entry<String>> = font_families.iter().map(|f| Entry::new(f.clone(), f.clone())).collect();
+        let pick = Select::new(label(tl!("Font")), Bind::bound(&mut fam), &entries).show(ui);
+        if pick.events.committed().is_some() {
+            app.ui.tool_options.type_font = fam.clone();
+            let st = styles(&fam);
+            if !st.contains(&style) {
+                style = st.first().cloned().unwrap_or_else(|| "Regular".into());
+                app.ui.tool_options.type_style = style.clone();
+                apply(app, json!({"font": fam, "fontStyle": style}), None);
+            } else {
+                apply(app, json!({"font": fam}), None);
+            }
         }
     }
 
@@ -173,7 +180,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) 
     // edit and drop it (#22348). The draft belongs to the text-edit session: a session that ends while the field is not
     // drawn leaves its draft behind, and the next edit of the layer reads the layer's size again.
     let (unit, unit_label) = type_unit(app);
-    let draft_id = egui::Id::unique("photocraft.type-task-bar.size-draft").with(app.ui.text_edit.as_ref().map(|ed| (ed.layer, ed.session.as_str())));
+    let draft_id = egui::Id::unique("photocraft.type-task-bar.size-draft").with(app.session.active().map(|s| (s.doc.id.0, s.active_layer))).with(app.ui.text_edit.as_ref().map(|ed| (ed.layer, ed.session.as_str())));
     let draft = ui.ctx().data(|d| d.get_temp::<Option<f64>>(draft_id));
     let mut display = draft.unwrap_or(Some(f64::from(size * unit)));
     let size_field =
@@ -340,6 +347,10 @@ mod tests {
 
         let corners = text_anchor(&mut app).expect("anchor rect exists");
         assert_eq!(corners.len(), 4);
+        app.ui.text_edit = None;
+        app.ui.tool = Tool::Move;
+        assert!(eligible(&app));
+        assert!(text_anchor(&mut app).is_some());
     }
 
     /// Warp Text command is enabled while editing a text layer.

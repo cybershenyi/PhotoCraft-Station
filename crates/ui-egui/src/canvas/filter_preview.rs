@@ -96,16 +96,18 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     if crate::adjust_preview::on_layer(app, idx) {
         return None;
     }
-    // The open dialog with its Preview box on, whichever family hosts it; its key is the command.
+    // In the two detail filters the checkbox controls only the canvas.
+    let mut pane_only = false;
     let (id, cmd, params) = if let Some(request) = adjust_request(app) {
         request
     } else {
         let (id, key, dialog_fields, fields) = {
             let d = app.framework.dialogs.get::<HostedParamDialog>()?;
-            if !d.is_previewing() {
+            let key = d.key()?.to_owned();
+            pane_only = !d.is_previewing();
+            if pane_only && !crate::filter_dialog::type_smart_filter(&key) {
                 return None;
             }
-            let key = d.key()?.to_owned();
             // The values OK runs: a document choice is its index, a colour its hex.
             let serde_json::Value::Object(fields) = crate::filter_dialog::command_params(&key, d.fields()) else { return None };
             (d.id(), key, d.fields().clone(), fields)
@@ -215,6 +217,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         if app.filter_preview_worker.busy() {
             craft::ui::runtime::frame::request_repaint_after(ctx, std::time::Duration::from_millis(16).as_secs_f64());
         }
+        if pane_only { return None; }
         let preview = app.filter_preview.as_ref()?;
         // Keep the last preview during a drag, but never one from another source or dialog. It is
         // drawn at its own factor, so a drag that changes the factor keeps it too (#10474).
@@ -253,6 +256,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         });
         publish_filter_preview(app, idx, request, computed, crate::gpu_canvas::now_ms() - t0);
     }
+    if pane_only { return None; }
     let preview = app.filter_preview.as_ref()?;
     let result = preview.result.as_ref()?;
     Some((preview.key.k, key, [result.size.width, result.size.height]))

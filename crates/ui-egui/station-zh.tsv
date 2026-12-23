@@ -1,0 +1,87 @@
+@id	actions.command	command
+@id	actions.menuNewAction	新建动作…
+@id	actions.menuNewSet	新建组…
+@id	actions.duplicateSet	复制组
+@id	actions.deleteSet	删除组
+@id	actions.saveSet	存储组…
+@id	actions.setOptions	组选项…
+@id	actions.menuPlay	播放
+@id	actions.menuRecord	记录
+@id	actions.actionOptions	动作选项…
+@id	actions.record	开始记录
+@id	actions.stop	停止播放或记录
+@id	actions.play	播放选中项
+@id	actions.newAction	创建新动作
+@id	actions.newSet	创建新组
+@id	actions.includeTooltip	回放时执行此步骤
+@id	actions.dialogTooltip	回放时显示对话框
+@id	actions.buttonMode	按钮模式
+@id	actions.clearAllTitle	清除所有动作
+@id	actions.clearAllQuestion	要清除所有动作吗？
+@id	actions.resetTitle	复位动作
+@id	actions.resetQuestion	要替换当前动作吗？
+@id	actions.append	追加
+@id	actions.replaceTitle	替换动作
+@id	actions.replaceQuestion	使用 {file} 中的 {count} 个动作替换全部动作吗？
+@id	keyboardShortcuts.search	搜索
+@id	keyboardShortcuts.searchByKey	按键搜索
+@id	keyboardShortcuts.matchCase	区分大小写
+@id	keyboardShortcuts.allCommands	所有命令
+@id	keyboardShortcuts.resetAllMore	全部重置…
+@id	keyboardShortcuts.resetAll	全部重置
+@id	keyboardShortcuts.revertSet	还原快捷键组
+@id	keyboardShortcuts.selectACommandToSeeAnd	选择一个命令即可查看和修改快捷键
+@id	keyboardShortcuts.accept	接受
+@id	keyboardShortcuts.labelCycles	{label}（循环切换）
+@id	keyboardShortcuts.cycles	（循环切换）
+@id	keyboardShortcuts.withShortcut	已分配快捷键
+@id	keyboardShortcuts.changed	已修改
+@id	keyboardShortcuts.conflicts	冲突
+@id	keyboardShortcuts.noMatchingCommands	没有匹配的命令
+@id	keyboardShortcuts.menuMenu	{menu}菜单
+@id	keyboardShortcuts.panelPanel	{panel}面板
+@id	keyboardShortcuts.currentShortcuts	当前快捷键
+@id	keyboardShortcuts.newShortcut	新快捷键
+@id	keyboardShortcuts.pressKeys	请按键
+@id	keyboardShortcuts.assign	分配
+@id	keyboardShortcuts.useDefault	使用默认值
+@id	keyboardShortcuts.fixedKeys	固定按键
+@id	keyboardShortcuts.holdShortcuts	长按快捷键
+@id	keyboardShortcuts.notAssigned	未分配
+@id	keyboardShortcuts.currentlyAssignedTo	当前分配给
+@id	keyboardShortcuts.startDefaults	默认设置
+@id	keyboardShortcuts.acceptAndGoToConflict	接受并转到冲突项
+@id	keyboardShortcuts.restoreEveryDefaultShortcutInThis	要还原此组的所有默认快捷键吗？
+	Use Legacy Undo Shortcuts	使用旧版撤销快捷键
+	Use Legacy Channel Shortcuts	使用旧版通道快捷键
+	PhotoCraft Defaults	PhotoCraft 默认设置
+	This change will take effect the next time you start PhotoCraft.	更改将在下次启动 PhotoCraft 时生效。
+	To change a shortcut: choose the set to change, or make a copy with New Set. Click the command's shortcut, press the keys, then press Accept or Enter. OK saves the set.	选择要修改的快捷键组，或点「新建组」创建副本。点击命令旁的快捷键，按下新组合，再点「接受」或按回车。点「确定」保存。
+	Select and Mask…	选择并遮住…
+	Color Range…	色彩范围…
+@id	layerFilterBar.attribute	属性
+	Attribute	属性
+@id	layerFilterBar.objects	对象
+	Objects	对象
+@id	export.constrain	保持比例
+	Constrain Proportions	保持比例
+@id	export.scaleAll	多尺寸导出
+	Scale All	多尺寸导出
+@id	export.addSize	添加尺寸
+	Add a size	添加尺寸
+@id	export.sizeN	尺寸 {n}
+	Size {n}	尺寸 {n}
+@id	export.suffix	文件名后缀
+	Suffix	文件名后缀
+@id	export.suffixN	文件名后缀 {n}
+	Suffix {n}	文件名后缀 {n}
+@id	export.removeSize	移除尺寸 {n}
+	Remove size {n}	移除尺寸 {n}
+@id	export.newPresetName	导出预设
+	Export Preset	导出预设
+@id	namedPreset.new	新建…
+	New…	新建…
+@id	export.bits	位深度
+	Bits/Pixel	位深度
+@id	export.folderNeeded	当前版本不支持将多个尺寸导出至文件夹，请逐个导出
+	Exporting several sizes at once needs a folder, which this build can't write to; export one size at a time	当前版本不支持将多个尺寸导出至文件夹，请逐个导出

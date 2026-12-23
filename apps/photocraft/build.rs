@@ -13,6 +13,7 @@ mod build_channel;
 /// Embeds the Windows resources and delay-loads the print-only system DLLs (#5884, #8272).
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../../STATION_VERSION");
     println!("cargo:rerun-if-env-changed=PHOTOCRAFT_BUILD_CHANNEL");
     println!("cargo:rustc-check-cfg=cfg(photocraft_nightly_v1)");
     let nightly = match std::env::var("PHOTOCRAFT_BUILD_CHANNEL").as_deref() {
@@ -42,7 +43,7 @@ fn main() {
             }
         }
     } else {
-        "0.3.0".to_owned()
+        include_str!("../../STATION_VERSION").trim().to_owned()
     };
     println!("cargo:rustc-env=PHOTOCRAFT_BUILT_VERSION={built_version}");
 
@@ -61,6 +62,12 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:prntvpt.dll");
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
     }
+    let mut version_parts = built_version.split('.');
+    let mut windows_version = 0u64;
+    for _ in 0..4 {
+        let number = version_parts.next().and_then(|part| part.parse::<u16>().ok()).unwrap_or(0);
+        windows_version = (windows_version << 16) | u64::from(number);
+    }
     let mut res = winresource::WindowsResource::new();
     res.set_icon(build_channel::windows_icon_path(nightly))
         .set("ProductName", if nightly { "PhotoCraft Nightly" } else { "PhotoCraft Station" })
@@ -68,8 +75,8 @@ fn main() {
         .set("CompanyName", "PhotoCraft Station")
         .set("ProductVersion", &built_version)
         .set("FileVersion", &built_version)
-        .set_version_info(winresource::VersionInfo::PRODUCTVERSION, 3u64 << 32)
-        .set_version_info(winresource::VersionInfo::FILEVERSION, 3u64 << 32)
+        .set_version_info(winresource::VersionInfo::PRODUCTVERSION, windows_version)
+        .set_version_info(winresource::VersionInfo::FILEVERSION, windows_version)
         .set("LegalCopyright", "Copyright (c) the PhotoCraft authors. MIT OR Apache-2.0.")
         .set("OriginalFilename", "photocraft.exe")
         .set("InternalName", "photocraft");

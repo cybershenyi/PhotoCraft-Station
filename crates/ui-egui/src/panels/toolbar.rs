@@ -66,7 +66,7 @@ pub(crate) const TOOL_SECTIONS: &[&[&[Tool]]] = &[
         &[Tool::CloneStamp, Tool::PatternStamp],
         &[Tool::HistoryBrush, Tool::ArtHistoryBrush],
         &[Tool::Eraser, Tool::BackgroundEraser, Tool::MagicEraser],
-        &[Tool::Gradient, Tool::PaintBucket],
+        &[Tool::PaintBucket, Tool::Gradient],
         &[Tool::Blur, Tool::Sharpen, Tool::Smudge],
         &[Tool::AdjustmentBrush],
         &[Tool::Dodge, Tool::Burn, Tool::Sponge],
@@ -506,11 +506,19 @@ fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
         PairWell::new(tl!("Set foreground color"), crate::panels::color::srgba(fg)),
         PairWell::new(tl!("Set background color"), crate::panels::color::srgba(bg)),
     ];
+    let hint = |id: &str, key: &str, en: &str, zh: &str| {
+        let lang = crate::i18n::current();
+        let label = if lang.code() == "zh-hans" { zh } else { crate::i18n::tr(lang, en) };
+        match crate::shortcuts::effective_shortcut(app, id, Some(key)) {
+            Some(binding) if !binding.is_empty() => format!("{label} ({binding})"),
+            _ => label.to_owned(),
+        }
+    };
     SwatchPair::new(tl!("Colors"), wells, Bind::bound(active))
         .popover(false)
         .click_activates(false)
-        .default_button(tl!("Default Foreground and Background Colors (D)"))
-        .swap_button(tl!("Switch Foreground and Background Colors (X)"))
+        .default_button(hint("tools.defaultColors", "D", "Default Foreground and Background Colors", "恢复默认颜色"))
+        .swap_button(hint("tools.swapColors", "X", "Switch Foreground and Background Colors", "交换颜色"))
 }
 
 /// The foreground and background as the chips draw them. In a Bitmap document each is drawn as

@@ -18,7 +18,26 @@ pub(crate) fn pass<'a>(tool: &'a mut CropTool, run: &'a CropRun, ctx: &'a egui::
 pub(crate) fn show_frame(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) -> Option<CropShown> {
     let run = CropRun::of(app)?;
     let ctx = ui.ctx().clone();
-    Some(app.canvas_tools.crop.tool.show_frame(ui, rect, &run.input(&ctx)))
+    let shown=app.canvas_tools.crop.tool.show_frame(ui, rect, &run.input(&ctx));
+    if let (Some(frame),Some(view))=(crate::crop_ui::frame(app),crate::type_transform::view_of(ui)) {
+        let corners=frame.corners().map(|p|view.to_screen(p));
+        let painter=ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        for (color,pad) in [(egui::Color32::from_black_alpha(190),2.),(egui::Color32::WHITE,0.)] {
+            for i in 0..4 {
+                let (a,b)=(corners[i],corners[(i+1)%4]);
+                let len=a.distance(b);
+                if len<1. {continue;}
+                let d=(b-a)/len;
+                let arm=d*(len*0.21).min(15.);
+                let mid=a.lerp(b,0.5);
+                painter.line_segment([a,b],(1.3+pad,color));
+                for line in [[a,a+arm],[b-arm,b],[mid-arm*0.53,mid+arm*0.53]]{
+                    painter.line_segment(line,(3.8+pad,color));
+                }
+            }
+        }
+    }
+    Some(shown)
 }
 
 /// Applies what the pass reported while the live Crop tool is still held by the canvas rig.

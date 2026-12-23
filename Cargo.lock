@@ -1455,7 +1455,6 @@ dependencies = [
 [[package]]
 name = "craft-automation"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=5645472602bd6021c93542c3706c83d58ee1795d#5645472602bd6021c93542c3706c83d58ee1795d"
 dependencies = [
  "base64 0.23.1",
  "craft-behavior",
@@ -1938,7 +1937,6 @@ dependencies = [
 [[package]]
 name = "craft-imaging"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=5645472602bd6021c93542c3706c83d58ee1795d#5645472602bd6021c93542c3706c83d58ee1795d"
 dependencies = [
  "craft-behavior",
  "craft-color",
@@ -1997,7 +1995,6 @@ dependencies = [
 [[package]]
 name = "craft-layers"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=5645472602bd6021c93542c3706c83d58ee1795d#5645472602bd6021c93542c3706c83d58ee1795d"
 dependencies = [
  "craft-behavior",
  "craft-i18n",
@@ -2385,7 +2382,6 @@ dependencies = [
 [[package]]
 name = "craft-text"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=5645472602bd6021c93542c3706c83d58ee1795d#5645472602bd6021c93542c3706c83d58ee1795d"
 dependencies = [
  "craft-behavior",
  "craft-font-manager",
@@ -2573,7 +2569,6 @@ dependencies = [
 [[package]]
 name = "craft-ui-panels"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=5645472602bd6021c93542c3706c83d58ee1795d#5645472602bd6021c93542c3706c83d58ee1795d"
 dependencies = [
  "craft-behavior",
  "craft-host",
@@ -2591,7 +2586,6 @@ dependencies = [
 [[package]]
 name = "craft-ui-patterns"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=5645472602bd6021c93542c3706c83d58ee1795d#5645472602bd6021c93542c3706c83d58ee1795d"
 dependencies = [
  "craft-behavior",
  "craft-host",
@@ -4051,6 +4045,7 @@ dependencies = [
  "hashbrown 0.17.1",
  "log",
  "peniko",
+ "png 0.18.1",
  "skrifa 0.44.0",
  "smallvec",
  "vello_common 0.2.0",
@@ -7199,6 +7194,7 @@ dependencies = [
 name = "photocraft-ui-egui"
 version = "0.24.6"
 dependencies = [
+ "arboard",
  "base64 0.23.1",
  "chrono",
  "core-graphics",
@@ -7213,6 +7209,7 @@ dependencies = [
  "egui",
  "egui_extras",
  "egui_kittest",
+ "epaint",
  "image",
  "log",
  "photocraft-algo",
@@ -9619,6 +9616,7 @@ dependencies = [
  "guillotiere",
  "log",
  "peniko",
+ "png 0.18.1",
  "smallvec",
  "thiserror 2.0.21",
 ]
@@ -9644,6 +9642,7 @@ dependencies = [
  "bytemuck",
  "glifo 0.3.0",
  "hashbrown 0.17.1",
+ "png 0.18.1",
  "vello_common 0.2.0",
 ]
 

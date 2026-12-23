@@ -197,7 +197,6 @@ fn group_entries(l: &Layer) -> Vec<Entry> {
         v.push(Some((tl!("Clear Layer Style"), "layer.layerStyle.clear")));
         v.push(None);
     }
-    // The reference's Copy SVG follows; PhotoCraft has no Copy SVG command yet.
     if !empty && !hidden {
         v.push(Some((tl!("Copy CSS"), "layer.copyCSS")));
     }

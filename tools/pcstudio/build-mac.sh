@@ -13,29 +13,32 @@ mkdir -p "$doc"
 swiftc -O tools/pcstudio/recognize.swift -o "$doc/recognize"
 swiftc -O tools/pcstudio/proof.swift -o "$doc/proof"
 swiftc -O tools/pcstudio/player.swift -o "$doc/player"
-swiftc -O tools/pcstudio/ambience.swift -o "$doc/ambience"
 cargo build --locked --release -p photocraft --bin photocraft
 app="${PC_STUDIO_APP:-$proj/out/PhotoCraft Station.app}"
 export app
+export PCS_BUNDLE_VERSION="$(cat STATION_VERSION)"
 mkdir -p "$app/Contents/"{MacOS,Resources}
 cp "$CARGO_TARGET_DIR/release/photocraft" "$app/Contents/MacOS/photocraft"
 cp "$doc/recognize" "$app/Contents/MacOS/recognize"
 cp "$doc/proof" "$app/Contents/MacOS/proof"
 cp "$doc/player" "$app/Contents/MacOS/player"
 mkdir -p "$app/Contents/Resources"
+fields="${PCS_TRAINING_FIELDS:-../Patchy Pro/工作区/patchy-14971-build/generated/bigbang-fields.json}"
+if [[ -s "$fields" ]]; then cp "$fields" "$app/Contents/Resources/bigbang-fields.json"; fi
 cp tools/pcstudio/focus_radio_player.js "$app/Contents/Resources/"
-cp "$doc/ambience" "$app/Contents/MacOS/ambience"
 cp crates/ui-egui/src/dialogs/export_dialog/studio/icons/LICENSE-Patchy LICENSE-APACHE LICENSE-MIT NOTICE assets/app-icon/{studio-fox.icns,LICENSE.txt} "$app/Contents/Resources/"
+cp crates/ui-egui/src/dialogs/export_dialog/studio/roles/NOTICE.txt "$app/Contents/Resources/Model-Artwork-Notice.txt"
 cp -R licenses "$app/Contents/Resources/"
+cp assets/app-icon/studio-fox.icns "$app/Contents/Resources/station-cyan-grid.icns"
 python3 - <<'PY'
 import plistlib,os,pathlib
 a=pathlib.Path(os.environ["app"])/"Contents"
-(a/"Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable="photocraft",CFBundleName="PhotoCraft Station",CFBundleDisplayName="PhotoCraft Station",CFBundleIdentifier="local.photocraft.studio",CFBundlePackageType="APPL",CFBundleIconFile="studio-fox.icns",CFBundleVersion="3",CFBundleShortVersionString="0.3.0",NSHighResolutionCapable=True,LSMinimumSystemVersion="15.0")))
+(a/"Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable="photocraft",CFBundleName="PhotoCraft Station",CFBundleDisplayName="PhotoCraft Station",CFBundleIdentifier="local.photocraft.studio",CFBundlePackageType="APPL",CFBundleIconFile="station-cyan-grid.icns",CFBundleVersion=os.environ["PCS_BUNDLE_VERSION"],CFBundleShortVersionString=os.environ["PCS_BUNDLE_VERSION"],NSHighResolutionCapable=True,LSMinimumSystemVersion="15.0")))
 PY
-codesign --force -s - "$app/Contents/MacOS/proof"
-codesign --force -s - "$app/Contents/MacOS/recognize"
-codesign --force -s - "$app/Contents/MacOS/player"
-codesign --force -s - "$app/Contents/MacOS/ambience"
-codesign --force -s - "$app"
+identity="${PC_STUDIO_SIGN_IDENTITY:-Developer ID Application: JINGQIU LAN (H958H878D2)}"
+codesign --force --options runtime --timestamp --sign "$identity" "$app/Contents/MacOS/proof"
+codesign --force --options runtime --timestamp --sign "$identity" "$app/Contents/MacOS/recognize"
+codesign --force --options runtime --timestamp --sign "$identity" "$app/Contents/MacOS/player"
+codesign --force --options runtime --timestamp --sign "$identity" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 du -sh "$app"

@@ -76,6 +76,7 @@ pub use photocraft_paint as paint;
 pub use photocraft_paint::BrushSettings;
 
 pub mod cmd;
+pub mod components;
 mod doc_state;
 pub mod error;
 mod install;

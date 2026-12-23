@@ -357,6 +357,19 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
         || app.ui.tool == Tool::RotateView
         || app.dialog_open()
         || ctx.any_popup_open();
+    // Embedded floats and the Escape handed back by a tool window precede canvas actions.
+    let floating = app.ui.docking.layout().floating.iter().rev()
+        .flat_map(|w| w.panels()).find(|p| crate::panel_docking::is_front(app, p.as_str())).cloned();
+    if !esc_taken && let Some(panel) = floating && crate::window_keys::take_escape(ctx) {
+        if let Err(err) = crate::panel_docking::show_panel(app, &panel, Some(false)) { app.ui.status = err; }
+        return;
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    if !esc_taken && let Some(tool) = crate::export_dialog::studio::top_tool(app)
+        && crate::window_keys::take_escape(ctx) {
+        crate::export_dialog::studio::set_special(app,tool,false);
+        return;
+    }
     // A rotated view takes the first idle Esc (#13607), before leaving full screen or deselecting.
     // Rotate View handles its own Escape (its canvas tool), where it also ends a rotation drag.
     if !esc_taken
@@ -440,3 +453,19 @@ mod tool_key_default_tests;
 #[cfg(test)]
 #[path = "brush_escape_keeps_selection_tests.rs"]
 mod brush_escape_keeps_selection_tests;
+
+/// Asks for a main window frame after the keys of another window: the commands they fire, a letter's release included
+/// (`spring_tools`), run in that frame, which nothing else asks for (#16897).
+pub(crate) struct WakeMainWindow;
+
+impl egui::Plugin for WakeMainWindow {
+    fn debug_name(&self) -> &'static str {
+        "photocraft.wake_main_window"
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if input.viewport_id != egui::ViewportId::ROOT && input.events.iter().any(|event| matches!(event, egui::Event::Key { .. })) {
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
+    }
+}

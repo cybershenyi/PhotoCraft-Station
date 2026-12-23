@@ -6,7 +6,7 @@ const PAGE: usize = 24;
 type Entries = (Vec<PathBuf>, Vec<String>);
 #[derive(Default)]
 pub(super) struct Library {
-    path: Option<PathBuf>,
+    pub(super) path: Option<PathBuf>,
     query: String,
     page: usize,
     data: Entries,
@@ -59,6 +59,7 @@ fn read(folder: &Path) -> Result<Entries, String> {
                 | "pdf"
                 | "dng"
                 | "ora"
+                | "pcraft"
                 | "photocraft"
         ) {
             photos.push((e.metadata().ok().and_then(|m| m.modified().ok()), path));
@@ -196,7 +197,7 @@ impl Library {
             }
         }
     }
-    pub(super) fn view(&mut self, ui: &mut Ui, current: &[String]) -> Vec<String> {
+    pub(super) fn view(&mut self, ui: &mut Ui, current: &[String], list: bool) -> Vec<String> {
         if let Some(rx) = &self.index {
             match rx.try_recv() {
                 Ok(data) => {
@@ -224,16 +225,18 @@ impl Library {
         ui.separator();
         let mut next = None;
         ui.horizontal_wrapped(|ui| {
-            if ui.button("最近项目").clicked() {
-                *self = Self::default();
-            }
+
             if ui.button("上一级").clicked() {
                 next = folder.parent().map(Path::to_owned);
             }
             if ui.button("刷新").clicked() {
                 next = Some(folder.clone())
             }
-            ui.strong(folder.file_name().unwrap_or_default().to_string_lossy()).on_hover_text(folder.display().to_string());
+            let trail=folder.ancestors().take(3).collect::<Vec<_>>();
+            for dir in trail.iter().rev() {
+                if ui.selectable_label(*dir==folder,dir.file_name().map_or_else(||"/".into(),|n|n.to_string_lossy())).on_hover_text(dir.display().to_string()).clicked(){next=Some(dir.to_path_buf());}
+                if *dir!=folder {ui.weak("›");}
+            }
             if ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("搜索文件名").desired_width(156.)).changed() {
                 self.page = 0;
             }
@@ -254,23 +257,44 @@ impl Library {
         let pages = entries.len().div_ceil(PAGE).max(1);
         self.page = self.page.min(pages - 1);
         let mut files = Vec::new();
-        ui.horizontal_wrapped(|ui| {
-            for file in entries.iter().skip(self.page * PAGE).take(PAGE) {
-                if self.data.0.binary_search(file).is_ok() {
-                    let item = ui.button(format!("       {}", file.file_name().unwrap_or_default().to_string_lossy()));
-                    let at = item.rect.left_center() + egui::vec2(6., -5.);
-                    let blue = ui.visuals().hyperlink_color;
-                    for (offset, size) in [(0.,egui::vec2(7.,5.)),(2.,egui::vec2(14.,10.))] {
-                        ui.painter().rect_filled(egui::Rect::from_min_size(at+egui::vec2(0.,offset),size),1.5,blue);
-                    }
-                    if item.clicked() {
-                        next = Some(file.clone());
-                    }
-                } else {
-                    files.push(file.to_string_lossy().into_owned())
-                }
+        let mut folders = Vec::new();
+        for file in entries.iter().skip(self.page * PAGE).take(PAGE) {
+            if self.data.0.binary_search(file).is_ok() {
+                folders.push(file);
+            } else {
+                files.push(file.to_string_lossy().into_owned());
             }
-        });
+        }
+        let gap = ui.spacing().item_spacing.x;
+        let width = ui.available_width();
+        let cols = if list { 1 } else { ((width + gap) / (124. + gap)).floor().max(1.) as usize };
+        let w = ((width + gap) / cols as f32 - gap).floor().max(1.);
+        for row in folders.chunks(cols) {
+            ui.horizontal(|ui| {
+                for file in row {
+                    let name = file.file_name().unwrap_or_default().to_string_lossy();
+                    let height = if list { 32. } else { 88. };
+                    let (rect, item) = ui.allocate_exact_size(egui::vec2(w,height), egui::Sense::click());
+                    let item = item.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(file.display().to_string());
+                    let style = ui.style().interact(&item);
+                    let bg = if item.hovered() || item.has_focus() || item.is_pointer_button_down_on() {
+                        style.bg_fill
+                    } else { ui.visuals().faint_bg_color };
+                    ui.painter().rect_filled(rect, 6., bg);
+                    let scale = if list { 0.42 } else { 1. };
+                    let at = rect.min + if list { egui::vec2(8.,8.) } else { egui::vec2(w/2.-25.,12.) };
+                    let blue = ui.visuals().hyperlink_color;
+                    for (y,xsize,ysize,tint) in [(0.,21.,14.,0.72),(5.,50.,33.,0.72),(10.,50.,28.,1.)] {
+                        let r = egui::Rect::from_min_size(at+egui::vec2(0.,y*scale),egui::vec2(xsize,ysize)*scale);
+                        ui.painter().rect_filled(r, 4.*scale, blue.gamma_multiply(tint));
+                    }
+                    let label = if list { rect.shrink2(egui::vec2(5.,0.)).with_min_x(rect.left()+38.) }
+                        else { rect.shrink2(egui::vec2(6.,0.)).with_min_y(rect.top()+51.) };
+                    ui.place(label, egui::Label::new(name.as_ref()).truncate().halign(if list { egui::Align::Min } else { egui::Align::Center }).selectable(false));
+                    if item.clicked() { next = Some((*file).clone()); }
+                }
+            });
+        }
         ui.horizontal_wrapped(|ui| {
             ui.weak(format!("共 {} 项    {}/{}", entries.len(), self.page + 1, pages));
             if pages > 1 {

@@ -22,7 +22,7 @@ use super::{DOCUMENT_ITEM, PhotocraftApp, TOP_MENUS, UI_COMMANDS};
 /// the scans of the bridged rows and the workspace commands last.
 pub fn is_live(id: &str) -> bool {
     static UI_IDS: std::sync::OnceLock<std::collections::HashSet<&'static str>> = std::sync::OnceLock::new();
-    (cfg!(any(target_os = "macos", windows)) && id == "layer.externalAiSelection")
+    (cfg!(any(target_os = "macos", windows)) && matches!(id,"layer.externalAiSelection"|"layer.stationCreateComponent"|"layer.stationComponent"|"image.stationColor"))
         || photocraft_engine::commands::find(id).is_some()
         || UI_IDS.get_or_init(|| UI_COMMANDS.iter().map(|c| c.0).collect()).contains(id)
         || id.starts_with(super::DOCUMENT_ITEM)
@@ -522,6 +522,22 @@ fn build(app: &PhotocraftApp) -> Built {
         }
     }
     let mut bar = from_items(&TOP_MENUS, &rows);
+    let mut quick = Vec::new();
+    let recent=photocraft_engine::filters::last_filter(&app.session).map(|v|v.0);
+    for id in recent.as_deref().into_iter().chain(["filter.blur.gaussianBlur","filter.blur.motionBlur","filter.sharpen.unsharpMask","filter.other.highPass"]) {
+        if id!="filter.lastFilter" && !quick.iter().any(|r:&Row|r.command.id==id)
+            && let Some(original)=row(&rows,id) {
+            quick.push(Row::new(&["Filter"],id,&original.label).enabled(original.enabled));
+        }
+    }
+    if !quick.is_empty() {
+        let shortcuts=from_items(&TOP_MENUS,&quick);
+        if let Some(src)=shortcuts.menus.iter().find(|m|m.title=="Filter")
+            && let Some(dest)=bar.menus.iter_mut().find(|m|m.title=="Filter") {
+            dest.children.push(Node::Separator);
+            dest.children.extend(src.children.clone());
+        }
+    }
     set_scale_submenu_availability(&mut bar);
     bar.tag_item(&CommandRef::new("help.about"), ItemRole::About);
     bar.tag_item(&CommandRef::new("file.exit"), ItemRole::Quit);

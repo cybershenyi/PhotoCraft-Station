@@ -118,7 +118,8 @@ pub(super) fn start(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), 
         histogram: [0; 256],
         auto: [0, 255],
         handle: None,
-        view: 1,
+        view: std::fs::read_to_string(super::config().join("cutout-view"))
+            .ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|v| *v < 3).unwrap_or(1),
         output: 0,
         zoom: 0.,
         pan: egui::Vec2::ZERO,
@@ -360,6 +361,8 @@ impl Cutout {
             for (i, name) in ["原图", "透明结果", "蒙版"].into_iter().enumerate() {
                 if ui.add_sized([width, 26.], Button::new(name).selected(self.view == i)).clicked() {
                     self.view = i;
+                    let root = super::config();
+                    let _ = std::fs::create_dir_all(&root).and_then(|_| std::fs::write(root.join("cutout-view"), i.to_string()));
                     self.dirty = true;
                 }
             }
@@ -474,6 +477,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
         .default_size(vec2(1000., 625.).min(size * 0.85))
         .max_size((size - vec2(44., 110.)).max(vec2(560., 410.)))
         .show(ctx, |ui| {
+            crate::export_dialog::studio::utility_escape(ui);
             if state.source.is_none() && state.message.is_empty() {
                 match state.rx.try_recv() {
                     Ok(Ok(pic)) => {

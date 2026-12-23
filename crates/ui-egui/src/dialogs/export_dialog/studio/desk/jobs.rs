@@ -5,6 +5,7 @@ use photocraft_raster::Surface;
 
 #[derive(Clone)]
 pub(super) struct Draft {
+    pub studio_batch: Option<usize>,
     pub target: Option<u64>,
     pub area: Option<Area>,
     pub selection: Option<Surface>,
@@ -26,8 +27,10 @@ pub(super) struct Task {
     pub result: String,
     pub success: bool,
     pub images: Vec<PathBuf>,
-    pub applied: usize,
+    pub applied: usize, pub placed:Vec<LayerId>,
     pub usage: Option<u64>,
+    pub cost: Option<String>,
+    pub dimensions: Option<String>,
     pub ready: bool,
     pub thumbnail: Option<TextureHandle>,
     pub submitted: String,
@@ -41,9 +44,12 @@ impl Task {
         if let Some(n) = self.usage {
             summary.push_str(&format!(" · {n} token"))
         }
-        let price = self.draft.seat.price;
-        if !self.images.is_empty() && price > 0. {
-            summary.push_str(&format!(" · 约 ¥{:.3}", price * self.images.len() as f32));
+        if matches!(self.draft.mode, 0 | 1 | 3) && !self.draft.sources.is_empty() {
+            summary.push_str(&format!(" · 底图 1 · 附图 {}", self.draft.sources.len() - 1));
+        }
+        if let Some(d) = &self.dimensions {
+            summary.push('\n');
+            summary.push_str(d);
         }
         summary
     }
@@ -65,11 +71,32 @@ impl Task {
         while self.applied < self.images.len() {
             let path = &self.images[self.applied];
             let src = image::open(path).map_err(|_| "候选图无法读取")?.to_rgba8();
-            let pic = area.fit(&src);
-            let label =
-                format!("{} · {} · {}", self.draft.seat.title(self.draft.index), self.draft.prompt.chars().take(18).collect::<String>(), self.applied + 1);
-            pixels::place(app, area.edit, &pic, &label, mask.clone())?;
+            let mut pic = area.fit(&src);
+            let opts=self.draft.range;
+            let gpt = self.draft.seat.model.starts_with("gpt-image") && matches!(self.draft.mode,0|1|3);
+            if (opts.align || gpt) && let Some(bytes)=self.draft.sources.first() && let Ok(im)=image::load_from_memory(bytes){
+                let original=area.fit(&im.to_rgba8());
+                if gpt && self.draft.selection.is_some() && black_patch(&original,&pic) {
+                    self.success=false;
+                    return Err("返图出现大面积黑块，已保留在候选图库，未写入图层。请检查预览或调整参考范围。".into());
+                }
+                if opts.align {pic=area::register(pic,original);}
+            }
+            let i=self.draft.index;
+            let prefix=super::prompt::PREFIXES[i];
+            let label=format!("{prefix}-{}",self.draft.prompt);
+            use photocraft_doc::LabelColor::{Green,Orange,Blue,Gray,Red,Violet,Yellow,Seafoam};
+            let color=[Green,Orange,Blue,Gray,Red,Violet,Yellow,Seafoam][i];
+            pixels::place_colored(app, area.edit, &pic, &label, mask.clone(),color,
+                (i == 0 || self.draft.seat.model.starts_with("gpt-image")).then_some(photocraft_engine::layer_label_cmds::CHATGPT_GREEN))?;
             self.applied += 1;
+            if let Some(id)=app.session.active().and_then(|s|s.active_layer){self.placed.push(id);}
+            if opts.smart {
+                app.run("layer.smartObjects.convertToSmartObject",json!({}))?;
+                if let Some(id)=app.session.active().and_then(|s|s.active_layer){self.placed.pop();self.placed.push(id);}
+                if opts.blur>0{app.run("filter.blur.gaussianBlur",json!({"radius":opts.blur}))?;}
+                if opts.usm>0{app.run("filter.sharpen.unsharpMask",json!({"amount":opts.usm,"radius":1,"threshold":0}))?;}
+            }
         }
         self.ready = false;
         self.result = format!("已添加 {} 个图层", self.applied);
@@ -86,9 +113,9 @@ pub(super) fn key_for(seat: &Seat, i: usize, session: Option<String>) -> Result<
 impl Desk {
     pub(super) fn flip(&mut self) {
         // A seat never changes its key or account when its visual position moves.
-        let selected: Vec<_> = (0..8).filter(|i| self.seats[*i].enabled && self.seats[*i].image).collect();
+        let selected: Vec<_> = (0..8).filter(|i| self.seats[*i].enabled && self.seats[*i].dealer_image()).collect();
         if selected.len() > self.slots {
-            self.slots = if selected.len() > 6 { 8 } else { 6 };
+            self.slots = selected.len();
         }
         for i in selected {
             if let Some(from) = self.order.iter().position(|n| *n == i)
@@ -101,10 +128,24 @@ impl Desk {
         self.persist()
     }
     pub(super) fn submit(&mut self, app: &mut PhotocraftApp, indices: Vec<usize>, create: bool) -> Result<(), String> {
-        if indices.is_empty() {
+        let mut requests = Vec::new();
+        for index in indices {
+            let seat = &self.seats[index];
+            if create {
+                for model in &self.studio_models[index] {
+                    let mut selected = seat.clone();
+                    selected.model.clone_from(model);
+                    selected.quantity = self.studio_quantity.clamp(1,4);
+                    requests.push((index, selected));
+                }
+            } else {
+                requests.push((index, seat.clone()));
+            }
+        }
+        if requests.is_empty() {
             return Err("请勾选至少一个模型".into());
         }
-        if self.jobs.iter().filter(|j| j.busy()).count() + indices.len() > 8 {
+        if self.jobs.iter().filter(|j| j.busy()).count() + self.queue.len() + requests.len() > 8 {
             return Err("最多同时运行八个模型，请等待一个任务结束".into());
         }
         let mode = if create { 2 } else { self.mode };
@@ -126,9 +167,8 @@ impl Desk {
         if mode == 0 && st.is_none_or(|v| v.doc.selection.is_none()) {
             return Err("请先框选需要移除的区域".into());
         }
-        for i in &indices {
-            let seat = &self.seats[*i];
-            if !seat.valid() || seat.model.trim().is_empty() {
+        for (i, seat) in &requests {
+            if seat.model.to_ascii_lowercase().contains("claude") || !seat.valid() || seat.model.trim().is_empty() {
                 self.index = *i;
                 return Err(format!("请配置「{}」的地址和模型", seat.title(*i)));
             }
@@ -136,14 +176,24 @@ impl Desk {
         if mode != 2 || (create && self.studio_ref) {
             let st = st.ok_or("请先打开文档")?;
             let a = Area::from_doc(&st.doc, self.range)?;
-            let src = pixels::snapshot(&st.doc, None, a.input)?;
+            let source = if matches!(mode, 0 | 1 | 3) {
+                self.preview.source(&st.doc, st.revision)
+            } else {
+                st.doc.clone()
+            };
+            let src = pixels::snapshot(&source, None, a.input)?;
             sources.push(Arc::new(pixels::png(&src)?));
-            if mode != 5 && a.edit != a.input {
+            if mode != 5 && (a.edit != a.input || (st.doc.selection.is_some() && a.edit != a.canvas)) {
                 let rgba = image::RgbaImage::from_fn(a.input.width(), a.input.height(), |x, y| {
                     let x = a.input.x0 + x as i32;
                     let y = a.input.y0 + y as i32;
                     let inside = x >= a.edit.x0 && x < a.edit.x1 && y >= a.edit.y0 && y < a.edit.y1;
-                    image::Rgba([0, 0, 0, if inside { 0 } else { 255 }])
+                    let covered = inside && st.doc.selection.as_ref().is_none_or(|sel| {
+                        let sx = a.selected.x0 + (((x-a.edit.x0) as f64+0.5)*f64::from(a.selected.width())/f64::from(a.edit.width())) as i32;
+                        let sy = a.selected.y0 + (((y-a.edit.y0) as f64+0.5)*f64::from(a.selected.height())/f64::from(a.edit.height())) as i32;
+                        sel.sample_channel(sx,sy,0)>0.
+                    });
+                    image::Rgba([0, 0, 0, if covered { 0 } else { 255 }])
                 });
                 mask = Some(Arc::new(pixels::png(&rgba)?));
             }
@@ -156,22 +206,25 @@ impl Desk {
             area = Some(Area::from_doc(&st.doc, Range::default())?);
             selection = st.doc.selection.clone();
         }
-        sources.extend(self.reference.iter().map(|p| p.bytes.clone()));
+        let refs = if create { &self.studio_reference } else { &self.reference };
+        sources.extend(refs.iter().map(|p| p.bytes.clone()));
+        if create { self.studio_batch += 1; }
         let target = st.map(|st| st.doc.id.0);
-        for i in indices {
-            let seat = self.seats[i].clone();
+        for (i, mut seat) in requests {
+            if !create { seat.create_size=0; seat.create_quality=0; }
             let attach = !create && mode != 5 && mode != 4 && !self.range.candidate && seat.image;
             let draft = Draft {
-                target,
+                studio_batch: create.then_some(self.studio_batch),
+                target: if create { None } else { target },
                 area,
                 selection: selection.clone(),
                 range: self.range,
                 prompt: prompt.clone(),
                 mode,
-                seat,
                 index: i,
                 sources: sources.clone(),
-                mask: mask.clone(),
+                mask: if seat.model.starts_with("gpt-image") || area.is_some_and(|a| a.edit != a.input) { mask.clone() } else { None },
+                seat,
                 attach,
             };
             self.queue.push(draft);
@@ -182,6 +235,7 @@ impl Desk {
     }
     pub(in super::super) fn tick(&mut self, app: &mut PhotocraftApp, ctx: &egui::Context) {
         self.sync(app);
+        self.preview.follow(app.session.active().map(|st| st.doc.as_ref()));
         if let Some((_, _, rx)) = &self.models_rx {
             ctx.request_repaint_after(Duration::from_millis(200));
             if let Ok(result) = rx.try_recv()
@@ -189,9 +243,15 @@ impl Desk {
             {
                 if self.seats[i].account(i) == account {
                     match result {
+                        Ok(_) if self.testing && self.seats[i].base==ARK_PLAN => {
+                            self.message="Agent Plan 已连通，未生成图片，未验证模型额度。".into();
+                        }
+                        Ok(list) if self.testing => {
+                            self.message=if list.contains(&self.seats[i].model) {"已连通，模型列表包含当前 ID。尚未验证生图权限。"}else{"已连通，列表未找到当前模型 ID，请核对模型及权限。"} .into();
+                        }
                         Ok(list) => {
                             self.message = format!("发现 {} 个模型", list.len());
-                            self.seats[i].alternatives = list;
+                            for id in list {if !self.seats[i].alternatives.contains(&id){self.seats[i].alternatives.push(id);}}
                             self.persist();
                         }
                         Err(e) => self.message = e,
@@ -209,13 +269,16 @@ impl Desk {
             let key = self.session_keys.get(&seat.account(i)).cloned();
             let prompt = draft.prompt.clone();
             let sources = draft.sources.clone();
+            let studio = draft.studio_batch.is_some();
             let describe = draft.mode == 5;
+            let gpt_edit = (seat.model.starts_with("gpt-image") && matches!(draft.mode, 0 | 1 | 3))
+                .then_some((draft.mode == 0 && sources.len() == 1, draft.selection.is_some() && draft.range.context == 0));
             let mask = draft.mask.clone();
             let (tx, rx) = std::sync::mpsc::channel();
             let context = ctx.clone();
             std::thread::spawn(move || {
                 let result =
-                    key_for(&seat, i, key).and_then(|key| network::send(&seat, &key, &prompt, &sources, mask.as_ref().map(|m| m.as_slice()), describe));
+                    key_for(&seat, i, key).and_then(|key| network::send(&seat, &key, &prompt, &sources, mask.as_ref().map(|m| m.as_slice()), describe, gpt_edit, studio));
                 let _ = tx.send(result);
                 context.request_repaint();
             });
@@ -232,8 +295,8 @@ impl Desk {
                     result: "等待返图…".into(),
                     success: false,
                     images: vec![],
-                    applied: 0,
-                    usage: None,
+                    applied: 0, placed:Vec::new(),
+                    usage: None, cost: None, dimensions: None,
                     ready: false,
                     thumbnail: None,
                     submitted,
@@ -249,10 +312,14 @@ impl Desk {
                     Ok(Ok(r)) => {
                         task.success = true;
                         task.usage = r.usage;
+                        task.cost = r.cost;
+                        task.dimensions = r.dimensions;
                         task.images = r.images;
                         task.result = if r.text.is_empty() { format!("返回 {} 张", task.images.len()) } else { r.text };
                         if !task.images.is_empty() {
-                            gallery.extend(task.images.iter().cloned());
+                            if task.draft.studio_batch.is_some() {
+                                gallery.extend(task.images.iter().cloned());
+                            }
                             task.thumbnail = Self::image_texture(ctx, &task.images[0], 240).ok();
                             task.ready = task.draft.attach;
                             if task.ready {
@@ -285,6 +352,7 @@ impl Desk {
         }
         for p in gallery {
             if let Ok(tex) = Self::image_texture(ctx, &p, 392) {
+                self.gallery.retain(|(path, _)| *path != p);
                 self.gallery.insert(0, (p, tex));
                 self.gallery.truncate(16);
                 self.picked = Some(0);
@@ -298,4 +366,33 @@ impl Desk {
             t.busy() || t.ready || (n <= 48 && bytes <= 256 * 1024 * 1024)
         });
     }
+}
+
+// Detect a sudden opaque blackout, not transparency or an already dark source.
+fn black_patch(original: &image::RgbaImage, result: &image::RgbaImage) -> bool {
+    let (w,h)=result.dimensions();
+    if original.dimensions()!=(w,h) || w.min(h)<8 { return false; }
+    let mut dark=0;
+    let mut newly_dark=0;
+    for row in 0..64 {
+        for col in 0..64 {
+            let (x,y)=((2*col+1)*w/128,(2*row+1)*h/128);
+            let p=result.get_pixel(x,y);
+            let q=original.get_pixel(x,y);
+            if p[3]>245 && p.0[..3].iter().all(|&v| v<20) {
+                dark+=1;
+                if q[3]>200 && q.0[..3].iter().any(|&v|v>52) {newly_dark+=1;}
+            }
+        }
+    }
+    dark>2800 && newly_dark>2100
+}
+#[test]
+fn station_detect_black_patch(){
+    let pic=|c|image::RgbaImage::from_pixel(130,42,image::Rgba(c));
+    let bright=pic([120,150,30,255]);
+    let dark=pic([4,4,4,255]);
+    assert!(black_patch(&bright,&dark));
+    assert!(!black_patch(&dark,&dark));
+    assert!(!black_patch(&bright,&pic([0;4])));
 }

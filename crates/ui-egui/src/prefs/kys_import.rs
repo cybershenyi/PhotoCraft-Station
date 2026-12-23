@@ -23,12 +23,36 @@ use crate::prefs_ui::shortcuts::{draft_keymap, import_options, kys_text, profile
 /// and whether it was imported), so it is made once.
 pub const IMPORTED_PREF: &str = "photoshopShortcuts";
 
-/// A `.kys` opened like a document (File › Open, a drop): its bytes are text. The dialog opens on
+/// A `.kys` opened like a document (File › Open): its bytes are text. The dialog opens on
 /// Keyboard Shortcuts and reviews the set on its next pass.
 pub fn open_bytes(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Result<Value, String> {
     let text = kys_text(name, bytes)?;
     queue_import(app, text);
     Ok(crate::prefs_ui::shortcuts::control_reply())
+}
+
+/// A drop is an explicit request to apply, with no review dialog or startup notice.
+pub(crate) fn drop_bytes(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() > 8 * 1024 * 1024 { return Err("Shortcut file exceeds 8 MiB".into()); }
+    let text = kys_text(name, bytes)?;
+    // A deliberate drop must work even with existing overrides. ImportOffer
+    // is for automatic discovery and rejects every customized keymap.
+    let foreign = kys::read(&text).map_err(|e| e.to_string())?;
+    let mut keymap = draft_keymap(app);
+    let plan = craft::keymap::plan(&foreign, &keymap, &import_options(&Default::default()));
+    if plan.commands.is_empty() {
+        return Err(tl!("No matching commands").to_string());
+    }
+    let report = plan.apply(&mut keymap);
+    if !report.failed.is_empty() {
+        return Err(tl!("Keyboard shortcut import failed").to_string());
+    }
+    let profiles = profiles_of(app.session.prefs());
+    save_keys(app, &keymap, &profiles)?;
+    let set = foreign.name.as_deref().unwrap_or(name);
+    app.ui.status_error = false;
+    app.ui.status = format!("{} · {set}", tl!("Keyboard shortcuts imported"));
+    Ok(())
 }
 
 fn remember(app: &mut PhotocraftApp, record: &OfferRecord) {

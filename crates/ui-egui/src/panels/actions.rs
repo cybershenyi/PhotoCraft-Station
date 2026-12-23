@@ -22,6 +22,14 @@ use host::PhotoActions;
 
 pub(crate) mod dialogs;
 mod files;
+
+pub(crate) fn load_dropped(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Result<(), String> {
+    if app.session.recording.target.is_some() || app.session.recording.playing > 0 || playback::pending(app) {
+        return Err(tl!("Stop recording or playback before changing the Actions library.").into());
+    }
+    files::load_source(app, name, files::source(name, bytes)).map(|_| ())
+}
+
 mod host;
 pub(crate) mod library;
 pub(crate) mod menu;
@@ -70,6 +78,9 @@ pub struct ActionsUi {
     pub panel: ActionsPanelState,
     /// The action whose in-place rename the next pass opens (the panel menu's Rename), taken once.
     rename: Option<usize>,
+    colors: std::collections::BTreeMap<String,[u8;3]>,
+    palette: Option<(ActionSelection, String, egui::Pos2, [u8;3])>,
+    pending_delete:Option<(u64,Vec<usize>)>,
 }
 
 /// The saved form of [`ActionsUi`], with the keys earlier saved states wrote.
@@ -82,6 +93,8 @@ mod saved {
     #[derive(Default, Serialize, Deserialize)]
     #[serde(default)]
     pub(super) struct Saved {
+        #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        pub(super) colors: std::collections::BTreeMap<String,[u8;3]>,
         pub(super) button_mode: bool,
         pub(super) collapsed_sets: Vec<String>,
     }
@@ -89,6 +102,7 @@ mod saved {
     impl From<Saved> for ActionsUi {
         fn from(saved: Saved) -> Self {
             let mut ui = ActionsUi::default();
+            ui.colors = saved.colors;
             ui.panel.settings = ActionsSettings::new(saved.button_mode, saved.collapsed_sets);
             ui
         }
@@ -96,7 +110,7 @@ mod saved {
 
     impl From<ActionsUi> for Saved {
         fn from(ui: ActionsUi) -> Self {
-            Saved { button_mode: ui.panel.settings.button_mode, collapsed_sets: ui.panel.settings.collapsed_sets }
+            Saved { colors:ui.colors, button_mode: ui.panel.settings.button_mode, collapsed_sets: ui.panel.settings.collapsed_sets }
         }
     }
 }
@@ -303,13 +317,43 @@ fn rename_action(app: &mut PhotocraftApp, index: usize, name: String) {
 pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let rename = app.ui.actions.rename.take();
     let paced = playback::pending(app);
-    let host = PhotoActions::new(&app.session, paced);
+    let mut host = PhotoActions::new(&app.session, paced);
+    host.colors=Some(&app.ui.actions.colors);
     let mut widget = ActionsPanel::new(&mut app.ui.actions.panel, &app.session.actions().list).host(&host);
     if let Some(action) = rename {
         widget = widget.start_rename(action);
     }
     let out = widget.show(ui);
     apply_actions_events(app, out.events);
+    palette(app,ui.ctx());
+    if let Some((rev,mut indices))=app.ui.actions.pending_delete.take(){
+        let mut confirmed=false;
+        let mut cancel=false;
+        let dialog=egui::Modal::new(egui::Id::new("station-delete-actions")).show(ui.ctx(),|ui|{
+            ui.heading(format!("删除所选的 {} 个动作？",indices.len()));
+            ui.label("未选中的动作和分组将保留。");
+            ui.horizontal(|ui|{
+                cancel=ui.button("取消").clicked();
+                confirmed=ui.button("删除").clicked();
+            });
+        });
+        if confirmed{
+            if app.session.actions().list.revision() as u64!=rev{
+                app.ui.status="动作库已更改，请重新选择。".into();app.ui.status_error=true;
+            }else{
+                indices.sort_unstable();indices.dedup();
+                for i in indices.into_iter().rev(){
+                    if let Err(e)=app.run("actions.delete",json!({"action":i})){
+                        app.ui.status=e;app.ui.status_error=true;break;
+                    }
+                }
+                app.ui.actions.panel.selected=None;
+                app.ui.actions.panel.selected_actions.clear();
+            }
+        }else if !cancel && !dialog.should_close(){
+            app.ui.actions.pending_delete=Some((rev,indices));
+        }
+    }
 }
 
 /// Runs the events of the panel, its footer, its row menus and its panel menu, in order. An error
@@ -376,6 +420,12 @@ fn apply_event(app: &mut PhotocraftApp, event: ActionsEvent) -> Result<(), Strin
         ActionsEvent::Replace => library::replace(app).map(drop)?,
         ActionsEvent::Save { set, .. } => files::save_dialog(app, set).map(drop)?,
         ActionsEvent::Delete(row) => {
+            let panel=&app.ui.actions.panel;
+            if let ActionSelection::Action(i)=&row && panel.selected_actions.contains(i) && panel.selected_actions.len()>1 &&
+                panel.selection_revision==app.session.actions().list.revision() as u64 {
+                app.ui.actions.pending_delete=Some((panel.selection_revision,panel.selected_actions.clone()));
+                return Ok(());
+            }
             let deleted = match row {
                 ActionSelection::Action(i) => delete_row(app, i, None),
                 ActionSelection::Step(i, s) => delete_row(app, i, Some(s)),
@@ -400,6 +450,7 @@ fn apply_event(app: &mut PhotocraftApp, event: ActionsEvent) -> Result<(), Strin
         },
         ActionsEvent::Rename { action, text, .. } => rename_action(app, action, text),
         ActionsEvent::SetColor { action, color, .. } => {
+            if let Some(key)=color_key(&app.session,&ActionSelection::Action(action)){app.ui.actions.colors.remove(&key);}
             app.run("actions.setColor", json!({"action": action, "color": color.name()}))?;
         }
         ActionsEvent::AssignShortcut { action, choice, .. } => {
@@ -408,6 +459,14 @@ fn apply_event(app: &mut PhotocraftApp, event: ActionsEvent) -> Result<(), Strin
             assign_shortcut(app, &name, &key)?;
         }
         ActionsEvent::Reorder(ActionMove { row, place, .. }) => reorder(app, row, place)?,
+        ActionsEvent::Toggle(SweepStep::Flip(edit)) if edit.column == INCLUDE_COLUMN && !matches!(edit.key,ActionSelection::Step(..)) => {
+            if let Some(key)=color_key(&app.session,&edit.key) {
+                let pos=app.ctx().pointer_interact_pos().unwrap_or_else(||app.ctx().content_rect().center());
+                let rgb=app.ui.actions.colors.get(&key).copied().unwrap_or([16,163,127]);
+                app.ui.actions.palette=Some((edit.key,key,pos,rgb));
+            }
+        }
+        ActionsEvent::Toggle(SweepStep::Restore(edit)) if !matches!(edit.key,ActionSelection::Step(..)) => {}
         ActionsEvent::Toggle(SweepStep::Flip(edit) | SweepStep::Restore(edit)) => toggle_cell(app, &edit)?,
         ActionsEvent::RecordAgain { action, step, .. } => record_again::open(app, action, step).map(drop)?,
         ActionsEvent::InsertMenuItem => {
@@ -468,4 +527,53 @@ fn toggle_cell(app: &mut PhotocraftApp, edit: &ToggleEdit<ActionSelection>) -> R
 fn set_step_cell(app: &mut PhotocraftApp, action: usize, step: usize, include: bool, on: bool) -> Result<(), String> {
     let command = if include { "actions.toggle" } else { "actions.dialog" };
     app.run(command, json!({"action": action, "step": step, "enabled": on})).map(drop)
+}
+
+fn color_key(s: &photocraft_engine::Session, key: &ActionSelection) -> Option<String> {
+    match key {
+        ActionSelection::Set(name) => Some(format!("set:{name}")),
+        ActionSelection::Action(i) => {
+            let a=s.actions().list.action(*i)?;
+            Some(json!([a.set,a.name]).to_string())
+        }
+        _=>None,
+    }
+}
+
+fn palette(app:&mut PhotocraftApp,ctx:&egui::Context){
+    let Some((row,key,pos,mut rgb))=app.ui.actions.palette.take() else{return};
+    if color_key(&app.session,&row).as_ref()!=Some(&key){return;}
+    let mut open=true;
+    let mut picked=None;
+    let mut enabled=None;
+    let result=egui::Window::new("动作颜色").id(egui::Id::unique(("action-palette",&key)))
+        .open(&mut open).collapsible(false).resizable(false).default_pos(pos+egui::vec2(8.,6.)).show(ctx,|ui|{
+        ui.horizontal(|ui|{
+            for [r,g,b] in [[230,76,83],[251,149,55],[240,206,62],[66,183,103],[16,163,127],[49,147,243],[155,105,228],[218,69,163]]{
+                let color=egui::Color32::from_rgb(r,g,b);
+                if ui.add_sized([22.,22.],egui::Button::new("").fill(color).stroke(egui::Stroke::NONE)).clicked(){picked=Some(Some([r,g,b]));}
+            }
+        });
+        ui.horizontal(|ui|{
+            ui.color_edit_button_srgb(&mut rgb);
+            if ui.button("应用自定义颜色").clicked(){picked=Some(Some(rgb));}
+            if ui.button("重置").clicked(){picked=Some(None);}
+        });
+        ui.separator();
+        ui.horizontal(|ui|{
+            if ui.button("启用全部步骤").clicked(){enabled=Some(true);}
+            if ui.button("停用全部步骤").clicked(){enabled=Some(false);}
+        });
+    });
+    if let Some(value)=picked {
+        if let Some(c)=value { app.ui.actions.colors.insert(key,c); } else { app.ui.actions.colors.remove(&key); }
+        ctx.request_repaint();
+    }else if let Some(on)=enabled {
+        let ids:Vec<_>=app.session.actions().list.actions().iter().enumerate().filter(|(i,a)|!a.steps.is_empty() && match &row{
+            ActionSelection::Set(n)=>a.set.as_ref()==Some(n),ActionSelection::Action(k)=>k==i,_=>false
+        }).map(|(i,_)|i).collect();
+        for i in ids {if let Err(e)=app.run("actions.toggle",json!({"action":i,"enabled":on})){app.ui.status=e;break;}}
+    }else if open && (ctx.any_popup_open() || !(crate::window_keys::take_escape(ctx) || result.is_some_and(|r|r.response.clicked_elsewhere()))) {
+        app.ui.actions.palette=Some((row,key,pos,rgb));
+    }
 }

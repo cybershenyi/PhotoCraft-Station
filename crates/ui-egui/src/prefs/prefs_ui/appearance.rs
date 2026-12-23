@@ -77,8 +77,8 @@ pub(crate) fn step_brightness(app: &mut PhotocraftApp, ctx: &egui::Context, ligh
 pub fn theme_menu(app: &PhotocraftApp) -> ThemeMenu {
     let interface = &app.session.prefs().interface;
     let mut rows = Vec::new();
-    for (row, dark) in [(AppTheme::light_row(), false), (AppTheme::dark_row(), true)] {
-        for theme in &row {
+    for (row, dark) in [(AppTheme::light_row().as_slice(), false), (AppTheme::dark_row().as_slice(), true)] {
+        for theme in row {
             rows.push(ThemeRow::new(theme.id().clone(), dark, app.framework.theme_name(theme.id(), dark)));
         }
     }

@@ -589,6 +589,15 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             // A second run of the body in one pass continues from the first run's view; the wrap rule
             // compares with the view the window started the pass with, so both runs file the same ask.
             let (mut after, canvas, sampled) = document_window_canvas(app, ui, id, doc, view.clone(), focused);
+            // A secondary document viewport has its own keyboard queue (#16897).
+            // Let the canvas editor and its pickers consume Escape first.
+            if ui.ctx().viewport_id() != egui::ViewportId::ROOT
+                && ui.input(|i| i.focused)
+                && app.session.active_index() == Some(doc)
+                && !crate::dialogs::find_replace_ui::escape(app, ui.ctx())
+            {
+                crate::shortcuts::escape_keys(app, ui.ctx());
+            }
             sampling_press |= sampled;
             if sampled {
                 sampling_viewport = ui.ctx().viewport_id();
@@ -999,12 +1008,13 @@ fn deferred_activation_key() -> egui::Id {
     egui::Id::unique("floating document window activation deferred")
 }
 
-fn primary_press_in_canvas(ui: &egui::Ui, rect: Rect) -> bool {
+fn tool_press_in_canvas(ui: &egui::Ui, rect: Rect) -> bool {
     let ctx = ui.ctx();
     let layer = ui.layer_id();
     let rect = ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect);
     craft::ui::runtime::pointer::press_state(ctx).press.is_some_and(|press| {
-        press.button == craft::behavior::PointerButton::Primary && rect.contains(press.origin) && ctx.layer_id_at(press.origin).is_none_or(|top| top == layer)
+        matches!(press.button, craft::behavior::PointerButton::Primary | craft::behavior::PointerButton::Secondary)
+            && rect.contains(press.origin) && ctx.layer_id_at(press.origin).is_none_or(|top| top == layer)
     })
 }
 
@@ -1047,7 +1057,7 @@ pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui,
             && !app.dialog_open()
             && ((!scoped && !focus_only) || keyed)
             && ui.input(|i| i.viewport().focused) != Some(false)
-            && (deferred.is_some_and(|pending| pending.window == window) || primary_press_in_canvas(ui, rect))
+            && (deferred.is_some_and(|pending| pending.window == window) || tool_press_in_canvas(ui, rect))
         {
             // A focus gain and the first press can arrive in the same pass. The window reports the focus gain
             // after drawing its body, so switch the session here before a tool reads the previous document.

@@ -315,6 +315,7 @@ impl Session {
         let mut active = st.active_layer;
         let r = f(&mut doc, &mut active)?;
         let reflowed = crate::flow::reflow(&before, &mut doc);
+        crate::components::propagate(&before,&mut doc);
         if let Some(restrict) = restrict {
             channel_cmds::restrict_to_color(&before, &mut doc, restrict.layer, restrict.colors)?;
         }

@@ -185,13 +185,12 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
 
         #[cfg(any(target_os = "macos", windows))]
         if st.doc.selection.is_some() {
-            let zh = app.session.prefs().interface.language.starts_with("zh");
-            for (remove, title) in [(false, if zh { "AI 生成式填充" } else { "AI Fill" }), (true, if zh { "AI 移除" } else { "AI Remove" })] {
+            for (remove, title) in [(false, crate::i18n::station("AI 生成式填充")), (true, crate::i18n::station("AI 移除"))] {
                 if Button::new(title).enabled(not_indexed).show(ui).clicked() {
                     crate::export_dialog::studio::edit_selection(app, remove);
                 }
             }
-            if Button::new(if zh { "内容识别填充" } else { "Content-Aware Fill" })
+            if Button::new(crate::i18n::station("内容识别填充"))
                 .enabled(crate::menus::is_enabled(app, "edit.contentAwareFill"))
                 .show(ui)
                 .clicked()

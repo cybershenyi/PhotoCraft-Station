@@ -12,10 +12,11 @@ pub(super) struct Range {
     pub edge: u8,
     pub deep: u8,
     pub candidate: bool,
+    pub align: bool, pub smart: bool, pub blur:u8, pub usm:u8,
 }
 impl Range {
     pub(super) fn sanitize(mut self) -> Self {
-        self.expand = self.expand.min(2);
+        self.blur=self.blur.min(32);self.usm=self.usm.min(200); self.expand = self.expand.min(2);
         self.context = self.context.min(3);
         self.edge = self.edge.min(100);
         self.deep = self.deep.min(100);
@@ -101,11 +102,35 @@ impl Area {
 }
 #[derive(Default)]
 pub(super) struct Preview {
+    // Share the pre-edit document with the preview and subsequent requests.
+    original: Option<(Arc<Document>, u64)>,
     ready: Option<((u64, u64, Area), egui::TextureHandle)>,
     pending: Option<((u64, u64, Area), std::sync::mpsc::Receiver<RgbaImage>)>,
 }
 impl Preview {
+    pub(super) fn follow(&mut self, current: Option<&Document>) {
+        if let Some((original, _)) = &self.original
+            && !current.is_some_and(|doc| doc.id == original.id
+                && doc.bounds() == original.bounds()
+                && doc.selection.as_ref().map(|s| s.generation()) == original.selection.as_ref().map(|s| s.generation()))
+        {
+            *self = Self::default();
+        }
+    }
+    pub(super) fn source(&mut self, doc: &Arc<Document>, rev: u64) -> Arc<Document> {
+        self.follow(Some(doc));
+        if doc.selection.is_none() {
+            return doc.clone();
+        }
+        self.original.get_or_insert_with(|| (doc.clone(), rev)).0.clone()
+    }
+    pub(super) fn pinned(&self) -> bool {
+        self.original.is_some()
+    }
+
     pub(super) fn ensure(&mut self, ctx: &egui::Context, doc: Arc<Document>, rev: u64, area: Area) {
+        self.follow(Some(&doc));
+        let (doc, rev) = self.original.clone().unwrap_or((doc, rev));
         let key = (doc.id.0, rev, area);
         if self.ready.as_ref().is_some_and(|r| r.0 != key) {
             self.ready = None;
@@ -193,6 +218,24 @@ mod tests {
         assert_eq!(area.fit(&img).get_pixel(19, 19).0, [19, 39, 12, 255]);
     }
     #[test]
+    fn independent_blend_levels() -> Result<(),String>{
+        let r=Rect::new(0,0,100,100);
+        let a=Area::new(r,r,Range::default());
+        for edge in [true,false] {
+            let mut previous=1.01;
+            for level in [0,50,100]{
+                let mut range=Range::default();
+                if edge {range.edge=level;} else {range.deep=level;}
+                let mask=a.mask(None,range)?;
+                let alpha=mask.as_ref().map_or(1.,|m|m.sample_channel(2,50,0));
+                assert!(alpha<previous);
+                assert!(mask.is_none_or(|m|m.sample_channel(50,50,0)>0.99));
+                previous=alpha;
+            }
+        }
+        Ok(())
+    }
+    #[test]
     fn none_is_exact_and_blending_preserves_center() -> Result<(), String> {
         let c = Rect::new(0, 0, 48, 48);
         let s = Rect::new(9, 6, 39, 36);
@@ -204,4 +247,34 @@ mod tests {
         assert!(m.sample_channel(24, 21, 0) > 0.99);
         Ok(())
     }
+}
+
+// Register against the immutable input. Score only textured pixels along
+// the perimeter so replacement content in the centre cannot drive the fit.
+pub(super) fn register(pic:RgbaImage, reference:RgbaImage)->RgbaImage {
+ let (w,h)=pic.dimensions();
+ if w.min(h)<40 || reference.dimensions()!=(w,h){return pic;}
+ let grey=|im:&RgbaImage,x:i32,y:i32|{let p=im.get_pixel(x as u32,y as u32);(p[0] as i32+2*p[1] as i32+p[2] as i32)/4};
+ let mut samples=vec![];
+ let (cx,cy)=(w as i32/2,h as i32/2);
+ for j in 2..30 {for i in 2..30 {
+ if (8..24).contains(&j)&&(8..24).contains(&i){continue;}
+ let (x,y)=(i*cx/16,j*cy/16);
+ let v=grey(&reference,x,y);
+ if (v-grey(&reference,x+1,y)).abs()+(v-grey(&reference,x,y+1)).abs()>9 && reference.get_pixel(x as _,y as _)[3]>180 {samples.push((x,y,v));}
+ }}
+ if samples.len()<30{return pic;}
+ let score=|z:i32,dx:i32,dy:i32|samples.iter().map(|&(x,y,v)|{
+ let (a,b)=(x+(x-cx)*z/100+dx,y+(y-cy)*z/100+dy);
+ if a<0||b<0||a>=w as i32||b>=h as i32{60}else{(v-grey(&pic,a,b)).abs().min(60)}
+ }).sum::<i32>();
+ let baseline=score(0,0,0);let mut best=(baseline,0,0,0);
+ for z in -3..=3{for dy in -8..=8{for dx in -8..=8{let n=score(z,dx,dy);if n<best.0{best=(n,z,dx,dy);}}}}
+ let (n,z,dx,dy)=best;
+ if n*4>=baseline*3||n>22*samples.len() as i32{return pic;}
+ RgbaImage::from_fn(w,h,|x,y|{
+ let a=x as f32+(x as f32-cx as f32)*z as f32/100.+dx as f32;
+ let b=y as f32+(y as f32-cy as f32)*z as f32/100.+dy as f32;
+ image::imageops::interpolate_bilinear(&pic,a,b).unwrap_or_else(||*reference.get_pixel(x,y))
+ })
 }

@@ -46,6 +46,33 @@ pub(crate) fn states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
                 let row_command = ActionsPanelCommands::from_ref(&command)?;
                 let state = row_command.state(panel, list, facts);
                 let state = if row_command == ActionsPanelCommands::Load { state.enabled(!busy) } else { state };
+                let state = if crate::i18n::current().code()=="zh-hans" {
+                    use ActionsPanelCommands::*;
+                    let title=match row_command {
+                        NewAction => "新建动作…",
+                        NewSet => "新建组…",
+                        SetOptions => "组选项…",
+                        Play => "播放",
+                        StartRecording => "开始记录",
+                        StopRecording => "停止记录",
+                        Delete => "删除",
+                        InsertStop => "插入停止…",
+                        Batch => "批处理…",
+                        ClearAll => "清除所有动作",
+                        Reset => "复位动作…",
+                        Load => "载入动作…",
+                        Replace => "替换动作…",
+                        Save => "存储动作…",
+                        ButtonMode => "按钮模式",
+                        Duplicate => "复制",
+                        RecordAgain => "重新记录",
+                        InsertMenuItem => "插入菜单项目…",
+                        InsertPath => "插入路径",
+                        PlaybackOptions => "回放选项…",
+                        ToolRecording => "允许工具记录",
+                        _ => return Some((command,state)),
+                    };state.title(title)
+                } else { state };
                 Some((command, state))
             }
             _ => None,

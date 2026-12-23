@@ -102,7 +102,7 @@ pub(super) fn load(s: &mut Session, p: &Value) -> Result<Value> {
     let names: Vec<String> = merged.added.iter().map(|&index| s.actions().list.actions()[index].name.clone()).collect();
     // Keys go by the file's action order, so two actions the file gives one name keep their own.
     let keys: Vec<(String, String)> = function_keys.into_iter().filter_map(|(index, key)| Some((names.get(index)?.clone(), key))).collect();
-    if !keys.is_empty() {
+    if !keys.is_empty() && p.get("skipShortcuts").and_then(Value::as_bool)!=Some(true) {
         s.edit_prefs(|prefs| {
             for (name, key) in &keys {
                 // A function key belongs to one action.

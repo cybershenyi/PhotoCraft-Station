@@ -18,7 +18,17 @@ fn harness(document: bool) -> Harness<'static, Box<PhotocraftApp>> {
     if document {
         session.execute("file.new", serde_json::json!({"width": 64, "height": 48})).unwrap();
     }
-    crate::shortcut_dispatch::tests::app_harness(PhotocraftApp::new(session, crate::Services::default()))
+    appearance_harness(session, egui::vec2(1440., 900.))
+}
+
+fn appearance_harness(session: photocraft_engine::Session, size: egui::Vec2) -> Harness<'static, Box<PhotocraftApp>> {
+    let app = PhotocraftApp::new(session, crate::Services::default());
+    let ctx = app.ctx().clone();
+    // The headless renderer may not provide glyphs for the whole Studio toolbar.
+    let mut h = Harness::builder().with_size(size).with_context(ctx).with_max_steps(64)
+        .with_step_dt(1.0 / 60.0).allow_missing_glyphs().build_eframe(move |_cc| app);
+    h.run_steps(8);
+    h
 }
 
 /// The theme the framework's root takes each frame (`frame_input`) and the panel fill the theme installs.
@@ -114,5 +124,43 @@ fn a_language_fired_from_the_menu_is_saved() {
         assert!(fire(&h.ctx.clone(), row, FireSource::Menu), "the runtime takes the menu's language row");
         settle(&mut h);
         assert_eq!(h.state().session.prefs().interface.language, code, "document {document}; status: {}", h.state().ui.status);
+    }
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn station_language_clicks_in_title_and_home() {
+    assert!(crate::i18n::Lang::from_code("zh-hans").is_some(), "include CRAFT_I18N_DIR for Station language tests");
+    let _guard = crate::i18n::language_scope(crate::i18n::current());
+    for document in [true, false] {
+        let mut session = photocraft_engine::Session::new();
+        if document {
+            session.execute("file.new", serde_json::json!({"width": 64, "height": 48})).unwrap();
+        }
+        session.execute("prefs.set", serde_json::json!({"values": {"interface.language":"en", "interface.uiScale":"125"}})).unwrap();
+        session.edit_prefs(|prefs| prefs.general.auto_show_home_screen = true);
+        let mut h = appearance_harness(session, egui::vec2(1800., 1000.));
+        let click = |h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str| {
+            // With the complete locale bundle, Chinese is near the bottom
+            // of the scrollable picker. Move it into view before clicking.
+            h.get_by_label(label).scroll_to_me();
+            h.run_steps(18);
+            let at = h.get_by_label(label).rect().center();
+            h.event(egui::Event::PointerMoved(at));
+            h.step();
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default()});
+                h.step();
+            }
+            settle(h);
+        };
+        for (button, row, code) in [("🇺🇸 EN", "🇨🇳 简体中文", "zh-hans"), ("🇨🇳 简中", "🇺🇸 English", "en")] {
+            click(&mut h, button);
+            let host = "title";
+            assert!(egui::Popup::is_id_open(&h.ctx, crate::export_dialog::studio::chrome::language_popup(host)), "{host} {button}");
+            click(&mut h, row);
+            assert_eq!(h.state().session.prefs().interface.language, code, "{host} {row}: {}", h.state().ui.status);
+            assert!(!egui::Popup::is_any_open(&h.ctx));
+        }
     }
 }

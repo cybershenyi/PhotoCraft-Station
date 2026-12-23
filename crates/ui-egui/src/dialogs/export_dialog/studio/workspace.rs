@@ -8,6 +8,7 @@ struct Preview {
     texture: TextureHandle,
 }
 struct Pin {
+    turns: usize,
     key: u64,
     name: String,
     image: TextureHandle,
@@ -15,11 +16,15 @@ struct Pin {
 }
 #[derive(Default)]
 pub(super) struct Workspace {
+    pub(super) redact_style: redaction::Style,
+    pub(super) redact_draft: Option<redaction::Style>,
     pub(super) rail: bool,
     icons_only: bool,
     current: usize,
     compare: Compare,
     bottom: bool,
+    right: bool,
+    height: f32,
     columns: bool,
     width: f32,
     drag: Option<usize>,
@@ -48,12 +53,15 @@ impl Workspace {
         let _ = std::fs::create_dir_all(config()).and_then(|_| {
             std::fs::write(
                 config().join("workspace.json"),
-                json!([self.rail, self.large, self.bottom, self.columns, self.width, self.ai, self.ai_width, self.icons_only]).to_string(),
+                json!([self.rail, self.large, self.bottom, self.columns, self.width, self.ai, self.ai_width, self.icons_only, self.right,self.height]).to_string(),
             )
         });
     }
     pub(super) fn load(&mut self) {
+        self.redact_style = redaction::Style::read();
         let p = std::fs::read(config().join("workspace.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or(Value::Null);
+        self.right = p[8].as_bool().unwrap_or(false);
+        self.height = (p[9].as_f64().unwrap_or(178.) as f32).clamp(140.,360.);
         self.icons_only = p[7].as_bool().unwrap_or(false);
         self.rail = p[0].as_bool().unwrap_or(false);
         self.large = p[1].as_bool().unwrap_or(false);
@@ -62,6 +70,10 @@ impl Workspace {
         self.width = (p[4].as_f64().unwrap_or(if self.large { 183. } else { 128. }) as f32).clamp(106., 380.);
         self.ai = p[5].as_bool().unwrap_or(false);
         self.ai_width = (p[6].as_f64().unwrap_or(286.) as f32).clamp(248., 446.);
+    }
+    pub(super) fn creator_icon(&mut self,ui:&mut Ui){
+        self.icons(ui);
+        ui.image((self.icons[2].id(),vec2(24.,24.)));
     }
     pub(super) fn dealer_icon(&mut self, ui: &mut Ui) {
         self.icons(ui);
@@ -86,7 +98,9 @@ impl Workspace {
         ] {
             {
                 let pic = image::load_from_memory(bytes).expect("bundled toolbar PNG");
-                let pic = pic.thumbnail(56, 56).to_rgba8();
+                let pic = if matches!(self.icons.len(), 0 | 2 | 3 | 4 | 5 | 6 | 9) {
+                    disc_texture(pic.to_rgba8())
+                } else { pic.thumbnail(56, 56).to_rgba8() };
                 self.icons.push(ui.ctx().load_texture(
                     "workspace",
                     ColorImage::from_rgba_unmultiplied([pic.width() as usize, pic.height() as usize], &pic),
@@ -100,8 +114,10 @@ impl Workspace {
             &Default::default(),
         ).expect("bundled settings icon");
         self.icons.push(ui.ctx().load_texture("watermark-settings", gear, Default::default()));
-        let bang = image::load_from_memory(include_bytes!("icons/bigbang.png")).expect("Big Bang icon").thumbnail(56,56).to_rgba8();
+        let bang = disc_texture(image::load_from_memory(include_bytes!("icons/bigbang.png")).expect("Big Bang icon").to_rgba8());
         self.icons.push(pixels::texture(ui.ctx(), "bigbang", &bang));
+        let mosaic = disc_texture(image::load_from_memory(include_bytes!("icons/redact.png")).expect("Redaction icon").to_rgba8());
+        self.icons.push(pixels::texture(ui.ctx(), "redact", &mosaic));
     }
     pub(super) fn pins(&mut self, ctx: &egui::Context) {
         if let Some((name, rx)) = &self.waiting {
@@ -109,7 +125,7 @@ impl Workspace {
             match rx.try_recv() {
                 Ok(img) => {
                     self.serial += 1;
-                    self.pins.push(Pin { key: self.serial, name: name.clone(), image: ctx.load_texture("reference", img, Default::default()), zoom: 1. });
+                    self.pins.push(Pin { turns: 0, key: self.serial, name: name.clone(), image: ctx.load_texture("reference", img, Default::default()), zoom: 1. });
                     self.current = self.pins.len() - 1;
                     self.waiting = None;
                 }
@@ -119,6 +135,15 @@ impl Workspace {
         }
     }
 }
+pub(super) fn button_rect(ctx:&egui::Context,id:&str)->Option<egui::Rect>{
+    // The options bar reuses its previous paint while idle. Its anchors remain
+    // valid until the main viewport changes size or the bar lays them out again.
+    let screen = ctx.content_rect();
+    ctx.data(|d| d.get_temp::<(egui::Rect, egui::Vec2)>(egui::Id::unique(("pcs-tool-anchor",id))))
+        .filter(|(rect,size)| *size == screen.size() && screen.intersects(*rect))
+        .map(|(rect,_)| rect)
+}
+
 pub(super) fn toggle(app: &mut PhotocraftApp, id: &str) {
     if let Err(e) = crate::panel_docking::show_panel(app, id, None) {
         app.delivery.message = e;
@@ -208,7 +233,24 @@ pub(crate) fn strip_name() -> &'static str {
     if crate::i18n::current().code().starts_with("zh") { "一步" } else { "OneStep" }
 }
 pub(super) const DEALER_HINT: &str = "把选区或整张图交给多个 AI 模型，用同一条提示词编辑，结果分别放入独立图层。";
-fn hint(id: &str) -> &'static str {
+pub(super) fn hint(id: &str) -> &'static str {
+    let lang=crate::i18n::current().code();
+    if !lang.starts_with("zh"){return match id{"studioStrip"=>if lang=="ja"{"サムネールでドキュメントを切り替えたり、並べて比較します。"}else{"Switch documents or compare them side by side."},
+"studioNotes"=>if lang=="ja"{"編集中の参照用に画像を固定します。"}else{"Pin a reference image while editing."},
+"studioCreate"=>if lang=="ja"{"プロンプトと参照画像から画像を生成します。"}else{"Generate and preview images from prompts and references."},
+"studioDeal"=>if lang=="ja"{"複数のモデルで同じ画像を編集して結果を比較します。"}else{"Compare edits from multiple AI models using the same prompt."},
+"studioImage"=>if lang=="ja"{"AI で選択範囲を編集し、不要な部分を削除したり画像を拡張します。"}else{"Edit a selection, remove objects or extend the image with AI."},
+"studioWords"=>if lang=="ja"{"画像内の文字を認識してコピーします。"}else{"Recognize and copy text in an image."},
+"studioUltimate"=>if lang=="ja"{"認識した文字を編集可能なテキストレイヤーにします。"}else{"Turn recognized text into editable layers."},
+"proof"=>if lang=="ja"{"プレビューとクイック書き出しの透かしを切り替えます。"}else{"Toggle the review watermark for the canvas and quick export."},
+"studioProof"=>if lang=="ja"{"透かしの位置、文字、不透明度を調整します。"}else{"Set watermark style, position and opacity."},
+"cut"=>if lang=="ja"{"チャンネルの明暗差で被写体を選択します。"}else{"Select a subject using channel contrast."},
+"studioLocal"=>if lang=="ja"{"選択範囲内だけ JPEG 画質を変更します。"}else{"Adjust JPEG quality in the selection only."},
+"redact"=>if lang=="ja"{"選択範囲を隠します。右クリックで設定します。"}else{"Redact the selection. Right-click for settings."},
+"archive"=>if lang=="ja"{"編集用ファイルを保存し、書き出して閉じます。"}else{"Save the project, export and close."},
+"export"=>if lang=="ja"{"形式、画質、保存先を選択します。"}else{"Choose format, quality and destination."},
+"quick"=>if lang=="ja"{"指定済みのフォルダーに直接書き出します。"}else{"Export directly to the delivery folder."},
+_=>""};}
     match id {
         "studioStrip" => "通过缩略图切换已打开的文档，或平铺多张图片进行对比。",
         "studioNotes" => "把当前画面固定为参考图，编辑时随时对照。",
@@ -221,6 +263,7 @@ fn hint(id: &str) -> &'static str {
         "studioProof" => "选择审稿水印样式，调整文字、位置和透明度。",
         "cut" => "利用通道明暗差异提取主体，生成选区。",
         "studioLocal" => "单独调整选区内的 JPEG 画质，保留其他区域的细节。",
+        "redact" => "点按给选区打码，右键设置样式与参数。生成可撤销的独立图层。",
         "archive" => "保存可编辑工程，导出成品并关闭当前文档。",
         "export" => "选择文件格式、画质和保存位置。",
         "quick" => "按交付设置直接导出到默认成品目录。",
@@ -232,21 +275,21 @@ const TOOLS: [(&str, &str); 11] = [
     ("studioNotes", "图钉"),
     ("studioCreate", "AI 创作台"),
     ("studioDeal", "AI发牌手"),
-    ("studioImage", "AI 图像工具"),
     ("studioUltimate", "究极大爆炸"),
     ("studioWords", "大爆炸"),
-    ("proof", "水印"),
-    ("studioProof", "审稿水印设置"),
     ("cut", "通道抠图"),
     ("studioLocal", "区域画质压缩"),
+    ("redact","一键打码"),
+    ("proof", "水印"),
+    ("studioProof", "审稿水印设置"),
 ];
 pub(crate) fn icon_mode(app: &PhotocraftApp) -> bool { app.delivery.workspace.icons_only }
-pub(crate) fn states(app: &PhotocraftApp) -> [bool; 11] {
+pub(crate) fn states(app: &PhotocraftApp) -> [bool; TOOLS.len()] {
     TOOLS.map(|(id, _)| if id.starts_with("studio") { crate::panel_docking::is_front(app, id) } else { id == "proof" && app.delivery.proof.active() })
 }
 pub(crate) struct Shortcuts {
     icons: Vec<TextureHandle>,
-    selected: [bool; 11],
+    selected: [bool; TOOLS.len()],
     action: Option<&'static str>,
     enabled: bool,
     level: u8,
@@ -299,23 +342,25 @@ impl Shortcuts {
                 _ => TOOLS.len(),
             };
             for (i, &(id, label)) in TOOLS.iter().take(count).enumerate() {
-                let label = if id == "studioStrip" { strip_name() } else { label };
+                let label = if id == "studioStrip" { strip_name() } else { crate::i18n::station(label) };
                 let icon = match id {
+                    "studioUltimate" => self.icons.get(5),
                     "studioWords" => self.icons.get(11),
                     "proof" => self.icons.get(if self.selected[i] { 8 } else { 7 }),
                     "studioProof" => self.icons.get(10),
                     "cut" => self.icons.get(6),
                     "studioLocal" => self.icons.get(9),
+                    "redact" => self.icons.get(12),
                     _ => self.icons.get(i),
                 };
-                let short = match i {
-                    2 => "创作台",
-                    4 => "AI",
-                    9 => "抠图",
-                    _ => label,
+                // Explicit icon-only mode still wins over the default creator label.
+                let show_label = !self.icons_only && match id {
+                    "studioCreate" => true,
+                    "studioStrip" | "studioDeal" => self.level >= 2,
+                    "studioNotes" | "studioProof" | "studioLocal" | "cut" | "studioUltimate" | "redact" => false,
+                    _ => self.level == 3,
                 };
-                let icons_only = self.icons_only || id == "studioNotes" || self.level <= 1 || (self.level == 2 && !matches!(i, 0 | 3)) || matches!(id, "studioProof" | "studioLocal");
-                let text = if icons_only { None } else { Some(if self.level < 3 { short } else { label }.into()) };
+                let text = show_label.then(|| label.into());
                 let image = icon.map(|t| {
                     let img = egui::Image::new((t.id(), vec2(18., 18.)));
                     if matches!(id, "proof" | "studioProof") { img.tint(ui.visuals().text_color()) } else { img }
@@ -326,32 +371,60 @@ impl Shortcuts {
                     button = button.min_size(vec2(width, 24.));
                 }
                 let response = ui.add(button);
+                if response.clicked() || (!ui.is_sizing_pass() && ui.is_rect_visible(response.rect)) {
+                    let ctx = ui.ctx();
+                    let mut rect = ctx.layer_transform_to_global(ui.layer_id()).map_or(response.rect, |tr| tr * response.rect);
+                    if response.clicked() && let Some(pos) = ctx.pointer_interact_pos() && !rect.contains(pos) {
+                        rect = egui::Rect::from_center_size(pos, response.rect.size());
+                    }
+                    let size = ctx.content_rect().size();
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("pcs-tool-anchor",id)), (rect, size)));
+                }
+                if id=="studioNotes" {
+                    let frame=ui.ctx().cumulative_frame_nr();
+                    // Only file drops use the extra space, especially below the toolbar.
+                    let drop_zone = egui::Rect::from_min_max(
+                        response.rect.min - vec2(70., 22.),
+                        response.rect.max + vec2(76., 64.),
+                    ).intersect(ui.ctx().content_rect());
+                    ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("station-pin-drop"),(drop_zone,frame)));
+                }
                 response.context_menu(|ui| {
-                    if ui.checkbox(&mut self.icons_only, "仅显示图标").changed() {
+                    if id=="studioNotes" && ui.button(crate::i18n::station("粘贴参考图")).clicked(){self.action=Some("paste-pin");ui.close();}
+                    if id=="redact"{
+                        if ui.button(crate::i18n::station("一键打码设置…")).clicked() {
+                            self.action=Some("redact-settings");
+                            ui.close();
+                        }
+                        ui.separator();
+                    }
+                    if ui.checkbox(&mut self.icons_only, crate::i18n::station("仅显示图标")).changed() {
                         self.changed = true;
                         ui.close();
                     }
                 });
-                let response = response.on_hover_text(format!("{label}\n{}", hint(id)));
+                let shortcut = if id == "studioLocal" { "  Shift+F11" } else { "" };
+                let response = response.on_hover_text(format!("{label}{shortcut}\n{}", hint(id)));
                 if id == "studioNotes" {
                     pin_border(ui, &response, self.selected[i]);
                 }
-                if icons_only {
+                if !show_label {
                     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, response.enabled(), self.selected[i], label));
                 }
                 if response.clicked() {
                     self.action = Some(id)
                 }
             }
+            let en = crate::i18n::current().code() == "en";
             if self.level >= 1 {
-                if delivery_button(ui, "保存导出关闭  F10", false).on_hover_text(hint("archive")).clicked() {
+                if delivery_button(ui, if en { "Save Export Close  F10" } else { crate::i18n::station("保存导出关闭  F10") }, false).on_hover_text(hint("archive")).clicked() {
                     self.action = Some("archive");
                 }
-                if delivery_button(ui, "导出…", false).on_hover_text(hint("export")).clicked() {
+                if delivery_button(ui, if en { "Export As" } else { crate::i18n::station("导出为") }, false).on_hover_text(hint("export")).clicked() {
                     self.action = Some("export");
                 }
             }
-            let quick = if self.level >= 2 { "快速导出  F12" } else { "F12" };
+            let quick = if self.level >= 2 { if en { "Quick Export  F12" } else { crate::i18n::station("快速导出  F12") } } else { "F12" };
             if delivery_button(ui, quick, true).on_hover_text(hint("quick")).clicked() {
                 self.action = Some("quick");
             }
@@ -363,7 +436,11 @@ impl Shortcuts {
                             ui.close();
                         }
                     }
-                    for (id, label) in [("archive", "保存导出关闭  F10"), ("export", "导出…")] {
+                    if ui.button(crate::i18n::station("一键打码设置…")).clicked() {
+                        self.action=Some("redact-settings");
+                        ui.close();
+                    }
+                    for (id, label) in [("archive", crate::i18n::station("保存导出关闭  F10")), ("export", crate::i18n::station("导出为"))] {
                         if ui.button(if id == "studioStrip" { strip_name() } else { label }).on_hover_text(hint(id)).clicked() {
                             self.action = Some(id);
                             ui.close();
@@ -380,10 +457,26 @@ impl Shortcuts {
             ui.ctx().request_repaint();
         }
         match self.action {
+            Some("redact-settings") => app.delivery.workspace.redact_draft = Some(app.delivery.workspace.redact_style.clone()),
+            Some("redact") => {
+                let style = app.delivery.workspace.redact_style.clone();
+                app.delivery.message=redaction::apply(app,&style).err().unwrap_or_default();
+            }
+            Some("paste-pin") => {
+                let result=super::clipboard(&mut app.services.clipboard_get_image);
+                pin_result(app,ui.ctx(),result);
+            }
             Some("proof") => app.delivery.proof.switch(),
             Some("cut") => app.delivery.message = cutout::start(app, ui.ctx()).err().unwrap_or_default(),
             Some("archive" | "quick") => app.delivery.message = deliver(app, self.action == Some("archive")).err().unwrap_or_default(),
             Some("export") => app.delivery.message = super::super::open(app).err().unwrap_or_default(),
+            Some("studioProof") => app.delivery.proof.open = !app.delivery.proof.open,
+            Some(id @ "studioNotes") => {
+                let rect=button_rect(ui.ctx(),id).or_else(||ui.ctx().pointer_interact_pos().map(|p|egui::Rect::from_center_size(p,vec2(22.,22.))));
+                if let Some(button)=rect {
+                    if let Err(e)=crate::panel_docking::toggle_at_status(app,id,button,ui.ctx().content_rect()){app.delivery.message=e;}
+                } else { toggle(app,id); }
+            }
             Some(id) => toggle(app, id),
             None => {}
         }
@@ -426,11 +519,20 @@ pub(super) fn fit_strip(app: &mut PhotocraftApp) -> Result<(), String> {
 }
 fn rail_menu(w: &mut Workspace, ui: &mut Ui, bottom: bool, _placement: &mut Option<&'static str>, arrange: &mut Option<&'static str>, resize: &mut bool) {
     let mut changed = false;
+    for (side,label) in ["左侧","右侧","底部"].iter().enumerate() {
+        if ui.selectable_label(if bottom {side==2} else {side==usize::from(w.right)}, *label).clicked() {
+            w.bottom=side==2;
+            w.right=side==1;
+            if w.bottom { w.columns=false; }
+            changed=true;
+        }
+    }
+    ui.separator();
     for (label, large, cols, width) in [("小图", false, false, 152.), ("大图", true, false, 212.), ("双列", false, true, 270.)] {
         if ui.add_enabled(!cols || !bottom, Button::new(label).selected(w.columns == cols && (cols || w.large == large))).clicked() {
             w.large = large;
             w.columns = cols;
-            w.width = width;
+            if !bottom { w.width = width; } else { w.height=if large {228.} else {155.}; }
             changed = true;
         }
     }
@@ -452,6 +554,17 @@ fn rail_menu(w: &mut Workspace, ui: &mut Ui, bottom: bool, _placement: &mut Opti
         ui.close();
     }
 }
+pub(super) fn ellipsize(ui:&Ui,name:&str,width:f32)->String {
+    let fits=|s:&str|ui.painter().layout_no_wrap(s.to_owned(),egui::TextStyle::Small.resolve(ui.style()),ui.visuals().text_color()).size().x<=width;
+    if fits(name){return name.into();}
+    let chars:Vec<_>=name.chars().collect();
+    for n in (2..chars.len().min(80)).rev() {
+        let head=(n*2/5).max(1);
+        let label=format!("{}…{}",chars[..head].iter().collect::<String>(),chars[chars.len()-n+head..].iter().collect::<String>());
+        if fits(&label){return label;}
+    }
+    "…".into()
+}
 pub(crate) fn fixed_canvas(app:&mut PhotocraftApp, ui:&mut Ui) {
     initialize(app);
     let mut canvas = ui.available_rect_before_wrap();
@@ -460,17 +573,37 @@ pub(crate) fn fixed_canvas(app:&mut PhotocraftApp, ui:&mut Ui) {
         return;
     }
     let mut strip=canvas;
-    strip.set_width(app.delivery.workspace.width.max(132.).min(canvas.width()*0.45));
-    canvas.min.x=strip.max.x+1.;
-    ui.painter().vline(strip.right(),strip.y_range(),ui.visuals().widgets.noninteractive.bg_stroke);
+    let w=&mut app.delivery.workspace;
+    let bottom=w.bottom;
+    let edge = if bottom {
+        strip.min.y=strip.max.y-w.height.max(140.).min(canvas.height()*0.55);
+        canvas.max.y=strip.min.y-1.;
+        egui::Rect::from_center_size(strip.center_top(),vec2(strip.width(),7.))
+    } else {
+        let width=w.width.max(132.).min(canvas.width()*0.45);
+        if w.right {strip.min.x=strip.max.x-width;canvas.max.x=strip.min.x;}
+        else {strip.set_width(width);canvas.min.x=strip.max.x+1.;}
+        egui::Rect::from_center_size(if w.right {strip.left_center()} else {strip.right_center()},vec2(7.,strip.height()))
+    };
+    let grip=ui.interact(edge,ui.id().with("rail-grip"),egui::Sense::drag())
+        .on_hover_cursor(if bottom {egui::CursorIcon::ResizeVertical} else {egui::CursorIcon::ResizeHorizontal});
+    if bottom || !w.right {
+        ui.painter().rect_filled(edge.shrink(2.5),1.,ui.style().interact(&grip).bg_stroke.color);
+    }
+    if grip.dragged() {
+        let delta=ui.input(|i|i.pointer.delta());
+        if bottom { w.height=(strip.height()-delta.y).clamp(140.,360.); }
+        else { w.width=(strip.width()+if w.right {-delta.x} else {delta.x}).clamp(132.,380.); }
+    }
+    if grip.drag_stopped(){ w.persist(); }
     ui.scope_builder(egui::UiBuilder::new().id_salt("fixed-onestep").max_rect(strip.shrink(4.)).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
         ui.shrink_clip_rect(strip);
         chrome::toolbar(ui);
         let mut body=ui.available_rect_before_wrap();
-        body.max.y-=31.;
+        if !bottom {body.max.y-=31.;}
         ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| rail(app,ui));
         let close=egui::Rect::from_min_size(body.left_bottom()+vec2(0.,4.),vec2(body.width(),24.));
-        if ui.put(close, Button::new("×  关闭")).clicked() { set_special(app,"studioStrip",false); }
+        if !bottom && ui.put(close, Button::new("×  关闭")).clicked() { set_special(app,"studioStrip",false); }
     });
     ui.scope_builder(egui::UiBuilder::new().max_rect(canvas),|ui| {
         ui.shrink_clip_rect(canvas);
@@ -484,11 +617,12 @@ pub(super) fn rail(app: &mut PhotocraftApp, ui: &mut Ui) {
     let w = &mut app.delivery.workspace;
     let mut pin = false;
     let mut switch = None;
+    let mut close_id = None;
     let mut to = None;
     let mut over = None;
     let mut copy = None;
     let mut arrange = None;
-    let bottom = false;
+    let bottom = w.bottom;
     let mut placement = None;
     let mut resize = false;
     let mut header = |w: &mut Workspace, ui: &mut Ui, arrange: &mut Option<&'static str>| {
@@ -506,6 +640,7 @@ pub(super) fn rail(app: &mut PhotocraftApp, ui: &mut Ui) {
                 "小图  ···"
             },
             |ui| {
+                if ui.button(crate::i18n::station("批量 OCR 命名…")).clicked(){ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("station-ocr-batch"),true));ui.close();}
                 rail_menu(w, ui, bottom, &mut placement, arrange, &mut resize);
             },
         )
@@ -514,6 +649,27 @@ pub(super) fn rail(app: &mut PhotocraftApp, ui: &mut Ui) {
     };
     ui.horizontal(|ui| {
         ui.strong(strip_name());
+        let (icon, response) = ui.allocate_exact_size(vec2(24., 22.), egui::Sense::click());
+        let visuals = ui.style().interact(&response);
+        if response.hovered() || response.is_pointer_button_down_on() {
+            ui.painter().rect_filled(icon.shrink(2.), 3., visuals.weak_bg_fill.gamma_multiply(0.55));
+        }
+        let (nx, ny) = if bottom { (3, 1) } else if w.columns { (2, 2) } else if w.large { (1, 2) } else { (1, 3) };
+        let cell = vec2(13. / nx as f32, 13. / ny as f32);
+        for y in 0..ny {
+            for x in 0..nx {
+                let pos = icon.center() - vec2(6.5, 6.5) + vec2(x as f32 * cell.x, y as f32 * cell.y);
+                let rect = egui::Rect::from_min_size(pos, cell).shrink(1.);
+                ui.painter().rect_stroke(rect, 1., visuals.fg_stroke, egui::StrokeKind::Inside);
+            }
+        }
+        if response.on_hover_text("切换缩略图布局").clicked() {
+            if bottom { w.large=!w.large; w.height=if w.large {228.}else{155.}; }
+            else {
+                (w.large,w.columns,w.width)=if w.columns {(true,false,212.)}else if w.large {(false,false,152.)}else{(false,true,270.)};
+            }
+            w.persist();
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|header(w,ui,&mut arrange));
     });
     if !bottom {
@@ -556,7 +712,10 @@ pub(super) fn rail(app: &mut PhotocraftApp, ui: &mut Ui) {
             if pointer.is_some_and(|p| rect.intersect(ui.clip_rect()).contains(p)) {
                 over = Some(idx);
             }
-            if r.drag_started() {
+            if r.clicked_by(egui::PointerButton::Middle) {
+                close_id = Some(st.doc.id);
+            }
+            if r.drag_started_by(egui::PointerButton::Primary) {
                 w.drag = Some(idx);
             }
             if let Some(from) = w.drag
@@ -588,11 +747,12 @@ pub(super) fn rail(app: &mut PhotocraftApp, ui: &mut Ui) {
                     egui::Color32::WHITE,
                 );
             }
+            if !ui.is_rect_visible(rect) {continue;}
             let text = egui::Rect::from_min_size(rect.left_bottom() + vec2(5., -23.), vec2(width - 10., 20.));
             ui.painter().with_clip_rect(text.intersect(ui.clip_rect())).text(
                 text.left_center(),
                 egui::Align2::LEFT_CENTER,
-                &st.doc.name,
+                ellipsize(ui,&st.doc.name,text.width()),
                 egui::TextStyle::Small.resolve(ui.style()),
                 visuals.text_color(),
             );
@@ -631,6 +791,11 @@ pub(super) fn rail(app: &mut PhotocraftApp, ui: &mut Ui) {
             }
         }
     });
+    if let Some(id) = close_id {
+        w.drag = None;
+        crate::canvas::tabs::close_tab(app, ui.ctx(), id);
+        return;
+    }
     if let Some(from) = w.drag {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         if ui.input(|i| i.pointer.any_released()) {
@@ -688,7 +853,7 @@ pub(super) fn reference(app: &mut PhotocraftApp, ui: &mut Ui) {
                 w.waiting = Some((st.doc.name.clone(), snapshot(st.doc.clone(), 1600, ui.ctx())));
             }
             pick = ui.button("从文件…").clicked();
-            paste = ui.button("粘贴").clicked();
+            paste = ui.button(crate::i18n::station("粘贴")).clicked();
         });
     });
     if paste || pick {
@@ -696,7 +861,7 @@ pub(super) fn reference(app: &mut PhotocraftApp, ui: &mut Ui) {
         match result {
             Ok(Some((name, img))) => {
                 w.serial += 1;
-                w.pins.push(Pin { key: w.serial, name, image: pixels::texture(ui.ctx(), "Pin", &img), zoom: 1. });
+                w.pins.push(Pin { turns: 0, key: w.serial, name, image: pixels::texture(ui.ctx(), "Pin", &img), zoom: 1. });
                 w.current = w.pins.len() - 1;
             }
             Ok(None) => {}
@@ -724,6 +889,21 @@ pub(super) fn reference(app: &mut PhotocraftApp, ui: &mut Ui) {
     let pin = &mut w.pins[w.current];
     let mut remove = false;
     ui.horizontal_wrapped(|ui| {
+        // Draw the turn arrow ourselves. The default CJK font may lack U+21BB.
+        let rotate = ui.add(egui::Button::new("").min_size(vec2(28., 21.))).on_hover_text("顺时针旋转 90°");
+        let center = rotate.rect.center();
+        let stroke = egui::Stroke::new(1.5, ui.style().interact(&rotate).fg_stroke.color);
+        let arc = (0..=24).map(|n| {
+            let t = (45.0 + n as f32 * 11.25).to_radians();
+            center + vec2(t.cos(), t.sin()) * 5.5
+        }).collect();
+        ui.painter().add(egui::Shape::line(arc, stroke));
+        ui.painter().add(egui::Shape::line(vec![
+            center + vec2(4., -7.), center + vec2(4., -3.), center + vec2(0., -3.)
+        ], stroke));
+        if rotate.clicked() {
+            pin.turns = (pin.turns + 1) % 4;
+        }
         if ui.button("−").clicked() {
             pin.zoom = (pin.zoom / 1.25).max(0.1);
         }
@@ -733,14 +913,24 @@ pub(super) fn reference(app: &mut PhotocraftApp, ui: &mut Ui) {
         if ui.button("＋").clicked() {
             pin.zoom = (pin.zoom * 1.25).min(32.);
         }
-        remove = ui.button("移除").clicked();
+        remove = ui.button(crate::i18n::station("移除")).clicked();
         ui.add(egui::Label::new(&pin.name).truncate());
     });
-    let size = pin.image.size_vec2();
+    let original = pin.image.size_vec2();
+    let size = if pin.turns % 2 == 0 { original } else { vec2(original.y, original.x) };
     let avail = ui.available_size().max(vec2(58., 58.));
     let scale = (avail.x / size.x).min(avail.y / size.y) * pin.zoom;
     egui::ScrollArea::both().id_salt(pin.key).auto_shrink([false, false]).show(ui, |ui| {
-        ui.image((pin.image.id(), size * scale));
+        let (rect, _) = ui.allocate_exact_size(size * scale, egui::Sense::hover());
+        let mut mesh = egui::Mesh::with_texture(pin.image.id());
+        let corners = [egui::pos2(0.,0.),egui::pos2(1.,0.),egui::pos2(1.,1.),egui::pos2(0.,1.)];
+        for (i, point) in [rect.left_top(),rect.right_top(),rect.right_bottom(),rect.left_bottom()].into_iter().enumerate() {
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: point, uv: corners[(i+4-pin.turns)%4], color: egui::Color32::WHITE,
+            });
+        }
+        mesh.indices.extend_from_slice(&[0,1,2,0,2,3]);
+        ui.painter().add(mesh);
     });
     if remove {
         w.pins.remove(w.current);
@@ -832,4 +1022,40 @@ pub(super) fn compare(app: &mut PhotocraftApp, ui: &mut Ui) {
         );
     }
     ui.painter().vline(x, rect.y_range(), egui::Stroke::new(2., ui.visuals().selection.stroke.color));
+}
+
+fn pin_result(app:&mut PhotocraftApp,ctx:&egui::Context,result:super::ImageInput){
+    let w=&mut app.delivery.workspace;
+    match result {
+        Ok(Some((name,img))) if w.pins.len()<8 && w.waiting.is_none()=>{
+            w.serial+=1;
+            w.pins.push(Pin{turns:0,key:w.serial,name,image:pixels::texture(ctx,"Pin",&img),zoom:1.});
+            w.current=w.pins.len()-1;
+            let _=crate::panel_docking::show_panel(app,"studioNotes",Some(true));
+        }
+        Err(e)=>app.delivery.message=e,
+        _=>app.delivery.message="请检查参考图，最多固定 8 张".into(),
+    }
+}
+pub(crate) fn pin_drop(app:&mut PhotocraftApp,ctx:&egui::Context,at:Option<egui::Pos2>,files:&[craft::ui::runtime::drag::OsFile])->bool {
+    let hit=ctx.data(|d|d.get_temp::<(egui::Rect,u64)>(egui::Id::new("station-pin-drop")));
+    if !hit.is_some_and(|(r,n)|n+1>=ctx.cumulative_frame_nr() && at.is_some_and(|p|r.contains(p))) {return false;}
+    for file in files{
+        if let Some(path)=file.path.as_deref(){pin_result(app,ctx,super::open_pin(path.to_owned()));}
+    }
+    true
+}
+
+// Normalise the visible disc, ignoring soft shadows and transparent PNG margins.
+fn disc_texture(image: image::RgbaImage) -> image::RgbaImage {
+    let (w,h)=image.dimensions();
+    let (mut left,mut top,mut right,mut bottom)=(w,h,0,0);
+    for (x,y,p) in image.enumerate_pixels() {
+        if p[3]>=128 {
+            left=left.min(x); top=top.min(y); right=right.max(x); bottom=bottom.max(y);
+        }
+    }
+    if left>=right || top>=bottom {return image;}
+    let crop=image::imageops::crop_imm(&image,left,top,right-left+1,bottom-top+1).to_image();
+    image::imageops::resize(&crop,56,56,image::imageops::FilterType::Lanczos3)
 }

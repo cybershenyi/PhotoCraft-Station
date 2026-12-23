@@ -748,6 +748,8 @@ pub fn feature_on(st: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
     match tag {
         "liga" => st.ligatures,
         "dlig" => st.discretionary_ligatures,
+        // Shaping and PSD export enable contextual alternates unless explicitly disabled.
+        "calt" => st.features.iter().rev().find(|f| f.tag == tag).is_none_or(|f| f.value > 0),
         _ => st.features.iter().any(|f| f.tag == tag && f.value > 0),
     }
 }
@@ -788,8 +790,8 @@ fn set_feature(st: &mut photocraft_doc::text::CharStyle, tag: &str, on: bool) {
         "dlig" => st.discretionary_ligatures = on,
         _ => {
             st.features.retain(|f| f.tag != tag);
-            if on {
-                st.features.push(FontFeature { tag: tag.into(), value: 1 });
+            if on || tag == "calt" {
+                st.features.push(FontFeature { tag: tag.into(), value: u16::from(on) });
             }
         }
     }

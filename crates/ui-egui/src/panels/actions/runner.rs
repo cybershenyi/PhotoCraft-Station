@@ -20,7 +20,20 @@ use crate::PhotocraftApp;
 /// continues into its callers first. A Stop with its dialog off ends the set. Returns the last result with `ran` counting the steps
 /// of all of them plus `before` (steps the same Play ran before a pause), or `None` when there was nothing to play.
 /// `from` is the step the first target starts at (the footer's Play on a selected step); the rest start at 0.
+fn preflight(action:&Action, from:usize)->Result<(),String>{
+    for (i,step) in action.enabled_steps().filter(|(i,_)|*i>=from){
+        if step.command=="actions.photoshopStep"{
+            let name=step.params.get("name").or_else(||step.params.get("event")).and_then(Value::as_str).unwrap_or("Photoshop");
+            return Err(format!("「{}」第 {} 步「{}」尚不支持。未开始播放。",action.name,i+1,name));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn play_targets(app: &mut PhotocraftApp, targets: &[usize], from: usize, before: u64) -> Result<Option<Value>, String> {
+    for (n,i) in targets.iter().enumerate(){
+        if let Some(action)=app.session.actions().list.action(*i){preflight(action,if n==0{from}else{0})?;}
+    }
     // A new Play ends a Step by Step or Pause For playback that is waiting for its next step.
     playback::stop(app);
     let (mut last, mut ran) = (None, before);
@@ -591,6 +604,11 @@ fn play_steps(
             return Err(e);
         }
     };
+    if let Err(error)=preflight(&action,from){
+        actions_cmds::finish_pending_history(&mut app.session);
+        restore_recording(app,suspended.as_ref());
+        return Err(error);
+    }
     let recording = match actions_cmds::begin_playback_from(&mut app.session, &action, from) {
         Ok(r) => r,
         Err(e) => {

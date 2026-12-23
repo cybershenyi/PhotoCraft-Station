@@ -47,6 +47,37 @@ struct Shown {
     picture: Vec<egui::Shape>,
 }
 
+// Grow the source texture in steps while dragging. Reuse it on subsequent
+// frames, leaving the original layer, transform and undo history untouched.
+fn refine_type_preview(app:&mut PhotocraftApp) {
+    use craft::imaging::ui::transform_preview::{PreviewPixels,PreviewTextures};
+    use photocraft_geom::{Affine,Rect as PixelRect};
+    let (Some(t),Some(pv))=(&app.ui.transform,&mut app.transform_preview) else {return};
+    if !pv.ready() || pv.several.is_some() || t.session.warp().is_some() ||
+        t.placed.is_some() || pv.content_aware.is_some() || crate::frame_tool::frame_transform(t) {return}
+    let id=LayerId(t.layer);
+    let Some(layer)=pv.doc.layer(id) else {return};
+    let LayerContent::Text(original)=&layer.content else {return};
+    if original.warp.is_some() || layer.mask.is_some() || layer.vector_mask.is_some() ||
+        photocraft_compose::studio_filters::active(layer) {return}
+    let r=t.session.rect();
+    let q=t.session.quad();
+    let ratio=(q[0].distance(q[1])/r.width()).max(q[0].distance(q[3])/r.height());
+    if !ratio.is_finite() || ratio<=1.05 {return}
+    let scale=ratio.ceil().min(8.);
+    let w=(r.width()*scale).round();
+    let h=(r.height()*scale).round();
+    if w<1. || h<1. || w.max(h)>4096. || w*h>4_000_000. || pv.textures.size()[0]>=w as usize {return}
+    let mut doc=(*pv.doc).clone();
+    let Some(l)=doc.layer_mut(id) else {return};
+    l.visible=true;
+    let LayerContent::Text(text)=&mut l.content else {return};
+    text.transform=text.transform.then(&Affine::translate(-r.x0,-r.y0)).then(&Affine::scale(scale));
+    photocraft_engine::type_cmds::refresh(&pv.doc,text);
+    let (image,uv)=super::preview::preview_image(&doc,id,None,PixelRect::new(0,0,w as i32,h as i32),4096,pv.styled.is_some());
+    pv.textures=PreviewTextures::new(&mut app.texture_serials,format!("type-detail-{}-{scale}",pv.session),PreviewPixels::new(image,uv));
+}
+
 /// Shows the open Free Transform in the canvas body at `rect`, and applies what its controls
 /// report: the preview (moving pixels, covering layers, path outline), then the box or warp
 /// controls. The canvas calls it with its controls, before it prepares the document's picture, so
@@ -61,6 +92,7 @@ struct Shown {
 /// transform controls share its id and must not open a second box in the same pass), and the box's snap lines, which
 /// the session's canvas tool hands to the host in this frame's pass ([`super::canvas_tool`]).
 pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect, now: f64) -> SessionShown {
+    refine_type_preview(app);
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.warp_grid.sync(app.ui.transform.as_ref().and_then(|t| t.session.warp()));
     }

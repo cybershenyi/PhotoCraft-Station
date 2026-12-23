@@ -1,6 +1,21 @@
 use super::*;
 use egui::{Align, Layout, Rect, Sense, Stroke, pos2};
-const MODES: [&str; 6] = ["移除", "编辑", "创建", "扩展", "分镜", "描述"];
+struct DealerDrag(usize);
+enum CardAction { Move(usize, usize), Remove(usize) }
+
+fn move_card(order: &mut [usize; 8], from: usize, to: usize) {
+    if from < to {
+        order[from..=to].rotate_left(1);
+    } else {
+        order[to..=from].rotate_right(1);
+    }
+}
+
+fn dealer_columns(count: usize) -> usize {
+    match count { 5 | 6 => 3, _ => count.clamp(1, 4) }
+}
+
+const MODES: [&str; 5] = ["移除", "编辑", "创建", "扩展", "分镜"];
 fn jump(app: &mut PhotocraftApp, id: &str) {
     if let Err(e) = crate::panel_docking::show_panel(app, id, Some(true)) {
         app.delivery.message = e;
@@ -23,15 +38,21 @@ fn fit(t: &TextureHandle, space: egui::Vec2) -> egui::Vec2 {
     p * (space.x / p.x).min(space.y / p.y).max(0.01)
 }
 fn model(ui: &mut Ui, s: &mut Seat, i: usize) -> bool {
+    let room = (ui.available_width() - if s.alternatives.is_empty() { 12. } else { 28. }).max(1.);
+    let mut font = egui::FontId::proportional(11.);
+    let width = ui.painter().layout_no_wrap(s.model.clone(), font.clone(), ui.visuals().text_color()).size().x;
+    font.size = (11. * room / width.max(1.)).clamp(9., 11.);
     if s.alternatives.is_empty() {
-        ui.add(egui::TextEdit::singleline(&mut s.model).desired_width(f32::INFINITY).hint_text("模型 ID")).lost_focus()
+        let tip = s.model.clone();
+        ui.add(egui::TextEdit::singleline(&mut s.model).font(font).desired_width(f32::INFINITY)
+            .hint_text(crate::i18n::station("模型 ID"))).on_hover_text(tip).lost_focus()
     } else {
         let before = s.model.clone();
-        egui::ComboBox::from_id_salt(("model", i)).width(ui.available_width()).selected_text(&s.model).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt(("model", i)).width(ui.available_width()).truncate().selected_text(RichText::new(&s.model).font(font)).show_ui(ui, |ui| {
             for a in &s.alternatives {
                 ui.selectable_value(&mut s.model, a.clone(), a);
             }
-        });
+        }).response.on_hover_text(&s.model);
         s.model != before
     }
 }
@@ -39,7 +60,12 @@ impl Desk {
     pub(in super::super) fn panel(&mut self, app: &mut PhotocraftApp, ui: &mut Ui, id: &str) {
         self.sync(app);
         let height = ui.available_height().max(180.);
-        egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
+        let configuring = id == "studioAccounts" || (id == "studioCreate" && app.delivery.accounts_open);
+        let mut scroll = egui::ScrollArea::vertical().id_salt((id, configuring)).auto_shrink([false, false]);
+        if configuring {
+            scroll = scroll.max_height((ui.available_height() - 56.).max(40.));
+        }
+        scroll.show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(5., if id == "studioImage" { 3. } else { 5. });
             ui.spacing_mut().interact_size.y = 23.;
             ui.spacing_mut().button_padding = vec2(6., 3.);
@@ -47,41 +73,102 @@ impl Desk {
                 "studioImage" => self.image(app, ui),
                 "studioCreate" => self.create(app, ui, height),
                 "studioDeal" => self.dealer(app, ui, height),
-                "studioTasks" => self.history(app, ui, false),
+                "studioTasks" => self.history(app, ui, false, false),
                 "studioAccounts" => self.accounts(ui),
                 _ => {}
             }
-            if !self.message.is_empty() {
+            if !configuring && !self.message.is_empty() {
                 ui.separator();
                 ui.label(&self.message);
             }
         });
+        if configuring && (id == "studioAccounts" || app.delivery.accounts_open) {
+            self.account_actions(ui);
+        }
     }
     fn selected(&self) -> Vec<usize> {
-        (0..8).filter(|&i| self.seats[i].enabled && self.seats[i].image).collect()
+        (0..8).filter(|&i| !self.studio_models[i].is_empty() && self.seats[i].image).collect()
     }
-    fn references(&mut self, app: &mut PhotocraftApp, ui: &mut Ui) {
+    fn references(&mut self,app:&mut PhotocraftApp,ui:&mut Ui){
+        egui::Frame::group(ui.style()).show(ui,|ui| self.reference_contents(app,ui,false));
+    }
+    fn creator_references(&mut self, app: &mut PhotocraftApp, ui: &mut Ui) -> Rect {
+        let width = ui.available_width();
+        let frame = egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_min_width((width - 14.).max(1.));
+            ui.set_min_height(124.);
+            self.reference_contents(app, ui, true);
+            if self.studio_reference.is_empty() {
+                let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 90.), Sense::hover());
+                ui.painter().rect_filled(area, 5., ui.visuals().faint_bg_color);
+                ui.painter().text(area.center(), egui::Align2::CENTER_CENTER,
+                    crate::i18n::station("拖入参考图"), egui::TextStyle::Body.resolve(ui.style()), ui.visuals().text_color());
+            }
+        });
+        let rect = frame.response.rect.intersect(ui.clip_rect());
+        let native = ui.ctx().viewport_id() == egui::ViewportId::from_hash_of("station-creator");
+        let (hover, files) = ui.input_mut(|i| {
+            let inside = native || i.pointer.latest_pos().is_some_and(|p| rect.contains(p));
+            let hover = inside && !i.raw.hovered_files.is_empty();
+            let files = if inside { std::mem::take(&mut i.raw.dropped_files) } else { Vec::new() };
+            (hover, files)
+        });
+        if hover {
+            ui.painter().rect_stroke(rect, 5., Stroke::new(2.,ui.visuals().selection.stroke.color),egui::StrokeKind::Inside);
+        }
+        if !files.is_empty() {
+            for file in files {
+                if self.studio_reference.len() >= 8 {
+                    self.message = "最多添加 8 张参考图".into();
+                    break;
+                }
+                self.add_reference(ui, true, open_pin(file.path().to_path_buf()));
+            }
+            ui.ctx().request_repaint();
+        }
+        rect
+    }
+    fn reference_contents(&mut self, app: &mut PhotocraftApp, ui: &mut Ui, large: bool) {
         let mut reply: ImageInput = Ok(None);
         ui.horizontal_wrapped(|ui| {
-            ui.strong("参考图");
-            if ui.button("添加…").clicked() {
+            ui.strong(crate::i18n::station("参考图"));
+            if ui.button(crate::i18n::station("添加…")).clicked() {
                 reply = open_image()
             }
-            if ui.button("粘贴").clicked() {
+            if ui.button(crate::i18n::station("粘贴")).clicked() {
                 reply = clipboard(&mut app.services.clipboard_get_image)
             }
-            if ui.button("当前图层").clicked() {
+            if ui.button(crate::i18n::station("当前图层")).clicked() {
                 reply = (|| {
                     let st = app.session.active().ok_or("请打开文档")?;
-                    let id = st.active_layer.ok_or("请选择图层")?;
+                    let id = st.active_layer.ok_or(crate::i18n::station("请选择图层"))?;
                     let pic = pixels::snapshot(&st.doc, Some(id), pixels::bounds(&st.doc)?)?;
                     Ok(Some(("图层".into(), bounded(&pic))))
                 })();
             }
         });
+        self.add_reference(ui, large, reply);
+        let refs = if large { &mut self.studio_reference } else { &mut self.reference };
+        if !refs.is_empty() {
+            let mut remove = None;
+            ui.horizontal_wrapped(|ui| {
+                for (j, r) in refs.iter().enumerate() {
+                    ui.add(egui::Image::new((r.tex.id(), fit(&r.tex, if large { vec2(80., 80.) } else { vec2(45., 45.) })))).on_hover_text(&r.label);
+                    if ui.small_button("×").on_hover_text(crate::i18n::station("移除参考图")).clicked() {
+                        remove = Some(j)
+                    }
+                }
+            });
+            if let Some(i) = remove {
+                refs.remove(i);
+            }
+        }
+    }
+    fn add_reference(&mut self, ui: &Ui, large: bool, reply: ImageInput) {
+        let refs = if large { &mut self.studio_reference } else { &mut self.reference };
         match reply {
-            Ok(Some((label, pic))) if self.reference.len() < 8 => match pixels::png(&pic) {
-                Ok(data) => self.reference.push(Reference {
+            Ok(Some((label, pic))) if refs.len() < 8 => match pixels::png(&pic) {
+                Ok(data) => refs.push(Reference {
                     label,
                     tex: pixels::texture(ui.ctx(), "Reference", &image::imageops::thumbnail(&pic, 100, 100)),
                     bytes: Arc::new(data),
@@ -92,39 +179,57 @@ impl Desk {
             Err(e) => self.message = e,
             _ => {}
         }
-        if !self.reference.is_empty() {
-            let mut remove = None;
-            ui.horizontal_wrapped(|ui| {
-                for (j, r) in self.reference.iter().enumerate() {
-                    ui.add(egui::Image::new((r.tex.id(), fit(&r.tex, vec2(45., 45.))))).on_hover_text(&r.label);
-                    if ui.small_button("×").on_hover_text("移除参考图").clicked() {
-                        remove = Some(j)
-                    }
-                }
-            });
-            if let Some(i) = remove {
-                self.reference.remove(i);
-            }
-        }
     }
-    fn range(&mut self, app: &PhotocraftApp, ui: &mut Ui) {
+    fn output_options(&mut self, ui:&mut Ui){
+        ui.menu_button(crate::i18n::station("返图设置"),|ui|{
+            ui.checkbox(&mut self.range.align,crate::i18n::station("按边缘细节自动对齐"));
+            ui.checkbox(&mut self.range.smart,crate::i18n::station("转为智能对象"));
+            ui.add_enabled_ui(self.range.smart,|ui|{
+                ui.add(egui::Slider::new(&mut self.range.blur,0..=32).text(crate::i18n::station("高斯模糊 px")));
+                ui.add(egui::Slider::new(&mut self.range.usm,0..=200).text(crate::i18n::station("USM 锐化 %")));
+            });
+        });
+    }
+    fn range(&mut self, app: &mut PhotocraftApp, ui: &mut Ui, inline_refs:bool) {
         let Some(st) = app.session.active() else {
-            ui.weak("打开图像或创建文档");
+            ui.weak(crate::i18n::station("打开图像或创建文档"));
             return;
         };
         let prev = self.range;
         let Ok(a) = Area::from_doc(&st.doc, self.range) else {
-            ui.weak("选区在画布外");
+            ui.weak(crate::i18n::station("选区在画布外"));
             return;
         };
         ui.horizontal_wrapped(|ui| {
-            ui.strong(if st.doc.selection.is_some() { "当前选区" } else { "全图" });
-            if ui.small_button("刷新").clicked() {
+            ui.strong(if self.preview.pinned() { "生成前选区" } else if st.doc.selection.is_some() { crate::i18n::station("当前选区") } else { crate::i18n::station("全图") });
+            if ui.small_button(crate::i18n::station("刷新")).on_hover_text("使用当前可见画面更新预览和下次发牌的底图").clicked() {
                 self.preview = Default::default();
             }
         });
         self.preview.ensure(ui.ctx(), st.doc.clone(), st.revision, a);
-        if self.preview.draw(ui, vec2(ui.available_width().max(50.), 115.), a) {
+        let side_expand = inline_refs && st.doc.selection.is_some();
+        if side_expand {
+            ui.horizontal_top(|ui| {
+                let room = ui.available_width() - ui.spacing().item_spacing.x;
+                let controls = (room * 0.44).clamp(78., 126.);
+                if self.preview.draw(ui, vec2((room - controls).max(42.), 115.), a) {
+                    self.large = true;
+                }
+                ui.vertical(|ui| {
+                    ui.set_width(controls);
+                    ui.spacing_mut().item_spacing.y = 2.;
+                    ui.strong(crate::i18n::station("选区扩展"));
+                    for (index, label) in ["无", "小", "大"].into_iter().enumerate() {
+                        let button = Button::new(crate::i18n::station(label)).selected(self.range.expand == index as u8);
+                        if ui.add_sized([controls, 23.], button).clicked() {
+                            self.range.expand = index as u8;
+                        }
+                    }
+                    ui.small(format!("{} × {} px", a.edit.width(), a.edit.height()))
+                        .on_hover_text(crate::i18n::station("扩展后"));
+                });
+            });
+        } else if self.preview.draw(ui, vec2(ui.available_width().max(50.), 115.), a) {
             self.large = true;
         }
         ui.small(format!(
@@ -133,21 +238,46 @@ impl Desk {
             a.selected.height(),
             f64::from(a.selected.width()) * f64::from(a.selected.height()) / 1_000_000.
         ));
+        if inline_refs { self.references(app,ui); }
+        let Some(st) = app.session.active() else {return};
         if st.doc.selection.is_some() {
-            ui.strong("选区扩展");
-            row(ui, &["无", "小", "大"], &mut self.range.expand);
-            ui.small(format!("扩展后 {} × {} px", a.edit.width(), a.edit.height()));
-            ui.strong("参考选区周围像素");
-            row(ui, &["无", "小", "大", "全图"], &mut self.range.context);
-            ui.small(format!("参考区域 {} × {} px", a.input.width(), a.input.height()));
+            if !side_expand {
+                ui.strong(crate::i18n::station("选区扩展"));
+                row(ui, &[crate::i18n::station("无"), crate::i18n::station("小"), crate::i18n::station("大")], &mut self.range.expand);
+                ui.small(format!("{} {} × {} px",crate::i18n::station("扩展后"), a.edit.width(), a.edit.height()));
+            }
+            ui.strong(crate::i18n::station("参考选区周围像素"));
+            row(ui, &[crate::i18n::station("无"), crate::i18n::station("小"), crate::i18n::station("大"), crate::i18n::station("全图")], &mut self.range.context);
+            ui.small(format!("{} {} × {} px",crate::i18n::station("参考区域"), a.input.width(), a.input.height()));
         }
         ui.spacing_mut().slider_width = (ui.available_width() - 99.).max(42.);
-        for (label, v) in [("边缘融合", &mut self.range.edge), ("深度融合", &mut self.range.deep)] {
+        for (label, v) in [(crate::i18n::station("边缘融合"), &mut self.range.edge), (crate::i18n::station("深度融合"), &mut self.range.deep)] {
             ui.horizontal_wrapped(|ui| {
                 ui.label(label);
-                ui.add(egui::Slider::new(v, 0..=100).show_value(false));
+                let (rect,r)=ui.allocate_exact_size(vec2(ui.spacing().slider_width,22.),egui::Sense::click_and_drag());
+                if (r.is_pointer_button_down_on() || r.clicked() || r.dragged()) && let Some(pos)=r.interact_pointer_pos(){
+                    *v=(((pos.x-rect.left()-7.)/(rect.width()-14.)).clamp(0.,1.)*100.).round() as u8;
+                    ui.ctx().request_repaint();
+                }
+                let y=rect.center().y;
+                let left=egui::pos2(rect.left()+7.,y);
+                let knob=left+vec2((rect.width()-14.)*f32::from(*v)/100.,0.);
+                ui.painter().line_segment([left,egui::pos2(rect.right()-7.,y)],egui::Stroke::new(5.,ui.visuals().widgets.inactive.bg_fill));
+                ui.painter().line_segment([left,knob],egui::Stroke::new(5.,ui.visuals().selection.bg_fill));
+                ui.painter().circle(knob,7.,ui.visuals().widgets.hovered.bg_fill,egui::Stroke::new(1.,ui.visuals().text_color()));
                 ui.small(format!("{}%", *v));
             });
+        }
+        if (prev.edge, prev.deep) != (self.range.edge, self.range.deep)
+            && let Some(id) = st.active_layer
+            && let Some(task) = self.jobs.iter().find(|t| t.draft.target == Some(st.doc.id.0) && t.placed.contains(&id))
+            && let Some(area) = task.draft.area
+            && area.canvas == st.doc.bounds()
+        {
+            let mask = area.mask(task.draft.selection.as_ref(), self.range);
+            if let Err(e) = mask.and_then(|m| pixels::update_blend(app, id, m)) {
+                self.message = e;
+            }
         }
         if prev != self.range {
             ui.ctx().request_repaint();
@@ -162,67 +292,102 @@ impl Desk {
         }
     }
     fn image(&mut self, app: &mut PhotocraftApp, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.strong("模型");
-            if ui.button("配置").clicked() {
-                jump(app, "studioAccounts")
-            }
-            if ui.button("任务").clicked() {
-                jump(app, "studioTasks")
-            }
-        });
-        for i in 0..8 {
-            let s = &mut self.seats[i];
-            if s.image == (self.mode == 5) || i >= 3 && !s.enabled && s.base.is_empty() {
-                continue;
-            }
-            let label = s.title(i);
-            if ui.checkbox(&mut s.enabled, &label).on_hover_text(&s.model).changed() {
-                self.persist()
-            }
+        if self.mode>=5 {self.mode=1;}
+        if ui.button(crate::i18n::station("API 配置")).clicked() {
+            jump(app, "studioAccounts");
         }
-        ui.menu_button("更多模型…", |ui| {
-            for i in 0..8 {
-                let s = &mut self.seats[i];
-                if s.image == (self.mode == 5) {
-                    continue;
+        let visible:Vec<_>=(0..8).filter(|&i|self.seats[i].image && self.configured(i)).collect();
+        if visible.is_empty(){ui.weak("请在 API 配置中添加密钥");}
+        for row in visible.chunks(2) {
+            ui.columns(2,|cols|{
+                for (col,&i) in cols.iter_mut().zip(row){
+                    let s=&mut self.seats[i];
+                    let title = s.title(i);
+                    let changed = col.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.;
+                        let width = (ui.available_width() - 24.).max(32.);
+                        // add_sized centers the whole checkbox, shifting the tick with the name length.
+                        let check = ui.allocate_ui_with_layout(
+                            egui::vec2(width, 23.), egui::Layout::left_to_right(egui::Align::Center), |cell| {
+                                cell.set_min_width(width);
+                                cell.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                                cell.checkbox(&mut s.enabled, title.clone())
+                            },
+                        ).inner;
+                        let enabled_changed = check.on_hover_text(format!("{title} · {}", s.model)).changed();
+                        let before = s.model.clone();
+                        let (rect, arrow) = ui.allocate_exact_size(egui::vec2(22., 23.), Sense::click());
+                        let popup = arrow.id.with("model_choices");
+                        let open = egui::Popup::is_id_open(ui.ctx(), popup);
+                        let visuals = ui.style().interact_selectable(&arrow, open);
+                        if open || arrow.hovered() || arrow.has_focus() || arrow.is_pointer_button_down_on() {
+                            ui.painter().rect_filled(rect.shrink(1.), 4., visuals.bg_fill);
+                        }
+                        let c = rect.center();
+                        let dy = if open { -2. } else { 2. };
+                        ui.painter().add(egui::Shape::line(vec![
+                            pos2(c.x - 4., c.y - dy / 2.),
+                            pos2(c.x, c.y + dy),
+                            pos2(c.x + 4., c.y - dy / 2.),
+                        ], Stroke::new(1.6, visuals.fg_stroke.color)));
+                        let hint = format!("切换模型 · {title} · {}", s.model);
+                        arrow.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, arrow.enabled(), &hint));
+                        let arrow = arrow.on_hover_text(hint);
+                        egui::Popup::menu(&arrow).id(popup).show(|ui| {
+                            let mut choices = vec![before.as_str()];
+                            for id in &s.alternatives {
+                                if !id.is_empty() && !choices.contains(&id.as_str()) { choices.push(id); }
+                            }
+                            ui.strong(&title);
+                            egui::ScrollArea::vertical().max_height(300.).show(ui, |ui| {
+                                for id in choices {
+                                    if ui.selectable_label(s.model == id, id).clicked() {
+                                        s.model = id.to_owned();
+                                        ui.close();
+                                    }
+                                }
+                            });
+                            if s.alternatives.is_empty() { ui.weak("在 API 配置中添加备选模型"); }
+                        });
+                        enabled_changed || before != s.model
+                    }).inner;
+                    if changed { self.persist(); }
                 }
-                let label = s.title(i);
-                if ui.checkbox(&mut s.enabled, &label).changed() {
-                    self.persist()
-                }
-            }
-        });
+            });
+        }
+        let selected:Vec<_>=visible.into_iter().filter(|&i|self.seats[i].enabled).collect();
         ui.separator();
         let w = (ui.available_width() / 3. - 4.).max(31.);
         for y in 0..2 {
             ui.horizontal(|ui| {
                 for j in 0..3 {
                     let i = y * 3 + j;
-                    if ui.add_sized([w, 24.], Button::new(MODES[i]).selected(self.mode == i)).clicked() {
+                    if i==5 {continue;}
+                    if ui.add_sized([w, 24.], Button::new(crate::i18n::station(MODES[i])).selected(self.mode == i)).clicked() {
                         self.mode = i;
                     }
                 }
             });
         }
         let hint = match self.mode {
-            1 => "描述想要的修改。有选区时，留空即移除选区内容并补全背景。",
-            2 => "描述想生成的画面",
-            3 => "描述向外延伸的背景",
-            4 => "生成横向排列的连续四帧分镜",
+            1 => crate::i18n::station("描述想要的修改。有选区时，留空即移除选区内容并补全背景。"),
+            2 => crate::i18n::station("描述想生成的画面"),
+            3 => crate::i18n::station("描述向外延伸的背景"),
+            4 => crate::i18n::station("生成横向排列的连续四帧分镜"),
             _ => "想了解这张图片的哪些细节？",
         };
         if self.mode != 0 {
             prompt_field(ui, &mut self.prompt, 3, hint);
         }
-        if self.mode != 2 {
-            self.range(app, ui)
+        if self.mode != 2 && app.session.active().is_some() {
+            self.range(app, ui, true);
+        } else {
+            self.references(app,ui);
         }
         if self.mode != 5 {
-            self.references(app, ui);
-            let active = self.selected();
+            let active = selected.clone();
             if let Some(&idx) = active.first() {
-                ui.strong("生成数量");
+                ui.strong(crate::i18n::station("生成数量"));
                 let mut n = self.seats[idx].quantity - 1;
                 row(ui, &["1", "2", "3", "4"], &mut n);
                 if n + 1 != self.seats[idx].quantity {
@@ -233,47 +398,59 @@ impl Desk {
                 }
             }
             ui.horizontal_wrapped(|ui| {
-                ui.label("目标");
-                let a = ui.selectable_value(&mut self.range.candidate, false, "新建图层").changed();
-                let b = ui.selectable_value(&mut self.range.candidate, true, "候选图库").changed();
+                ui.label(crate::i18n::station("目标"));
+                let a = ui.selectable_value(&mut self.range.candidate, false, crate::i18n::station("新建图层")).changed();
+                let b = ui.selectable_value(&mut self.range.candidate, true, crate::i18n::station("候选图库")).changed();
                 if a || b {
                     self.persist()
                 }
             });
         }
-        let selected = if self.mode == 5 { (0..8).filter(|i| !self.seats[*i].image && self.seats[*i].enabled).collect() } else { self.selected() };
+
+        ui.weak(crate::i18n::station("生成将按服务商标准计费"));
         let multi = self.mode != 5 && selected.len() > 1;
-        let text = if multi { format!("{}  ·  AI发牌手 ({})", MODES[self.mode], selected.len()) } else { MODES[self.mode].into() };
+        let text = if multi { format!("{}  ·  {} ({})", crate::i18n::station(MODES[self.mode]),crate::i18n::station("AI发牌手"),selected.len()) } else { crate::i18n::station(MODES[self.mode]).into() };
         if ui.add_sized([ui.available_width(), 31.], chrome::primary(&text, crate::theme::Tokens::get(ui.ctx()).dark)).clicked() {
             if multi {
-                self.flip();
                 jump(app, "studioDeal");
             } else if let Err(e) = self.submit(app, selected, false) {
                 self.message = e;
             }
         }
-        self.history(app, ui, true);
+        self.history(app, ui, true, false);
     }
-    fn history(&mut self, app: &mut PhotocraftApp, ui: &mut Ui, one: bool) {
+    fn history(&mut self, app: &mut PhotocraftApp, ui: &mut Ui, one: bool, studio: bool) {
         let target = app.session.active().map(|st| st.doc.id.0);
         let mut preview = None;
-        let mut replay = None;
+        let mut replay = None; let mut clear=None;
+        let count = self.jobs.iter().filter(|t| t.draft.studio_batch.is_some() == studio).count();
         if !one {
             ui.horizontal_wrapped(|ui| {
-                ui.strong(format!("本次会话 · {} 个任务", self.jobs.len()));
-                if ui.button("候选图库").clicked() {
-                    jump(app, "studioCreate")
+                ui.strong(format!("{} · {}",crate::i18n::station("本次会话"), count));
+                if !studio && ui.button(crate::i18n::station("候选图库")).clicked() {
+                    open(&config().join("Candidates"))
                 }
             });
-            if self.jobs.is_empty() {
-                ui.weak("提交后可在这里查看结果、恢复选区或再次提交。");
+            if count == 0 {
+                ui.weak(crate::i18n::station("提交后可在这里查看结果、恢复选区或再次提交。"));
             }
         }
-        for task in self.jobs.iter_mut().filter(|t| !one || t.draft.target == target).take(if one { 1 } else { 48 }) {
+        let batch = self.studio_batch;
+        for task in self.jobs.iter_mut().filter(|t| {
+            if studio { t.draft.studio_batch.is_some() && (!one || t.draft.studio_batch == Some(batch)) }
+            else { t.draft.studio_batch.is_none() && (!one || t.draft.target == target) }
+        }).take(if one && !studio { 1 } else { 48 }) {
             egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.strong(format!("#{}   {}   {}", task.id, task.draft.seat.title(task.draft.index), task.submitted));
+                let seat = &task.draft.seat;
+                let model = seat.model.strip_prefix("gpt-image-").unwrap_or(&seat.model);
+                ui.horizontal_wrapped(|ui|{
+                    ui.strong(format!("#{}  {}",task.id,seat.title(task.draft.index)));
+                    ui.label(model).on_hover_text(&seat.model);
+                    ui.small(&task.submitted);
+                });
                 ui.label(&task.result);
                 ui.small(task.summary());
+                if !task.images.is_empty() {ui.strong(task.cost.as_deref().unwrap_or("本次按服务商标准计费"));}
                 if !one {
                     ui.add(egui::Label::new(&task.draft.prompt).truncate()).on_hover_text(&task.draft.prompt);
                 }
@@ -285,18 +462,22 @@ impl Desk {
                             if ui.add(Button::image((tex.id(), fit(tex, vec2(78., 58.))))).clicked() {
                                 preview = Some(p.clone());
                             }
-                        } else if ui.button("预览").clicked() {
+                        } else if ui.button(crate::i18n::station("预览")).clicked() {
                             preview = Some(p.clone());
                         }
                     }
                     if task.busy() {
-                        if ui.button("停止").clicked() {
+                        if ui.button(crate::i18n::station("停止")).clicked() {
                             task.cancel()
                         }
-                    } else if ui.button("再试").clicked() {
+                    } else if ui.button(crate::i18n::station("再试")).clicked() {
                         replay = Some(task.draft.clone());
                     }
-                    if target.is_some() && target == task.draft.target && ui.button("恢复").on_hover_text("载入当时的选区、参考范围与提示词").clicked()
+                    if studio && ui.button("复用提示词").clicked() {
+                        self.studio_prompt.clone_from(&task.draft.prompt);
+                        self.studio_history = false;
+                    }
+                    if target.is_some() && target == task.draft.target && ui.button(crate::i18n::station("恢复")).on_hover_text("载入当时的选区、参考范围与提示词").clicked()
                     {
                         self.prompt = task.draft.prompt.clone();
                         self.range = task.draft.range;
@@ -309,17 +490,55 @@ impl Desk {
                             self.message = e;
                         }
                     }
-                    if task.success && task.images.is_empty() && ui.button("复制").clicked() {
+                    if !one && !task.busy() && !task.ready {
+                        ui.menu_button(crate::i18n::station("清理…"),|ui|{
+                            if ui.button(crate::i18n::station("仅移除任务记录")).clicked(){clear=Some((task.id,vec![]));ui.close();}
+                            if target.is_some() && target==task.draft.target && !task.placed.is_empty() && ui.button(crate::i18n::station("同时删除该任务生成的图层")).clicked(){
+                                clear=Some((task.id,task.placed.clone()));ui.close();}
+                        });
+                    }
+                    if task.success && task.images.is_empty() && ui.button(crate::i18n::station("复制")).clicked() {
                         ui.ctx().copy_text(task.result.clone());
                     }
                 });
             });
         }
+        if let Some((id,ids))=clear {
+            if !ids.is_empty() && let Err(e)=app.session.edit("删除返图",move|doc,active|{
+                for id in ids {if doc.layer(id).is_some_and(|l|!l.is_group()){doc.remove(id);if *active==Some(id){*active=None;}}}
+                Ok(())
+            }){self.message=e.to_string();return;}
+            self.jobs.retain(|t|t.id!=id);
+        }
         if let Some(p) = preview {
             self.enlarge(ui.ctx(), &p)
         }
         if let Some(draft) = replay {
-            self.queue.push(draft);
+            if self.queue.len() + self.jobs.iter().filter(|j| j.busy()).count() >= 8 {
+                self.message = "最多同时运行八个模型".into();
+            } else {
+                self.queue.push(draft);
+            }
+        }
+    }
+    pub(in super::super) fn creator_window(&mut self,app:&mut PhotocraftApp,ctx:&egui::Context){
+        let id=egui::ViewportId::from_hash_of("station-creator");
+        let builder=egui::ViewportBuilder::default().with_title(crate::i18n::station("AI 创作台")).with_inner_size(vec2(980.,680.)).with_resizable(true);
+        let builder=at_tool(ctx,"studioCreate",builder,vec2(980.,680.));
+        let mut embedded=false;
+        let shown=ctx.try_show_viewport_immediate(id,builder,|ui,class|{
+            if class==egui::ViewportClass::EmbeddedWindow{embedded=true;return;}
+            if close_requested(ui) {
+                app.delivery.creator_open = false;
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+                return;
+            }
+            egui::CentralPanel::default().show(ui,|ui|self.panel(app,ui,"studioCreate"));
+        });
+        if embedded || shown.is_none(){
+            let mut open=true;
+            egui::Window::new(crate::i18n::station("AI 创作台")).open(&mut open).default_size(vec2(980.,680.)).show(ctx,|ui|self.panel(app,ui,"studioCreate"));
+            app.delivery.creator_open &= open && !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         }
     }
     fn create(&mut self, app: &mut PhotocraftApp, ui: &mut Ui, h: f32) {
@@ -328,15 +547,37 @@ impl Desk {
             self.gallery_loaded = true;
         }
         ui.horizontal_wrapped(|ui| {
-            ui.heading("AI 创作台");
-            if ui.button("API 配置").clicked() {
-                jump(app, "studioAccounts")
+            app.delivery.workspace.creator_icon(ui);
+            ui.heading(crate::i18n::station("AI 创作台"));self.output_options(ui);
+            if ui.selectable_label(!self.studio_history && !app.delivery.accounts_open, crate::i18n::station("开始创作")).clicked() {
+                self.studio_history = false;
+                app.delivery.accounts_open = false;
             }
-            if ui.button("任务").clicked() {
-                jump(app, "studioTasks")
+            if ui.selectable_label(app.delivery.accounts_open, crate::i18n::station("API 配置")).clicked() {
+                self.studio_history = false;
+                app.delivery.accounts_open = true;
+            }
+            if ui.selectable_label(self.studio_history, crate::i18n::station("任务")).clicked() {
+                app.delivery.accounts_open = false;
+                self.studio_history = true;
             }
         });
         ui.separator();
+        if self.studio_history {
+            self.history(app,ui,false,true);
+            return;
+        }
+        if app.delivery.accounts_open{
+            ui.add_space(10.);
+            ui.vertical_centered(|ui|{
+                ui.set_max_width(740.);
+                egui::Frame::group(ui.style()).inner_margin(12.).show(ui,|ui|{
+                    ui.spacing_mut().item_spacing=vec2(10.,5.);
+                    self.accounts(ui);
+                });
+            });
+            return;
+        }
         if ui.available_width() < 570. {
             self.composer(app, ui);
             ui.separator();
@@ -356,99 +597,152 @@ impl Desk {
         }
     }
     fn composer(&mut self, app: &mut PhotocraftApp, ui: &mut Ui) {
-        let list = self.selected();
-        let text = match list.len() {
-            0 => "选择模型".into(),
-            1 => self.seats[list[0]].title(list[0]),
-            _ => format!("已选 {} 个模型", list.len()),
-        };
+        let count: usize = self.studio_models.iter().map(Vec::len).sum();
+        let caption = if count == 0 { crate::i18n::station("选择模型").to_owned() }
+            else { format!("{} · {count}", crate::i18n::station("已选模型")) };
+        let mut modified = false;
         egui::ComboBox::from_id_salt("studio-provider")
             .width(ui.available_width())
-            .selected_text(text)
+            .selected_text(caption)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show_ui(ui, |ui| {
-                ui.spacing_mut().interact_size.y = 28.;
-                for i in 0..8 {
-                    let s = &mut self.seats[i];
-                    if !s.image {
-                        continue;
-                    }
-                    let label = s.title(i);
-                    if ui.checkbox(&mut s.enabled, label).changed() {
-                        self.persist();
-                    }
+                for (i, seat) in self.seats.iter().enumerate() {
+                    if !seat.image || !seat.valid() { continue; }
+                    let chosen = &mut self.studio_models[i];
+                    ui.push_id(i, |ui| {
+                        ui.strong(seat.title(i));
+                        let mut choices = vec![seat.model.clone()];
+                        for model in seat.alternatives.iter().chain(chosen.iter()) {
+                            if !choices.contains(model) { choices.push(model.clone()); }
+                        }
+                        for model in choices.into_iter().filter(|m| !m.trim().is_empty()) {
+                            let mut on = chosen.contains(&model);
+                            if ui.checkbox(&mut on, &model).changed() {
+                                if on { chosen.push(model); } else { chosen.retain(|m| m != &model); }
+                                modified = true;
+                            }
+                        }
+                    });
                 }
             });
-        for i in list {
+        for i in self.selected() {
             let t = self.picture(ui.ctx(), self.seats[i].role);
-            let s = &mut self.seats[i];
-            let label = s.title(i);
-            let mut modified = false;
+            let seat = &mut self.seats[i];
+            let models = &mut self.studio_models[i];
             ui.push_id(i, |ui| {
                 egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
                         if let Some(t) = t {
                             ui.add(egui::Image::new((t.id(), vec2(23., 23.))).corner_radius(12.));
                         }
-                        modified |= ui.checkbox(&mut s.enabled, RichText::new(label).strong()).changed();
+                        ui.strong(seat.title(i));
                     });
-                    modified |= model(ui, s, i);
-                })
+                    models.retain(|model| {
+                        let mut on = true;
+                        modified |= ui.checkbox(&mut on, model.as_str()).changed();
+                        on
+                    });
+                    if seat.protocol == 0 && models.iter().any(|m| m.starts_with("gpt-image")) {
+                        for (name, choice, labels) in [
+                            ("尺寸", &mut seat.create_size, ["自动","1024×1024","1536×1024","1024×1536"]),
+                            ("画质", &mut seat.create_quality, ["自动","低","中","高"]),
+                        ] {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(name);
+                                for (index, label) in labels.iter().enumerate() {
+                                    modified |= ui.selectable_value(choice, index as u8, *label).changed();
+                                }
+                            });
+                        }
+                    }
+                });
             });
-            if modified {
-                self.persist();
-            }
         }
-        ui.strong("提示词");
-        prompt_field(ui, &mut self.studio_prompt, 6, "描述主体、场景、光线与画面比例…");
-        ui.checkbox(&mut self.studio_ref, "使用当前画面或选区作为输入");
-        self.references(app, ui);
-        let mut n = self.selected().first().map_or(0, |&i| self.seats[i].quantity - 1);
+        if modified { self.persist(); }
+        #[cfg(target_os = "macos")]
+        let mut requested_paste = None;
+        #[cfg(not(target_os = "macos"))]
+        let requested_paste = None;
+        ui.horizontal(|ui| {
+            ui.strong(crate::i18n::station("提示词"));
+            #[cfg(target_os = "macos")]
+            if ui.button(crate::i18n::station("粘贴")).clicked() {
+                if let Some(value) = prompt_clipboard() {
+                    requested_paste = Some(value);
+                } else { self.message = "剪贴板中没有文字".into(); }
+            }
+            let zh = crate::i18n::current().code().starts_with("zh");
+            ui.menu_button(if zh { "提示词库" } else { "Prompt library" }, |ui| {
+                for &(cn,en,items) in super::prompt::LIBRARY {
+                    ui.menu_button(if zh {cn} else {en}, |ui| {
+                        for &(name,label,phrase,english) in items {
+                            let value = if zh { phrase } else { english };
+                            if ui.button(if zh {name} else {label}).on_hover_text(value).clicked() {
+                                if !self.studio_prompt.is_empty() { self.studio_prompt.push(' '); }
+                                self.studio_prompt.push_str(value);
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+            });
+        });
+        prompt_field_with_paste(ui, &mut self.studio_prompt, 6, crate::i18n::station("描述主体、场景、光线与画面比例…"), requested_paste);
+        ui.checkbox(&mut self.studio_ref, crate::i18n::station("使用当前画面或选区作为输入"));
+        self.creator_references(app, ui);
+        let mut n = self.studio_quantity.saturating_sub(1);
         let was = n;
-        ui.strong("每个模型生成数量");
+        ui.strong(crate::i18n::station("每个模型生成数量"));
         row(ui, &["1", "2", "3", "4"], &mut n);
         if was != n {
-            for i in self.selected() {
-                self.seats[i].quantity = n + 1;
-            }
+            self.studio_quantity = n + 1;
             self.persist();
         }
-        if ui.add_sized([ui.available_width(), 33.], chrome::primary("生成", crate::theme::Tokens::get(ui.ctx()).dark)).clicked()
+        ui.weak(crate::i18n::station("生成将按服务商标准计费"));
+        if ui.add_sized([ui.available_width(), 33.], chrome::primary(crate::i18n::station("生成"), crate::theme::Tokens::get(ui.ctx()).dark)).clicked()
             && let Err(e) = self.submit(app, self.selected(), true)
         {
             self.message = e;
         }
-        self.history(app, ui, true);
+        self.history(app, ui, true, true);
     }
     fn candidates(&mut self, app: &mut PhotocraftApp, ui: &mut Ui, h: f32) {
         ui.horizontal_wrapped(|ui| {
-            ui.strong("候选图库");
-            if ui.button("刷新").clicked() {
+            ui.strong(crate::i18n::station("候选图库"));
+            if ui.button(crate::i18n::station("刷新")).clicked() {
                 self.gallery(ui.ctx())
             }
-            if ui.button("文件夹").clicked() {
-                let p = config().join("Candidates");
+            if ui.button(crate::i18n::station("文件夹")).clicked() {
+                let p = config().join("StudioCandidates");
                 if std::fs::create_dir_all(&p).is_ok() {
                     open(&p)
                 }
             }
         });
+        self.manage(app,ui);
         if let Some((p, t)) = self.picked.and_then(|i| self.gallery.get(i)).cloned() {
             let size = vec2(ui.available_width().max(40.), (h - 167.).max(145.));
             let (r, response) = ui.allocate_exact_size(size, Sense::click());
             ui.painter().rect_filled(r, 6., ui.visuals().extreme_bg_color);
+            let t = self.gallery_texture(ui.ctx(), &p, size).unwrap_or(t);
             paint(ui, &t, Rect::from_center_size(r.center(), fit(&t, size - vec2(12., 12.))));
-            if response.on_hover_text("查看大图").clicked() {
+            if response.on_hover_text(crate::i18n::station("查看大图")).clicked() {
                 self.enlarge(ui.ctx(), &p);
             }
             ui.horizontal_wrapped(|ui| {
-                if ui.button("打开为文档").clicked() {
+                if ui.button(crate::i18n::station("导出 PNG")).clicked()
+                    && let Some(path) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name(p.with_extension("png").file_name().unwrap_or_default().to_string_lossy()).save_file() {
+                    self.message = image::open(&p).and_then(|img| img.save_with_format(&path, image::ImageFormat::Png))
+                        .err().map_or_else(String::new, |e|e.to_string());
+                }
+                if ui.button(crate::i18n::station("打开为文档")).clicked() {
                     self.message = app.open_path(&p.to_string_lossy()).err().unwrap_or_default();
                 }
-                if ui.add_enabled(app.session.active().is_some(), Button::new("置入当前文档")).clicked() {
+                if ui.add_enabled(app.session.active().is_some(), Button::new(crate::i18n::station("置入当前文档"))).clicked() {
                     self.message = app.run("file.placeEmbedded", json!({"path":p})).err().unwrap_or_default();
                 }
-                if ui.button("预览").clicked() {
+                if ui.button(crate::i18n::station("预览")).clicked() {
                     self.enlarge(ui.ctx(), &p)
                 }
             });
@@ -456,9 +750,12 @@ impl Desk {
                 ui.horizontal(|ui| {
                     for (i, (path, tex)) in self.gallery.iter().enumerate() {
                         let r = ui
-                            .add(Button::image((tex.id(), fit(tex, vec2(74., 68.)))).selected(self.picked == Some(i)))
+                            .add(Button::image((tex.id(), fit(tex, vec2(74., 68.)))).selected(self.chosen.contains(path)||(self.chosen.is_empty()&&self.picked==Some(i))))
                             .on_hover_text(path.file_name().unwrap_or_default().to_string_lossy());
                         if r.clicked() {
+                            if ui.input(|i|i.modifiers.command||i.modifiers.ctrl){
+                                if self.chosen.contains(path){self.chosen.retain(|p|p!=path);}else{self.chosen.push(path.clone());}
+                            }else{self.chosen.clear();}
                             self.picked = Some(i);
                         }
                     }
@@ -466,291 +763,464 @@ impl Desk {
             });
         } else {
             ui.add_space(25.);
-            ui.centered_and_justified(|ui| ui.weak("生成的图片会显示在这里"));
+            ui.centered_and_justified(|ui| ui.weak(crate::i18n::station("生成的图片会显示在这里")));
         }
     }
     pub(in super::super) fn dealer_window(&mut self, app:&mut PhotocraftApp, ctx:&egui::Context) {
-        let limit=ctx.input(|i| i.viewport().monitor_size).unwrap_or_else(||ctx.content_rect().size());
-        let width=1120_f32.min(limit.x*0.96);
-        let cap=(limit.y-90.).max(280.);
-        let id=egui::ViewportId::from_hash_of("station-dealer");
-        let key=egui::Id::unique("station-dealer-height");
-        let height=ctx.data(|d|d.get_temp::<f32>(key)).unwrap_or(530.).min(cap);
-        let builder=egui::ViewportBuilder::default().with_title("AI发牌手").with_resizable(false)
-            .with_inner_size(vec2(width,height));
+        self.load();
+        let id = egui::ViewportId::from_hash_of("station-dealer");
+        let opening = app.delivery.dealer_size.is_none();
+        if opening {
+            self.intro = Some(DealerIntro {
+                demo: !self.demo_seen,
+                elapsed: 0.,
+                last_frame: std::time::Instant::now(),
+            });
+            self.demo_seen = true;
+            self.flip();
+        }
+        let count = self.slots.min(self.seats.iter().filter(|s| s.dealer_image()).count()).max(1);
+        let cols = dealer_columns(count);
+        let monitor = ctx.input(|i| i.viewport().monitor_size).unwrap_or_else(|| ctx.content_rect().size());
+        // Resize only on seat changes, never in response to scroll measurements.
+        // Budget the natural grid height plus the header, a compact composer and actions.
+        let height = match count {
+            1 => 610.,
+            2 => 650.,
+            3 => 650.,
+            4 => 542., // 1120 × 570 including the Mac title bar, with a ~140 pt composer.
+            5 | 6 => 852.,
+            _ => 796.,
+        };
+        let width = [0., 730., 790., 935., 1120.][cols];
+        let size = vec2(width, height).min(vec2(monitor.x * 0.96, (monitor.y - 90.).max(280.)));
+        let resize = app.delivery.dealer_size.replace(size).is_some_and(|old| old != size);
+        let builder = egui::ViewportBuilder::default()
+            .with_title(crate::i18n::station("AI发牌手"))
+            .with_resizable(true)
+            .with_min_inner_size(size.min(vec2(640., 420.)))
+            .with_inner_size(size);
+        let builder=at_tool(ctx,"studioDeal",builder,size);
         let selection = app.session.active().map(|st| (st.doc.id.0, st.doc.selection.as_ref().map(|mask| mask.generation())));
         let drawing = ctx.input(|i| i.pointer.any_down()) || crate::canvas::tools::in_gesture(app);
         let focus = app.delivery.dealer_selection.update(selection, drawing) && !app.dialog_open();
-        if focus { self.preview = Default::default(); }
+
         let mut embedded=false;
         let shown=ctx.try_show_viewport_immediate(id,builder,|ui,class| {
             if class==egui::ViewportClass::EmbeddedWindow { embedded=true; return; }
-            if ui.input(|i|i.viewport().close_requested()) {
-                app.delivery.dealer_open=false;
+            if resize {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+            }
+            if (self.large || self.zoom.is_some()) && crate::window_keys::take_escape(ui.ctx()) {
+                self.large = false;
+                self.zoom = None;
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            } else if close_requested(ui) {
+                app.delivery.dealer_open = false;
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
                 return;
             }
-            if focus {
+            if focus && !ui.input(|i| i.focused || i.pointer.any_down()) {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
             }
             egui::CentralPanel::default().show(ui, |ui| {
-                let margin=ui.ctx().content_rect().height()-ui.available_height();
-                let out=egui::ScrollArea::vertical().auto_shrink([false,true]).show(ui,|ui|{
+                if self.dealer_accounts {
+                    self.dealer_settings(app, ui);
+                    return;
+                }
+                let height = (ui.available_height()-if ui.available_width()<440. {74.} else {40.}).max(1.);
+                egui::ScrollArea::vertical().max_height(height).auto_shrink([false, false]).show(ui,|ui|{
                     ui.spacing_mut().item_spacing=vec2(5.,5.);
                     ui.spacing_mut().interact_size.y=23.;
                     self.sync(app);
                     self.dealer(app,ui, height);
                     if !self.message.is_empty() { ui.label(&self.message); }
                 });
-                let desired=(out.content_size.y+margin+4.).ceil().min(cap);
-                if (desired-height).abs()>2. {
-                    ctx.data_mut(|d|d.insert_temp(key,desired));
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(width,desired)));
-                    ctx.request_repaint();
-                }
+                if !self.dealer_accounts {self.dealer_footer(app,ui);}
             });
         });
         if embedded || shown.is_none() {
             let mut open=true;
-            let result = egui::Window::new("AI发牌手").open(&mut open).resizable(false).default_width(width).max_height(cap).vscroll(true)
-                .show(ctx,|ui|self.dealer(app,ui,height));
+            let result = egui::Window::new(crate::i18n::station("AI发牌手")).open(&mut open).default_size(size).vscroll(true)
+                .show(ctx,|ui| if self.dealer_accounts { self.dealer_settings(app, ui) } else { self.dealer(app,ui,size.y) });
             if focus && let Some(win) = result { ctx.move_to_top(win.response.layer_id); }
-            app.delivery.dealer_open &= open;
+            app.delivery.dealer_open &= open && !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         }
     }
-    fn dealer(&mut self, app: &mut PhotocraftApp, ui: &mut Ui, _h: f32) {
+    fn dealer_settings(&mut self, app: &mut PhotocraftApp, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            if ui.button("‹ 返回发牌手").clicked() {
+                self.dealer_accounts = false;
+                ui.ctx().request_repaint();
+            }
+            ui.heading(crate::i18n::station("API 配置"));
+        });
+        ui.separator();
+        self.panel(app, ui, "studioAccounts");
+    }
+    fn dealer(&mut self, app: &mut PhotocraftApp, ui: &mut Ui, height: f32) {
+        // A cold viewport may take longer to present than the entire flip.
+        // Advance once per rendered deck and never skip over a face on a slow frame.
+        if let Some(intro) = self.intro.as_mut() {
+            let now = std::time::Instant::now();
+            intro.elapsed += (now - intro.last_frame).as_secs_f32().min(1. / 30.);
+            intro.last_frame = now;
+            if intro.elapsed >= (if intro.demo { 1.32 } else { 0.36 }) {
+                self.intro = None;
+            } else {
+                ui.ctx().request_repaint();
+            }
+        }
+        let dealer_top = ui.next_widget_position().y;
         let full = ui.available_width();
         let mut changed = false;
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             app.delivery.workspace.dealer_icon(ui);
-            ui.label(RichText::new("AI发牌手").size(18.).strong());
-            if full > 940. { ui.weak(workspace::DEALER_HINT); }
-            for slots in [4, 6, 8] {
-                if ui.selectable_value(&mut self.slots, slots, format!("{slots} 席")).changed() {
-                    changed = true;
-                    for &i in &self.order[slots..] {
-                        if self.seats[i].image {
-                            self.seats[i].enabled = false;
+            ui.label(RichText::new(crate::i18n::station("AI发牌手")).size(18.).strong());
+            // Lay out from the trailing edge, reserving the controls before the hint.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true), |ui| {
+                if ui.button(crate::i18n::station("任务")).clicked() {
+                    jump(app, "studioTasks")
+                }
+                if ui.button(crate::i18n::station("API 配置")).clicked() {
+                    self.dealer_accounts = true;
+                    ui.ctx().request_repaint()
+                }
+                self.output_options(ui);
+                if ![4, 6, 8].contains(&self.slots) {
+                    ui.weak(format!("{} {}", self.slots, crate::i18n::station("席")));
+                }
+                for slots in [8, 6, 4] {
+                    if ui.selectable_value(&mut self.slots, slots, format!("{slots} {}",crate::i18n::station("席"))).changed() {
+                        changed = true;
+                        for &i in &self.order[slots..] {
+                            if self.seats[i].image {
+                                self.seats[i].enabled = false;
+                            }
                         }
                     }
                 }
-            }
-            ui.menu_button("卡牌主题", |ui| {
-                for (i, label) in ["星夜", "青瓷", "琥珀"].iter().enumerate() {
-                    if ui.selectable_value(&mut self.style, i, *label).clicked() {
-                        changed = true;
-                        ui.close();
-                    }
+                if full > 940. {
+                    ui.add(egui::Label::new(RichText::new(workspace::hint("studioDeal")).weak()).truncate());
                 }
             });
-            if ui.button("API 配置").clicked() {
-                jump(app, "studioAccounts")
-            }
-            if ui.button("任务").clicked() {
-                jump(app, "studioTasks")
-            }
         });
         if changed {
             self.persist()
         }
         if full <= 940. { ui.weak(workspace::DEALER_HINT); }
-        ui.separator();
-        // Reserve the prompt, reference toolbar and submit row before sizing
-        // two rows of seats. Small docks still scroll instead of clipping actions.
-        let high = if self.slots == 4 { ((full - 220.) / 4. * 1.46).clamp(300., 414.) } else { 510. };
+
         let left = full > 610.;
         let side = if left { 207. } else { 0. };
+        let w = (full - side - 13.).max(141.);
+        let mut action = None;
+        let visible: Vec<_> = self.order.iter().enumerate().filter(|(_,i)| self.seats[**i].dealer_image()).take(self.slots).map(|(n,_)| n).collect();
+        let standard = dealer_columns(visible.len());
+        // Keep the controls usable on small displays. Extra rows scroll with the window.
+        let cols = standard.min(((w - 8.) / 184.).floor().max(1.) as usize);
+        let rows = visible.len().div_ceil(cols).max(1);
+        let gap = (w / cols as f32 * 0.045).clamp(8., 14.);
+        let gaps_x = gap * (cols - 1) as f32;
+        let gaps_y = gap * (rows - 1) as f32;
+        let max_tile = ((height - 180. - gaps_y - 8.) / rows as f32 / 1.4).clamp(174., 288.);
+        let tile = ((w - gaps_x - 8.) / cols as f32).min(max_tile);
+        let th = tile * 1.4;
+        let grid = th * rows as f32 + gaps_y;
+        let high = grid + 8.;
         if !left {
-            self.range(app, ui);
+            self.range(app, ui,false);
         }
         ui.horizontal_top(|ui| {
             let row_height = if left {
                 ui.allocate_ui_with_layout(vec2(side, high), Layout::top_down(Align::Min), |ui| {
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.set_min_height((high - 16.).max(180.));
-                        self.range(app, ui);
-                    });
+                    self.range(app,ui,false);
                 }).response.rect.height().max(high)
             } else { high };
-            let w = (full - side - 13.).max(141.);
-            let standard = if self.slots == 6 { 3 } else { 4 };
-            let cols = ((w / 171.).floor() as usize).clamp(1, standard);
-            let tile = (w / cols as f32 - 8.).clamp(146., 281.);
-            let th = if self.slots == 4 { (tile * 1.46).clamp(267., high) } else { (high - 5.) * 0.5 };
-            let rows = self.slots.div_ceil(cols);
-            let grid = th * rows as f32 + ui.spacing().item_spacing.y * rows.saturating_sub(1) as f32;
             ui.allocate_ui_with_layout(vec2(w, row_height), Layout::top_down(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = gap;
                 ui.add_space(((row_height - grid) * 0.5).max(0.));
                 for r in 0..rows {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 7.;
-                        ui.add_space(((w - (tile + 7.) * cols as f32) * 0.5).max(0.));
+                        ui.spacing_mut().item_spacing.x = gap;
+                        ui.add_space(((w - tile * cols as f32 - gaps_x) * 0.5).max(0.));
                         for j in 0..cols {
                             let n = r * cols + j;
-                            if n < self.slots {
-                                ui.push_id(n, |ui| self.card(app, ui, n, vec2(tile, th)));
+                            if let Some(&n) = visible.get(n) {
+                                let id = self.order[n];
+                                if let Some(edit) = ui.push_id(id, |ui| self.card(app, ui, n, vec2(tile, th), visible.len())).inner {
+                                    action = Some(edit);
+                                }
                             }
                         }
                     });
                 }
             });
         });
-        ui.separator();
-        let lines = (self.prompt.chars().count() / 65 + self.prompt.lines().count()).clamp(4, 10);
+        if let Some(edit) = action {
+            match edit {
+                CardAction::Move(from, to) => move_card(&mut self.order, from, to),
+                CardAction::Remove(n) => {
+                    self.seats[self.order[n]].enabled = false;
+                    move_card(&mut self.order, n, visible[visible.len()-1]);
+                    self.slots = visible.len()-1;
+                }
+            }
+            self.persist();
+            ui.ctx().request_repaint();
+            ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+            return;
+        }
+        // Reserve just the action row and status. The outer scroll area handles short windows.
+        let status = if self.message.is_empty() { 0. } else { 24. };
+        let remaining = height - (ui.next_widget_position().y - dealer_top) - 10. - status;
         if full >= 640. {
+            // The initial viewport budgets a compact composer. Manual resizing can use the entire remainder.
+            let field_height = remaining.max(92.);
             ui.horizontal_top(|ui| {
-                ui.allocate_ui_with_layout(vec2(263., 80.), Layout::top_down(Align::Min), |ui| self.references(app, ui));
-                prompt_field(ui, &mut self.prompt, lines, "输入提示词，有选区时留空即移除选区内容。");
+                ui.allocate_ui_with_layout(vec2(263., field_height), Layout::top_down(Align::Min), |ui| {
+                    egui::Frame::group(ui.style()).inner_margin(6.).show(ui, |ui| {
+                        ui.set_width(249.);
+                        ui.set_height(field_height - 14.);
+                        egui::ScrollArea::vertical().id_salt("dealer-references").auto_shrink([false,false])
+                            .show(ui, |ui| self.reference_contents(app, ui, false));
+                    });
+                });
+                prompt_sized(ui, &mut self.prompt, 5, crate::i18n::station("输入提示词，有选区时留空即移除选区内容。"), None, Some(field_height));
             });
         } else {
             self.references(app, ui);
-            prompt_field(ui, &mut self.prompt, lines, "提示词");
+            let available = height - (ui.next_widget_position().y - dealer_top) - 56. - status;
+            prompt_sized(ui, &mut self.prompt, 5, crate::i18n::station("提示词"), None, Some(available.max(92.)));
         }
+    }
+    fn dealer_footer(&mut self,app:&mut PhotocraftApp,ui:&mut Ui){
+        let full=ui.available_width();
+        let visible:Vec<_>=self.order.iter().enumerate().filter(|(_,i)|self.seats[**i].dealer_image()).take(self.slots).map(|(n,_)|n).collect();
         ui.horizontal_wrapped(|ui| {
             if full > 640. {
-                ui.add_space((full * 0.5 - 153.).max(0.));
+                ui.add_space((full * 0.5 - 125.).max(0.));
             }
             if self.mode == 5 {
                 self.mode = 1;
             }
-            egui::ComboBox::from_id_salt("mode").selected_text(MODES[self.mode]).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("mode").selected_text(crate::i18n::station(MODES[self.mode])).show_ui(ui, |ui| {
                 for (i, &label) in MODES.iter().take(5).enumerate() {
-                    ui.selectable_value(&mut self.mode, i, label);
+                    ui.selectable_value(&mut self.mode, i,crate::i18n::station(label));
                 }
             });
-            if ui.button("关闭").clicked() {
+            if ui.button(crate::i18n::station("关闭")).clicked() {
                 workspace::toggle(app, "studioDeal");
             }
-            if self.jobs.iter().any(Task::busy) && ui.button("全部停止").clicked() {
+            if self.jobs.iter().any(|t| t.draft.studio_batch.is_none() && t.busy()) && ui.button(crate::i18n::station("全部停止")).clicked() {
                 for t in &mut self.jobs {
-                    if t.busy() {
+                    if t.draft.studio_batch.is_none() && t.busy() {
                         t.cancel();
                     }
                 }
             }
-            if ui.add(chrome::primary("发牌", crate::theme::Tokens::get(ui.ctx()).dark)).clicked() {
-                let list = self.order[..self.slots].iter().copied().filter(|&i| self.seats[i].image && self.seats[i].enabled).collect();
+            if ui.add(chrome::primary(crate::i18n::station("发牌"), crate::theme::Tokens::get(ui.ctx()).dark)).clicked() {
+                let list = visible.iter().map(|&n| self.order[n]).filter(|&i| self.seats[i].enabled).collect();
                 if let Err(e) = self.submit(app, list, false) {
                     self.message = e;
                 }
             }
         });
     }
-    fn card(&mut self, app: &mut PhotocraftApp, ui: &mut Ui, n: usize, size: egui::Vec2) {
+    fn card(&mut self, app: &mut PhotocraftApp, ui: &mut Ui, n: usize, size: egui::Vec2, count: usize) -> Option<CardAction> {
+        let mut action = None;
         let i = self.order[n];
         let role = self.seats[i].role;
-        let portrait = self.picture(ui.ctx(), role);
+        let (brand, frame, avatar) = roles::front(role);
         let name = self.seats[i].title(i);
-        let front = self.seats[i].enabled && self.seats[i].image;
-        let (r, resp) = ui.allocate_exact_size(size, Sense::click());
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("翻牌 · {name}")));
-        let teal = Color32::from_rgb(78, 211, 183);
-        let gold = Color32::from_rgb(245, 187, 114);
-        let lilac = Color32::from_rgb(177, 161, 251);
-        let accent = match self.style {
-            1 => teal,
-            2 => gold,
-            _ => [lilac, gold, teal, Color32::from_rgb(239, 152, 187)][i % 4],
+        let face = egui::Id::unique(("station-card-face", i));
+        let (slot, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            resp.dnd_set_drag_payload(DealerDrag(n));
+        }
+        let now = ui.input(|i| i.time);
+        if resp.is_pointer_button_down_on() || resp.secondary_clicked() {
+            self.intro = None;
+        }
+        // Only animate the face. The demo must not change which models will run.
+        let selected = self.seats[i].enabled;
+        let normal = ui.ctx().animate_bool_with_time(face.with("flip"), selected, 0.32);
+        let phase = match &self.intro {
+            Some(intro) if selected => (intro.elapsed / 0.36).min(1.),
+            Some(intro) if intro.demo => (intro.elapsed.min(1.32 - intro.elapsed) / 0.36).clamp(0., 1.),
+            _ => normal,
         };
-        // PhotoCraft palettes can be light while egui retains its OS dark-mode flag.
-        // Derive both surfaces and foregrounds from the active app theme.
-        let palette = crate::theme::Tokens::get(ui.ctx());
-        let dark = palette.dark;
-        let base = if dark { palette.card } else { Color32::WHITE };
+        let front = phase >= 0.5;
+        let mut shift=vec2(0.,0.);
+        let mut glow=0.;
+        if let Some(task)=self.jobs.iter().find(|t|t.draft.studio_batch.is_none() && t.draft.index==i){
+            let key=resp.id.with(("result",task.id));
+            if task.busy(){ui.ctx().data_mut(|d|d.insert_temp(key,now));}
+            else if !task.result.starts_with("已停止") && let Some(end)=ui.ctx().data(|d|d.get_temp::<f64>(key)){
+                let progress=((now-end)/0.65).clamp(0.,1.) as f32;
+                if progress<1.{
+                    ui.ctx().request_repaint();
+                    let wave=(progress*std::f32::consts::PI).sin();
+                    if task.success {glow=wave;}else{shift=vec2((progress*30.).sin()*4.*wave,10.*wave);}
+                }
+            }
+        }
+        let width = (phase * std::f32::consts::PI).cos().abs();
+        let r = Rect::from_center_size(slot.center() + shift, vec2((size.x * width).max(1.), size.y));
+        let radius = (size.x * 0.08).round() as u8;
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("翻牌 · {name}")));
+        let dark = crate::theme::Tokens::get(ui.ctx()).dark;
+        let (night, paper, jewel, enamel) = ornament::face_colors(brand);
+        let rgb = |c: u32| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
+        let accent = rgb(if dark { jewel } else { enamel });
         let tint = |v: u8| Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), v);
-        let bg = base;
-        let accent = if dark { accent } else { accent.gamma_multiply(0.74) };
-        let accent = if dark { accent } else { Color32::from_rgb(accent.r(), accent.g(), accent.b()) };
-        ui.painter().rect_filled(r, 10., bg);
+        let bg = rgb(if dark { night } else { paper });
+        let body = r.shrink2(r.size() * 0.065);
         if front {
-            let p = ui.painter_at(r);
-            p.rect_filled(r, 10., tint(if dark { 34 } else { 23 }));
-            let head = Rect::from_min_max(r.min, r.right_top() + vec2(0., 48.));
-            p.rect_filled(head, 9., tint(if dark { 24 } else { 33 }));
-            p.hline((r.left() + 10.)..=(r.right() - 10.), r.top() + 48., Stroke::new(1., tint(85)));
-            p.rect_stroke(r.shrink(4.), 7., Stroke::new(0.8, tint(115)), egui::StrokeKind::Inside);
+            ui.painter().rect_filled(body, radius, bg);
+            if let Some(t) = self.face_texture(ui.ctx(), 200 + role, frame) {
+                ornament::draw(ui, brand, &t, slot, body, width);
+            }
         }
         let mut changed = false;
         let mut retry = None;
         let mut path = None;
         if !front {
-            if let Some(t) = &portrait {
-                let rect = r.shrink(3.);
-                let scale = (rect.width() / t.size_vec2().x).max(rect.height() / t.size_vec2().y);
-                ui.painter_at(rect).image(t.id(), Rect::from_center_size(rect.center(), t.size_vec2() * scale), uv(), Color32::WHITE);
+            if let Some(t) = self.picture(ui.ctx(), role) {
+                paint(ui, &t, body);
             }
-            let label = Rect::from_min_max(r.left_bottom() + vec2(7., -39.), r.right_bottom() - vec2(7., 7.));
-            ui.painter().rect_filled(label, 6., Color32::from_black_alpha(175));
-            ui.painter_at(label).text(label.center(), egui::Align2::CENTER_CENTER, &name, egui::TextStyle::Button.resolve(ui.style()), Color32::WHITE);
             if resp.clicked() {
                 if self.seats[i].image {
                     self.seats[i].enabled = true;
                     changed = true;
                 } else {
                     self.switch_account(i);
-                    jump(app, "studioAccounts")
+                    self.dealer_accounts = true;
+                ui.ctx().request_repaint()
                 }
             }
-        } else {
-            let mut content = ui.new_child(egui::UiBuilder::new().id_salt(("card", i)).max_rect(r.shrink(11.)).layout(Layout::top_down(Align::Min)));
-            content.set_clip_rect(ui.clip_rect().intersect(r.shrink(5.)));
-            let compact = size.y < 267.;
+        } else if r.width() > 10. {
+            // Keep widget layout stable while the visible area expands.
+            let inset = if brand == "qwen" { 0.145 } else { 0.108 };
+            let inner = slot.translate(shift).shrink2(vec2(size.x * inset, size.y * 0.11));
+            let mut content = ui.new_child(egui::UiBuilder::new().id_salt(("card", i)).max_rect(inner).layout(Layout::top_down(Align::Min)));
+            content.set_clip_rect(ui.clip_rect().intersect(inner).intersect(body));
+            content.multiply_opacity(width);
+            let compact = size.y < 320.;
             content.spacing_mut().item_spacing = vec2(3., if compact { 2. } else { 4. });
             content.spacing_mut().button_padding.x = 3.;
-            content.visuals_mut().selection.bg_fill = accent;
-            content.visuals_mut().selection.stroke = Stroke::new(1.75, if dark { Color32::BLACK } else { Color32::WHITE });
+            content.spacing_mut().combo_width = 48.;
+            content.spacing_mut().text_edit_width = 48.;
+            // Keep controls local to this card, including hover and pressed states.
+            let ink = rgb(if dark { paper } else { night });
+            let shade = |amount: f32| {
+                let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount) as u8;
+                Color32::from_rgb(mix(bg.r(), accent.r()), mix(bg.g(), accent.g()), mix(bg.b(), accent.b()))
+            };
+            let v = content.visuals_mut();
+            v.override_text_color = Some(ink);
+            v.extreme_bg_color = shade(0.10);
+            v.text_edit_bg_color = Some(shade(0.10));
+            v.selection.bg_fill = accent;
+            v.selection.stroke = Stroke::new(1.5, bg);
+            let w = &mut v.widgets;
+            for (state, fill, line) in [
+                (&mut w.inactive, 0.10, 0.36),
+                (&mut w.hovered, 0.19, 0.78),
+                (&mut w.active, 0.26, 1.0),
+                (&mut w.open, 0.20, 0.85),
+            ] {
+                state.bg_fill = shade(fill);
+                state.weak_bg_fill = state.bg_fill;
+                state.bg_stroke = Stroke::new(1., shade(line));
+                state.fg_stroke.color = ink;
+            }
+            let icon = self.face_texture(ui.ctx(), 300 + role, avatar);
+            let diameter = (size.x * 0.145).clamp(20., 41.);
             let s = &mut self.seats[i];
             content.horizontal(|ui| {
-                changed |= ui.checkbox(&mut s.enabled, "").on_hover_text("翻回卡背").changed();
-                ui.add_sized([(ui.available_width() - 38.).max(8.), 24.], egui::Label::new(RichText::new(&name).strong()).truncate()).on_hover_text(&name);
-                if let Some(t) = portrait {
-                    ui.add(egui::Image::new((t.id(), vec2(31., 31.))).uv(Rect::from_min_max(pos2(0., 0.), pos2(1., 0.73))).corner_radius(16.));
+                ui.set_height(diameter);
+                let (bar, _) = ui.allocate_exact_size(vec2(3., 14.), Sense::hover());
+                ui.painter().rect_filled(bar, 1., accent);
+                ui.add_space(3.);
+                let title_width = (ui.available_width() - diameter - 3.).max(8.);
+                ui.allocate_ui_with_layout(vec2(title_width, diameter), Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_width(title_width);
+                    ui.add(egui::Label::new(RichText::new(&name).strong().color(ink)).truncate()).on_hover_text(&name);
+                });
+                if let Some(t) = icon {
+                    ui.add(egui::Image::new((t.id(), vec2(diameter, diameter))).corner_radius((diameter / 2.).ceil() as u8));
                 }
             });
-            content.add_space(6.);
-            changed |= model(&mut content, s, i);
+            content.horizontal(|ui| {
+                let (hit, check) = ui.allocate_exact_size(vec2(21., 22.), Sense::click());
+                let mut check = check.on_hover_text(crate::i18n::station("勾选后参与发牌"));
+                if check.clicked() {
+                    s.enabled = !s.enabled;
+                    check.mark_changed();
+                    changed = true;
+                }
+                check.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), s.enabled, &name));
+                let center = hit.center();
+                let box_rect = Rect::from_center_size(center, vec2(15., 15.));
+                let hot = check.hovered() || check.has_focus();
+                if s.enabled {
+                    ui.painter().rect_filled(box_rect, 3., if hot { shade(0.82) } else { accent });
+                    ui.painter().add(egui::Shape::line(vec![center + vec2(-4.,0.), center + vec2(-1.,3.), center + vec2(4.,-3.)], Stroke::new(1.8, bg)));
+                } else {
+                    ui.painter().rect_filled(box_rect, 3., shade(0.08));
+                    ui.painter().rect_stroke(box_rect, 3., Stroke::new(1.2, if hot { accent } else { shade(0.58) }), egui::StrokeKind::Inside);
+                }
+                changed |= model(ui, s, i);
+            });
             if !compact {
-                content.small("生成数量");
+                content.small(crate::i18n::station("生成数量"));
             }
             let mut val = s.quantity - 1;
-            row(&mut content, &["1", "2", "3", "4"], &mut val);
+            // The model field can expand a horizontal row beyond a narrow eight-seat card.
+            // Lay out the quantity buttons against the original card bounds.
+            let controls = Rect::from_min_size(content.next_widget_position(), vec2(inner.width(), 24.));
+            content.scope_builder(egui::UiBuilder::new().max_rect(controls), |ui| {
+                let cell = ((controls.width() - 9.) / 4.).max(12.);
+                ui.horizontal(|ui| {
+                    for n in 0..4 {
+                        let label = RichText::new((n + 1).to_string()).color(if n == val { bg } else { ink });
+                        let mut button = Button::new(label).selected(n == val);
+                        if n == val {
+                            button = button.fill(accent).stroke(Stroke::new(1., accent));
+                        }
+                        if ui.add_sized([cell, 24.], button).clicked() {
+                            val = n;
+                        }
+                    }
+                });
+            });
             if val + 1 != s.quantity {
                 s.quantity = val + 1;
                 changed = true;
             }
-            if let Some(t) = self.jobs.iter_mut().find(|t| t.draft.index == i) {
-                content.add(egui::Label::new(RichText::new(t.summary()).small()).truncate()).on_hover_text(format!("{} · {}", t.submitted, t.summary()));
+            if let Some(t) = self.jobs.iter_mut().find(|t| t.draft.studio_batch.is_none() && t.draft.index == i) {
+                content.add(egui::Label::new(RichText::new(if t.images.is_empty(){t.summary()}else{format!("{} · {:.1} 秒",t.cost.as_deref().unwrap_or("按服务商计费"),t.seconds)}).small()).truncate()).on_hover_text(format!("{} · {}", t.submitted, t.summary()));
                 content.add(egui::Label::new(&t.result).truncate()).on_hover_text(&t.result);
                 if t.busy() {
                     content.horizontal(|ui| {
                         ui.spinner();
-                        if ui.button("停止接收").clicked() {
+                        if ui.button(crate::i18n::station("取消任务")).clicked() {
                             t.cancel()
                         }
                     });
-                } else if compact {
-                    let height = (content.available_height() - 10.).clamp(24., 72.);
-                    content.horizontal(|ui| {
-                        if let Some(tex) = &t.thumbnail {
-                            let space = vec2((ui.available_width() - 78.).max(32.), height);
-                            if ui.add(Button::image((tex.id(), fit(tex, space)))).on_hover_text("查看大图").clicked() {
-                                path = t.images.first().cloned();
-                            }
-                        }
-                        if ui.button("再次提交").clicked() {
-                            retry = Some(i);
-                        }
-                    });
                 } else {
+                    let area = content.available_rect_before_wrap();
+                    let retry_rect = egui::Rect::from_center_size(
+                        area.center_bottom()-vec2(0.,16.),vec2(area.width().min(104.),25.));
                     if let Some(tex) = &t.thumbnail {
-                        let space = vec2(content.available_width() - 8., (content.available_height() - 39.).max(24.));
-                        if content.add(Button::image((tex.id(), fit(tex, space)))).clicked() {
-                            path = t.images.first().cloned();
+                        let mut preview=area.shrink(4.);
+                        preview.max.y=retry_rect.top()-5.;
+                        if preview.is_positive() && content.put(preview, Button::image((tex.id(),fit(tex,preview.size())))).on_hover_text(crate::i18n::station("查看大图")).clicked(){
+                            path=t.images.first().cloned();
                         }
                     }
-                    if content.button("再次提交").clicked() {
-                        retry = Some(i);
-                    }
+                    if content.put(retry_rect,Button::new(crate::i18n::station("再次提交"))).clicked(){retry=Some(i);}
                 }
             } else {
                 let rect = content.available_rect_before_wrap().shrink(2.);
@@ -770,32 +1240,39 @@ impl Desk {
                     p.text(
                         center + vec2(0., 14.),
                         egui::Align2::CENTER_CENTER,
-                        if self.prompt.is_empty() { "等待提示词" } else { "就绪" },
+                        if self.prompt.is_empty() { crate::i18n::station("等待提示词") } else { "就绪" },
                         egui::TextStyle::Body.resolve(content.style()),
-                        palette.text,
+                        ink,
                     );
                 }
             }
         }
-        let border = if resp.hovered() { 3. } else { 1.6 };
-        ui.painter().rect_stroke(r, 10., Stroke::new(border, accent), egui::StrokeKind::Inside);
-        for p in [r.center_top() + vec2(0., 2.), r.center_bottom() - vec2(0., 2.)] {
-            ui.painter().add(egui::Shape::convex_polygon(vec![p - vec2(7., 0.), p - vec2(0., 4.), p + vec2(7., 0.), p + vec2(0., 4.)], accent, Stroke::NONE));
+        if front && resp.clicked() {
+            self.seats[i].enabled = !self.seats[i].enabled;
+            changed = true;
         }
-        resp.context_menu(|ui| {
-            ui.menu_button("替换卡面", |ui| {
-                for (j, (label, _)) in roles::PORTRAITS.iter().enumerate() {
-                    if ui.selectable_value(&mut self.seats[i].role, j, *label).clicked() {
-                        changed = true;
-                        ui.close();
-                    }
+        if front && glow > 0. {
+            ui.painter().rect_filled(body, radius, accent.gamma_multiply(0.12 * glow));
+        }
+        if let Some(drag) = resp.dnd_hover_payload::<DealerDrag>() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            if drag.0 != n {
+                ui.painter().rect_stroke(slot, 8., Stroke::new(2., ui.visuals().hyperlink_color), egui::StrokeKind::Inside);
+                if resp.dnd_release_payload::<DealerDrag>().is_some() {
+                    action = Some(CardAction::Move(drag.0, n));
                 }
-            });
-            ui.menu_button("替换模型", |ui| {
+            }
+        }
+        if i == 3 && resp.secondary_clicked() {
+            self.rename_card = None;
+        }
+        egui::Popup::context_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            ui.menu_button(crate::i18n::station("替换模型"), |ui| {
                 for j in 0..8 {
-                    if self.seats[j].image && j != i && ui.button(self.seats[j].title(j)).clicked() {
+                    if self.seats[j].dealer_image() && j != i && ui.button(self.seats[j].title(j)).clicked() {
                         if let Some(k) = self.order.iter().position(|&v| v == j) {
                             self.order.swap(n, k);
+                            self.seats[j].role = Seat::preset(j).role;
                             self.seats[j].enabled = true;
                             if k >= self.slots {
                                 self.seats[i].enabled = false;
@@ -806,14 +1283,55 @@ impl Desk {
                     }
                 }
             });
-            if ui.button("配置账户").clicked() {
+            ui.menu_button(crate::i18n::station("替换卡面"), |ui| {
+                for j in roles::card_face_order() {
+                    let Some(label) = roles::image_label(j) else { continue };
+                    let item = ui.selectable_value(&mut self.seats[i].role, j, label);
+                    if item.on_hover_ui(|ui| {
+                        if let Some(tex) = self.picture(ui.ctx(), j) {
+                            ui.image((tex.id(), egui::vec2(120., 168.)));
+                        }
+                    }).clicked() {
+                        changed = true;
+                        ui.close();
+                    }
+                }
+            });
+            if i == 3 {
+                let zh = crate::i18n::current().code().starts_with("zh");
+                if let Some(text) = self.rename_card.as_mut() {
+                    let edit = ui.add(egui::TextEdit::singleline(text).char_limit(32).desired_width(166.));
+                    if edit.gained_focus() { ui.ctx().request_repaint(); }
+                    let enter = edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    if ui.button(if zh { "保存名称" } else { "Save name" }).clicked() || enter {
+                        self.seats[i].card_alias = text.trim().to_owned();
+                        self.rename_card = None;
+                        changed = true;
+                        ui.close();
+                    } else if ui.button(if zh { crate::i18n::station("取消") } else { "Cancel" }).clicked() {
+                        self.rename_card = None;
+                        ui.close();
+                    }
+                } else if ui.button(if zh { "重命名" } else { "Rename" }).clicked() {
+                    self.rename_card = Some(self.seats[i].title(i));
+                    ui.ctx().request_repaint();
+                }
+                ui.separator();
+            }
+            if ui.button(crate::i18n::station("配置账户")).clicked() {
                 self.switch_account(i);
-                jump(app, "studioAccounts");
+                self.dealer_accounts = true;
+                ui.ctx().request_repaint();
                 ui.close();
             }
-            if ui.button("翻回卡背").clicked() {
+            if ui.button(crate::i18n::station("翻回卡背")).clicked() {
                 self.seats[i].enabled = false;
                 changed = true;
+                ui.close();
+            }
+            ui.separator();
+            if ui.add_enabled(count > 1, Button::new(crate::i18n::station("删除模型"))).clicked() {
+                action = Some(CardAction::Remove(n));
                 ui.close();
             }
         });
@@ -828,6 +1346,7 @@ impl Desk {
         {
             self.message = e;
         }
+        action
     }
     pub(in super::super) fn close_preview(&mut self, raw: &mut egui::RawInput) -> bool {
         if self.zoom.is_none() && !self.large {
@@ -855,11 +1374,11 @@ impl Desk {
             {
                 self.preview.ensure(ctx, st.doc.clone(), st.revision, area);
                 let mut keep = true;
-                preview_surface(ctx, "选区预览", size, &mut keep, |ui| {
+                preview_surface(ctx, crate::i18n::station("选区预览"), size, &mut keep, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label("实线   原选区");
-                        ui.label("点线   扩展外框");
-                        ui.label("虚线   参考范围");
+                        ui.label(crate::i18n::station("实线   原选区"));
+                        ui.label(crate::i18n::station("点线   扩展外框"));
+                        ui.label(crate::i18n::station("虚线   参考范围"));
                     });
                     if self.preview.draw(ui, ui.available_size().max(vec2(80., 80.)), area) {
                         self.large = false;
@@ -870,21 +1389,28 @@ impl Desk {
                 self.large = false
             }
         }
+        let position = self.zoom.as_ref().and_then(|p| p.path.as_ref())
+            .and_then(|path| self.gallery.iter().position(|(p,_)| p == path));
+        let total = self.gallery.len();
+        let mut step = 0;
         if let Some(p) = &mut self.zoom {
             let mut keep = true;
-            preview_surface(ctx, "生成预览", size, &mut keep, |ui| {
+            preview_surface(ctx, crate::i18n::station("生成预览"), size, &mut keep, |ui| {
                 ui.horizontal_wrapped(|ui| {
+                    if let Some(i) = position {
+                        ui.strong(format!("{} / {}", i+1, total));
+                    }
                     ui.add(egui::Label::new(&p.title).truncate());
-                    if ui.button("适应窗口").clicked() {
+                    if ui.button(crate::i18n::station("适应窗口")).clicked() {
                         p.zoom = 1.;
                         p.pan = egui::Vec2::ZERO;
                     }
                     if let Some(path) = &p.path
-                        && ui.button("打开原图").clicked()
+                        && ui.button(crate::i18n::station("打开原图")).clicked()
                     {
                         open(path);
                     }
-                    ui.small("滚轮缩放 · 拖动平移 · 空格或 Esc 关闭");
+                    ui.small(crate::i18n::station("滚轮缩放 · 拖动平移 · 空格或 Esc 关闭"));
                 });
                 let (r, response) = ui.allocate_exact_size(ui.available_size().max(vec2(80., 80.)), Sense::click_and_drag());
                 if response.hovered() {
@@ -901,12 +1427,40 @@ impl Desk {
                     p.pan = egui::Vec2::ZERO;
                 }
                 ui.painter_at(r).image(p.texture.id(), Rect::from_center_size(r.center() + p.pan, fit(&p.texture, r.size()) * p.zoom), uv(), Color32::WHITE);
+                if position.is_some() && total > 1 {
+                    step = preview_navigation(ui, r);
+                }
             });
             if !keep {
                 self.zoom = None;
+            } else if let Some(i) = position && step != 0 {
+                let next = (i as isize + step).rem_euclid(total as isize) as usize;
+                let path = self.gallery[next].0.clone();
+                self.enlarge(ctx,&path);
+                ctx.request_repaint();
             }
         }
     }
+}
+
+fn preview_navigation(ui: &mut Ui, r: Rect) -> isize {
+    let mut step = ui.input_mut(|i| {
+        if !i.focused { return 0; }
+        if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) { -1 }
+        else if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) { 1 }
+        else { 0 }
+    });
+    for (dir, x, label) in [(-1,r.left()+26.,"上一张"),(1,r.right()-26.,"下一张")] {
+        let c = pos2(x,r.center().y);
+        let hit = ui.interact(Rect::from_center_size(c,vec2(44.,52.)),ui.scope_id().with(("preview-step",dir)),Sense::click())
+            .on_hover_text(crate::i18n::station(label));
+        if hit.clicked() { step = dir; }
+        let bg = if hit.hovered() { ui.visuals().selection.bg_fill } else { Color32::from_black_alpha(156) };
+        ui.painter().circle_filled(c,18.,bg);
+        let dx = dir as f32 * 3.;
+        ui.painter().add(egui::Shape::line(vec![c+vec2(-dx,-7.),c+vec2(dx,0.),c+vec2(-dx,7.)],Stroke::new(2.,Color32::WHITE)));
+    }
+    step
 }
 fn preview_surface(ctx: &egui::Context, title: &str, size: egui::Vec2, keep: &mut bool, mut body: impl FnMut(&mut Ui)) {
     let mut embedded = false;
@@ -920,14 +1474,14 @@ fn preview_surface(ctx: &egui::Context, title: &str, size: egui::Vec2, keep: &mu
             embedded = true;
             return;
         }
-        if ui.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Space)) {
+        if ui.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Space)) || crate::window_keys::take_escape(ui.ctx()) {
             *keep = false;
         }
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.strong(title);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(" ×  关闭 ").clicked() {
+                    if ui.button(crate::i18n::station(" ×  关闭 ")).clicked() {
                         *keep = false;
                     }
                 });
@@ -936,6 +1490,7 @@ fn preview_surface(ctx: &egui::Context, title: &str, size: egui::Vec2, keep: &mu
         });
     });
     if embedded || shown.is_none() {
+        if crate::window_keys::take_escape(ctx) { *keep = false; return; }
         egui::Window::new(title).open(keep).collapsible(false).default_size(size).show(ctx, |ui| body(ui));
     }
     if !*keep {
@@ -945,52 +1500,204 @@ fn preview_surface(ctx: &egui::Context, title: &str, size: egui::Vec2, keep: &mu
 fn uv() -> Rect {
     Rect::from_min_max(pos2(0., 0.), pos2(1., 1.))
 }
-fn paint(ui: &Ui, t: &TextureHandle, r: Rect) {
+pub(super) fn paint(ui: &Ui, t: &TextureHandle, r: Rect) {
     ui.painter().image(t.id(), r, uv(), Color32::WHITE);
 }
 
+#[cfg(target_os = "macos")]
+fn prompt_clipboard() -> Option<String> {
+    arboard::Clipboard::new().ok()?.get_text().ok().filter(|v| !v.is_empty())
+}
+
+// An immediate macOS viewport can receive the raw menu equivalent, a Paste
+// event, or just the release. Only synthesize missing text for the focused field.
+#[cfg(target_os = "macos")]
+fn prompt_paste(ui: &Ui, id: egui::Id, read: impl FnOnce() -> Option<String>) {
+    let state = id.with("prompt-paste-down");
+    let mut down = ui.ctx().data(|d| d.get_temp::<bool>(state).unwrap_or(false));
+    ui.input_mut(|input| {
+        if !input.focused { down = false; return; }
+        let delivered = input.events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
+        let mut requested = false;
+        for event in &input.raw.events {
+            match event {
+                egui::Event::Paste(_) => down = true,
+                egui::Event::Key { key: egui::Key::V, pressed, modifiers, repeat, .. } => {
+                    if modifiers.command && !modifiers.alt && !repeat && (*pressed || !down) { requested = true; }
+                    down = *pressed && modifiers.command;
+                }
+                _ => {}
+            }
+        }
+        if !delivered {
+            let supplied = input.raw.events.iter().find_map(|e| match e {
+                egui::Event::Paste(text) => Some(text.clone()), _ => None,
+            });
+            if let Some(text) = supplied.or_else(|| if requested {read()} else {None}) {
+                input.events.push(egui::Event::Paste(text));
+            }
+        }
+    });
+    ui.ctx().data_mut(|d| d.insert_temp(state, down));
+}
+
 fn prompt_field(ui: &mut Ui, text: &mut String, rows: usize, hint: &str) {
+    prompt_field_with_paste(ui, text, rows, hint, None);
+}
+
+fn prompt_field_with_paste(ui: &mut Ui, text: &mut String, rows: usize, hint: &str, paste: Option<String>) {
+    prompt_sized(ui, text, rows, hint, paste, None);
+}
+
+#[derive(Clone, Default)]
+struct PromptLibrary {
+    items: Vec<String>,
+    error: String,
+}
+
+impl PromptLibrary {
+    fn load() -> Self {
+        let read = |file: &str| -> std::io::Result<Vec<String>> {
+            Ok(serde_json::from_slice(&std::fs::read(config().join(file))?)?)
+        };
+        let mut library = Self::default();
+        let result = if config().join("prompts-v2.json").exists() {
+            read("prompts-v2.json")
+        } else {
+            let mut items = if config().join("prompts.json").exists() { read("prompts.json") } else { Ok(Vec::new()) };
+            if let Ok(list) = &mut items {
+                for text in ["保持原图构图和比例，仅修改选区内容。", "匹配周围光影、色调和纹理，边缘自然融合。", "保留人物五官和自然皮肤质感。"] {
+                    let phrase = crate::i18n::station(text).to_owned();
+                    if !list.contains(&phrase) { list.push(phrase); }
+                }
+            }
+            items
+        };
+        match result {
+            Ok(items) => library.items = items,
+            Err(e) => library.error = e.to_string(),
+        }
+        library
+    }
+
+    fn save(&self) -> std::io::Result<()> {
+        let mut items = Vec::new();
+        for phrase in self.items.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if !items.contains(&phrase) { items.push(phrase); }
+        }
+        std::fs::create_dir_all(config())?;
+        let temp = config().join(format!("prompts-{}.tmp", std::process::id()));
+        std::fs::write(&temp, serde_json::to_vec(&items)?)?;
+        std::fs::rename(temp, config().join("prompts-v2.json"))
+    }
+}
+
+fn manage_prompts(ctx: &egui::Context, id: egui::Id) {
+    let Some(mut library) = ctx.data_mut(|d| d.remove_temp::<PromptLibrary>(id)) else { return };
+    let mut done = false;
+    let mut open=true;
+    egui::Window::new(crate::i18n::station("管理常用提示词")).id(id).open(&mut open).collapsible(false).resizable(false).movable(true).show(ctx, |ui| {
+        ui.set_width((ctx.content_rect().width()-60.).clamp(230.,460.));
+        ui.horizontal(|ui| {
+            ui.label(crate::i18n::station("常用提示词"));
+            if ui.button(crate::i18n::station("＋ 新增")).clicked() {
+                library.items.insert(0, String::new());
+                ui.memory_mut(|m| m.request_focus(id.with(0usize)));
+            }
+        });
+        ui.separator();
+        let mut delete = None;
+        egui::ScrollArea::vertical().max_height((ctx.content_rect().height()*0.55).min(370.)).show(ui, |ui| {
+            if library.items.is_empty() { ui.weak(crate::i18n::station("点击「新增」添加常用提示词")); }
+            for (i, text) in library.items.iter_mut().enumerate() {
+                ui.horizontal_top(|ui| {
+                    let key = id.with(i);
+                    #[cfg(target_os = "macos")]
+                    if ui.memory(|m| m.has_focus(key)) { prompt_paste(ui, key, prompt_clipboard); }
+                    ui.add(egui::TextEdit::multiline(text).id(key).desired_width(ui.available_width()-66.).desired_rows(2).hint_text(crate::i18n::station("输入提示词")));
+                    if ui.button(crate::i18n::station("删除")).clicked() { delete = Some(i); }
+                });
+            }
+        });
+        if let Some(i) = delete { library.items.remove(i); }
+        ui.separator();
+        if !library.error.is_empty() { ui.colored_label(ui.visuals().error_fg_color, &library.error); }
+        ui.horizontal(|ui| {
+            if ui.button(crate::i18n::station("保存")).clicked() {
+                match library.save() {
+                    Ok(()) => done = true,
+                    Err(e) => library.error = e.to_string(),
+                }
+            }
+            done |= ui.button(crate::i18n::station("取消")).clicked();
+            ui.weak(crate::i18n::station("保存时忽略空白和重复项"));
+        });
+    });
+    if !done && open && !ctx.input(|i|i.key_pressed(egui::Key::Escape)) { ctx.data_mut(|d| d.insert_temp(id, library)); }
+}
+
+fn prompt_sized(ui: &mut Ui, text: &mut String, rows: usize, hint: &str, paste: Option<String>, height: Option<f32>) {
     use egui::text::{CCursor, CCursorRange, CharIndex};
     use egui::TextBuffer;
-    let mut field = egui::TextEdit::multiline(text).desired_rows(rows).desired_width(f32::INFINITY).hint_text(hint).show(ui);
+    let mut field = egui::ScrollArea::vertical().max_height(height.unwrap_or(180.)).auto_shrink([false,height.is_none()]).show(ui,|ui| {
+        let id = ui.scope_id().with(("session-prompt", rows));
+        if let Some(value) = paste {
+            ui.memory_mut(|m| m.request_focus(id));
+            ui.input_mut(|i| i.events.push(egui::Event::Paste(value)));
+        }
+        if ui.memory(|m| m.has_focus(id)) {
+            #[cfg(target_os = "macos")]
+            prompt_paste(ui, id, prompt_clipboard);
+            ui.input_mut(|input| {
+                for event in &mut input.events {
+                    if let egui::Event::Paste(value) = event {
+                        let prompt = super::prompt::from_layer(value);
+                        if prompt.len() != value.len() { *value = prompt.to_owned(); }
+                    }
+                }
+            });
+        }
+        let mut edit = egui::TextEdit::multiline(text).id(id).desired_rows(rows.max(5)).desired_width(f32::INFINITY).hint_text(hint);
+        if let Some(h) = height { edit = edit.min_size(vec2(0., h)); }
+        edit.show(ui) }).inner;
+    let manager = field.response.id.with("manage-prompts");
+    manage_prompts(ui.ctx(), manager);
     field.response.context_menu(|ui| {
         let end = CharIndex(text.chars().count());
         let range = field.state.cursor.char_range().map_or(end..end, |r| r.as_sorted_char_range());
-        let path = config().join("prompts.json");
-        let mut saved: Vec<String> = std::fs::read(&path).ok().and_then(|v| serde_json::from_slice(&v).ok()).unwrap_or_default();
+        let mut library = PromptLibrary::load();
         let mut insert = None;
-        ui.menu_button("常用提示词", |ui| {
-            for phrase in saved.iter().map(String::as_str).chain(["保持原图构图和比例，仅修改选区内容。", "匹配周围光影、色调和纹理，边缘自然融合。", "保留人物五官和自然皮肤质感。"]) {
+        ui.menu_button(crate::i18n::station("常用提示词"), |ui| {
+            for phrase in &library.items {
                 if ui.button(phrase.chars().take(30).collect::<String>()).on_hover_text(phrase).clicked() {
                     insert = Some(phrase.to_owned());
                 }
             }
         });
         let phrase = if range.is_empty() { text.as_str() } else { text.char_range(range.clone()) }.trim().to_owned();
-        let mut changed = false;
-        if ui.add_enabled(!phrase.is_empty(), egui::Button::new("将选中或当前内容添加为常用提示词")).clicked() {
-            saved.retain(|s| s != &phrase);
-            saved.insert(0, phrase);
-            changed = true;
-        }
-        if !saved.is_empty() {
-            ui.menu_button("移除常用提示词", |ui| {
-                saved.retain(|s| {
-                    let remove = ui.button(s.chars().take(30).collect::<String>()).on_hover_text(s).clicked();
-                    changed |= remove;
-                    !remove
-                });
-            });
-        }
-        if changed {
-            if let Err(e) = std::fs::create_dir_all(config()).and_then(|_| std::fs::write(path, serde_json::json!(saved).to_string())) {
-                ui.colored_label(ui.visuals().error_fg_color, e.to_string());
-            } else { ui.close(); }
+        if library.error.is_empty() {
+            if ui.button(crate::i18n::station("管理常用提示词…")).clicked() {
+                ui.ctx().data_mut(|d| d.insert_temp(manager, library.clone()));
+                ui.close();
+            }
+            if ui.add_enabled(!phrase.is_empty(), egui::Button::new(crate::i18n::station("将选中或当前内容添加为常用提示词"))).clicked() {
+                library.items.insert(0, phrase);
+                if let Err(e) = library.save() {
+                    ui.colored_label(ui.visuals().error_fg_color, e.to_string());
+                } else { ui.close(); }
+            }
+        } else {
+            ui.colored_label(ui.visuals().error_fg_color, &library.error);
         }
         ui.separator();
-        for (name, cmd) in [("剪切", egui::ViewportCommand::RequestCut), ("复制", egui::ViewportCommand::RequestCopy), ("粘贴", egui::ViewportCommand::RequestPaste)] {
+        for (name, cmd) in [(crate::i18n::station("剪切"), egui::ViewportCommand::RequestCut), (crate::i18n::station("复制"), egui::ViewportCommand::RequestCopy), (crate::i18n::station("粘贴"), egui::ViewportCommand::RequestPaste)] {
             if ui.button(name).clicked() {
                 field.response.request_focus();
+                #[cfg(target_os = "macos")]
+                if matches!(cmd, egui::ViewportCommand::RequestPaste) {
+                    insert = prompt_clipboard().map(|s| super::prompt::from_layer(&s).to_owned());
+                    continue;
+                }
                 ui.ctx().send_viewport_cmd(cmd);
                 ui.close();
             }
@@ -1005,4 +1712,166 @@ fn prompt_field(ui: &mut Ui, text: &mut String, rows: usize, hint: &str) {
             ui.close();
         }
     });
+}
+
+#[test]
+fn creator_reference_files_drop_in_both_themes() {
+    #[derive(Debug)]
+    struct Local(std::path::PathBuf);
+    impl egui::DroppedFile for Local {
+        fn path(&self) -> &std::path::Path { &self.0 }
+        fn bytes(&self) -> Result<Vec<u8>,String> { unreachable!() }
+    }
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(),crate::Services::default());
+    let ctx = app.ctx().clone();
+    let mut desk = Desk::default();
+    let path = std::env::temp_dir().join(format!("pcs drop {}.png",std::process::id()));
+    image::RgbaImage::new(40,25).save(&path).unwrap();
+    for theme in [egui::Visuals::light(), egui::Visuals::dark()] {
+        ctx.set_visuals(theme);
+        let before = desk.studio_reference.len();
+        for step in 0..3 {
+            let mut raw = egui::RawInput::default();
+            raw.events.push(egui::Event::PointerMoved(pos2(105.,85.)));
+            if step == 0 { raw.hovered_files.push(egui::HoveredFile { path: Some(path.clone()), mime:"image/png".into() }); }
+            if step == 1 { for _ in 0..2 { raw.dropped_files.push(Arc::new(Local(path.clone()))); } }
+            let mut output = ctx.run_ui(raw,|ui| {
+                ui.set_width(360.);
+                let rect = desk.creator_references(&mut app,ui);
+                assert!(rect.width() >= 340. && rect.height() >= 120.);
+            });
+            output.textures_delta.clear();
+            assert!(!ctx.tessellate(output.shapes,output.pixels_per_point).is_empty());
+        }
+        assert_eq!(desk.studio_reference.len(),before+2);
+        assert!(app.session.active().is_none());
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn studio_two_models_and_unrelated_image_task() {
+    // Keep preferences and returned files away from the user's actual library.
+    if std::env::var_os("PCS_STUDIO_TEST_CHILD").is_none() {
+        let temp = std::env::temp_dir().join(format!("pcs-studio-test-{}",std::process::id()));
+        std::fs::create_dir(&temp).unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("PHOTOCRAFT_CONFIG_DIR",&temp).env("PCS_STUDIO_TEST_CHILD","1")
+            .arg("studio_two_models_and_unrelated_image_task").arg("--nocapture").status().unwrap();
+        std::fs::remove_dir_all(temp).unwrap();
+        assert!(result.success());
+        return;
+    }
+    use std::io::{Read,Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/v1",listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let mut requests = vec![];
+        for _ in 0..3 {
+            let (mut stream,_) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut req = Vec::new();
+            let mut buf = [0u8;2048];
+            let model = loop {
+                let n = stream.read(&mut buf).unwrap();
+                assert!(n>0);
+                req.extend_from_slice(&buf[..n]);
+                if let Some(pos) = req.windows(4).position(|w|w==b"\r\n\r\n")
+                    && let Ok(v) = serde_json::from_slice::<Value>(&req[pos+4..]) {
+                    break v["model"].as_str().unwrap().to_owned();
+                }
+            };
+            let data = pixels::png(&image::RgbaImage::new(10 + requests.len() as u32,12)).unwrap();
+            let encoded = base64::engine::general_purpose::STANDARD.encode(data);
+            let body = json!({"data":[{"b64_json":encoded}]}).to_string();
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+            requests.push(model);
+        }
+        requests.sort();
+        requests
+    });
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(),crate::Services::default());
+    let ctx = app.ctx().clone();
+    let mut desk = Desk::default();
+    desk.load();
+    desk.seats[0].base = endpoint;
+    desk.seats[0].model = "other".into();
+    desk.session_keys.insert(desk.seats[0].account(0),"fixture".into());
+    desk.studio_models[0] = vec!["first".into(),"second".into()];
+    desk.studio_prompt = "create".into();
+    desk.submit(&mut app,desk.selected(),true).unwrap();
+    desk.mode = 2;
+    desk.prompt = "image tool".into();
+    desk.submit(&mut app,vec![0],false).unwrap();
+    for _ in 0..500 {
+        desk.tick(&mut app,&ctx);
+        if !desk.jobs.iter().any(Task::busy) {break;}
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(desk.jobs.len(),3);
+    for task in &desk.jobs {assert!(task.success,"{}",task.result);}
+    assert_eq!(server.join().unwrap(),["first","other","second"]);
+    assert_eq!(desk.gallery.len(),2);
+    desk.gallery(&ctx);
+    assert_eq!(desk.gallery.len(),2);
+    assert!(desk.gallery.iter().all(|(p,_)|p.parent().unwrap().ends_with("StudioCandidates")));
+    assert_eq!(std::fs::read_dir(config().join("Candidates")).unwrap().count(),1);
+}
+
+#[test]
+fn creator_preview_keys_and_resolution() {
+    let ctx = egui::Context::default();
+    let path = std::env::temp_dir().join(format!("pcs-preview-{}.png",std::process::id()));
+    image::RgbaImage::new(1600,800).save(&path).unwrap();
+    let mut desk = Desk::default();
+    for (key,step,theme) in [(egui::Key::ArrowRight,1,egui::Visuals::light()),(egui::Key::ArrowLeft,-1,egui::Visuals::dark())] {
+        ctx.set_visuals(theme);
+        let mut raw = egui::RawInput::default();
+        raw.focused = true;
+        raw.events.push(egui::Event::Key { key, physical_key:None, pressed:true, repeat:false, modifiers:egui::Modifiers::NONE });
+        let mut actual = 0;
+        let mut output = ctx.run_ui(raw,|ui| {
+            let dir = preview_navigation(ui,Rect::from_min_size(pos2(0.,0.),vec2(700.,400.)));
+            if dir != 0 {actual = dir;}
+            let tex = desk.gallery_texture(ui.ctx(),&path,vec2(700.,400.)).unwrap();
+            assert!(tex.size()[0] >= 700);
+            assert_eq!(tex.id(),desk.gallery_texture(ui.ctx(),&path,vec2(600.,300.)).unwrap().id());
+        });
+        output.textures_delta.clear();
+        assert_eq!(actual,step);
+        assert!(!ctx.tessellate(output.shapes,output.pixels_per_point).is_empty());
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[cfg(target_os="macos")]
+#[test]
+fn creator_prompt_paste_once() {
+    let ctx = egui::Context::default();
+    for (pressed,provided,expected) in [(true,false,1),(false,false,0),(true,true,1)] {
+        let mut raw = egui::RawInput::default();
+        raw.focused = true;
+        raw.events.push(egui::Event::Key { key:egui::Key::V, physical_key:None, pressed, repeat:false, modifiers:egui::Modifiers::COMMAND });
+        if provided {raw.events.push(egui::Event::Paste("文字".into()));}
+        let mut count = 0;
+        let mut output = ctx.run_ui(raw,|ui| {
+            prompt_paste(ui,egui::Id::unique("paste-test"),|| Some("文字".into()));
+            count += ui.input(|i|i.events.iter().filter(|e|matches!(e,egui::Event::Paste(s) if s=="文字")).count());
+        });
+        output.textures_delta.clear();
+        assert_eq!(count,expected);
+    }
+}
+
+#[test]
+fn creator_prompt_pastes_layer_name_into_editor() {
+    let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    let mut text = String::new();
+    let mut paste = Some("GPT-清晨的海面".to_owned());
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        prompt_field_with_paste(ui, &mut text, 6, "", paste.take());
+    });
+    output.textures_delta.clear();
+    assert_eq!(text, "清晨的海面");
 }

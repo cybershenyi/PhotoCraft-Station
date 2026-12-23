@@ -44,7 +44,7 @@ impl DropTo {
     /// What a dropped file called `name` does here. Preset files (brushes, gradients) go to their
     /// libraries wherever they land, so only a canvas drop of anything else is placed.
     pub(crate) fn route(self, name: &str) -> DropRoute {
-        if matches!(self, DropTo::Canvas { .. }) && !crate::preset_files_ui::is_preset_file(name) { DropRoute::Place } else { DropRoute::Open }
+        if matches!(self, DropTo::Canvas { .. }) && !name.to_ascii_lowercase().ends_with(".atn") && !crate::preset_files_ui::is_preset_file(name) { DropRoute::Place } else { DropRoute::Open }
     }
 }
 
@@ -496,6 +496,30 @@ impl PhotocraftApp {
         for f in files {
             let name = dropped_name(&f);
             let source = f.path.as_deref().filter(|path| path.is_absolute()).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone());
+            // Preset drops bypass document placement, open dialogs and tab insertion.
+            let lower = name.to_ascii_lowercase();
+            if lower.ends_with(".kys") || lower.ends_with(".atn") {
+                let result = (|| -> Result<(), String> {
+                    let bytes = f.bytes.as_deref().unwrap_or_default();
+                    if lower.ends_with(".atn") {
+                        return crate::panels::actions::load_dropped(self, &source, bytes);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let Some(path) = f.path.as_deref().filter(|p| p.is_absolute()) {
+                        use std::io::Read;
+                        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+                        let mut data = Vec::new();
+                        file.take(8 * 1024 * 1024 + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
+                        return crate::kys_import::drop_bytes(self, &name, &data);
+                    }
+                    crate::kys_import::drop_bytes(self, &name, bytes)
+                })();
+                if let Err(why) = result {
+                    self.ui.status_error = true;
+                    self.ui.status = format!("{name} · {why}");
+                }
+                continue;
+            }
             let route = to.route(&name);
 
             if let Some(why) = f.path.as_deref().and_then(folder_error) {

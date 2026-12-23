@@ -1309,3 +1309,24 @@ fn new_layers_made_with_a_top_level_layer_selected_stay_at_the_top_level() {
     let after: Vec<usize> = doc(&s).artboards().iter().map(|(b, ..)| doc(&s).layer(*b).and_then(Layer::children).map_or(0, <[Layer]>::len)).collect();
     assert_eq!(after, boards, "no board gained a layer");
 }
+
+#[test]
+fn quick_export_four_offset_pages_and_selected_third_keep_their_paper() {
+    let mut s = session(8);
+    for n in 0..4 {
+        s.execute("layer.new.artboard", json!({"rect":[n*120,7,80+n,60+n],"background":"black"})).unwrap();
+    }
+    let source = doc(&s);
+    assert_eq!(source.artboards().len(), 4);
+    for (i,(id,_,_)) in source.artboards().into_iter().enumerate() {
+        let page = export_page(source,id,true).unwrap().unwrap();
+        let selected = crate::layer_menu_cmds::layer_document(source,id).unwrap();
+        for out in [page, selected] {
+            assert_eq!(out.size, Size::new(80+i as u32,60+i as u32));
+            assert_eq!(out.artboards().len(),1);
+            assert_eq!(out.artboards()[0].2.rect, out.bounds());
+            let image = photocraft_compose::render(&out,out.bounds());
+            assert!(image.px.iter().all(|p| p[3] > 0.99 && p[0] < 0.01));
+        }
+    }
+}

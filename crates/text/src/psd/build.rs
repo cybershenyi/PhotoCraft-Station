@@ -65,6 +65,15 @@ pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
         ("FillFlag".into(), E::Bool(true)),
         ("FillColor".into(), E::Dict(vec![("Type".into(), E::Int(color_type)), ("Values".into(), E::Array(values))])),
     ];
+    // Multiple installed families can share a PostScript name. Keep the standard
+    // FontSet intact and bind the original per-run identity to that name.
+    if !s.font_family.is_empty() && s.font_family.len() <= 1024 && s.font_style.len() <= 1024 {
+        dict.push(("PcFace".into(), E::String(postscript_for(s))));
+        dict.push(("PcFamily".into(), E::String(s.font_family.clone())));
+        dict.push(("PcStyle".into(), E::String(s.font_style.clone())));
+        dict.push(("PcWeight".into(), E::Int(i64::from(s.weight))));
+        dict.push(("PcItalic".into(), E::Bool(s.italic)));
+    }
     dict.append(&mut opentype);
     E::Dict(dict)
 }

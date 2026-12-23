@@ -49,7 +49,7 @@ impl Batch {
         }
         self.targets.retain(|id| docs.iter().any(|(_, doc, _)| doc == id));
         ui.horizontal(|ui| {
-            if ui.button("全部目标").clicked() {
+            if ui.button("全选").clicked() {
                 self.targets = docs.iter().map(|(_, id, _)| *id).collect();
             }
             if ui.button("清空").clicked() {
@@ -66,7 +66,7 @@ impl Batch {
                 }
             }
         }
-        if ui.add_enabled(!self.targets.is_empty() && !ids.is_empty(), egui::Button::new(format!("复制到 {} 个文档", self.targets.len()))).clicked() {
+        if ui.add_enabled(!self.targets.is_empty() && !ids.is_empty(), egui::Button::new(format!("拷贝到 {} 个文档", self.targets.len()))).clicked() {
             let mut feedback = Vec::new();
             for (i, id, name) in docs {
                 if !self.targets.contains(&id) {

@@ -12,6 +12,7 @@ const ALREADY_THERE: &str = "the layer is already at the front or back";
 pub(crate) fn arrange_at_end(doc: &Document, id: LayerId, dir: i32) -> bool {
     let Some(path) = doc.path_of(id) else { return false };
     let Some((&idx, parent)) = path.split_last() else { return false };
+    if movable_parent(doc,id).is_some() { return false; }
     let len = if parent.is_empty() {
         doc.layers.len()
     } else {
@@ -26,6 +27,25 @@ pub(crate) fn arrange_at_end(doc: &Document, id: LayerId, dir: i32) -> bool {
     }
     let floor = usize::from(bg.is_some());
     if dir > 0 { idx.saturating_add(1) >= len } else { idx <= floor }
+}
+
+// A normal group boundary is a step, while frames and artboards have
+// their own content and coordinate constraints.
+fn movable_parent(doc: &Document, id: LayerId) -> Option<LayerId> {
+    let path = doc.path_of(id)?;
+    let (_,parent) = path.split_last()?;
+    if parent.is_empty() { return None; }
+    let group = doc.layer_at(parent)?;
+    let LayerContent::Group(g) = &group.content else { return None };
+    (group.frame.is_none() && g.artboard.is_none() && !doc.effective_locks(group.id).all).then_some(group.id)
+}
+
+fn leave_group(doc: &mut Document, id: LayerId, dir: i32) -> bool {
+    let Some(parent) = movable_parent(doc,id) else { return false };
+    let Some(layer) = doc.remove(id) else { return false };
+    if dir < 0 { doc.insert_below(Some(parent),layer); }
+    else { doc.insert_above(Some(parent),layer); }
+    true
 }
 
 pub(super) fn arrange(s: &mut Session, p: &Value, label: &str, delta: i32) -> Result<Value> {
@@ -44,8 +64,12 @@ pub(super) fn arrange(s: &mut Session, p: &Value, label: &str, delta: i32) -> Re
         let dir = steps.signum();
         let before = crate::clip_group::Before::read(doc, &[id]);
         let mut moved = false;
+        if matches!(delta, i32::MAX | i32::MIN) {
+            while leave_group(doc,id,dir) { moved = true; }
+        }
         for _ in 0..steps.abs() {
             if !doc.shift(id, dir) {
+                moved |= leave_group(doc,id,dir);
                 break;
             }
             if crate::background_cmds::keep_background_at_bottom(bg, doc).is_err() {

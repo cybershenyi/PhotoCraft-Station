@@ -4,8 +4,7 @@ use craft::text::ui::character::{CharacterControls, ParagraphControls};
 use craft::text::ui::type_bar::TypeBarChange;
 use craft::text::ui::type_options::{TextAntiAlias, TextOrientation, TypeOptionWords};
 use craft::ui::choice::Segmented;
-use craft::ui::contract::{Bind, Entry, GlyphLabel, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
-use craft::ui::form::Field;
+use craft::ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Env;
 use craft::ui::sections::Section;
@@ -65,7 +64,7 @@ fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, pa
     let unit = values::doc_unit(app);
     if character {
         // Only the Character panel has the anti-aliasing select; Properties has it in Type Options.
-        Section::new(tl!("Character")).show(ui, |ui, _| character_controls(app, ui, unit, standalone_panel));
+        if standalone_panel { character_controls(app,ui,unit,true); } else { Section::new(tl!("Character")).show(ui, |ui, _| character_controls(app, ui, unit, false)); }
     }
     if paragraph {
         Section::new(tl!("Paragraph")).show(ui, |ui, _| paragraph_controls(app, ui, unit, standalone_panel));
@@ -74,19 +73,16 @@ fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, pa
 
 fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, anti_alias: bool) {
     #[cfg(any(target_os = "macos", windows))]
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.;
-        fonts::related_search(app, ui);
-        studio_sizes(app, ui);
-    });
+    fonts::related_search(app,ui);
     let shown = values::character_values(app);
-    let families = fonts::families();
+    #[cfg(any(target_os="macos",windows))]
+    let families:Vec<String>=Vec::new();
+    #[cfg(not(any(target_os="macos",windows)))]
+    let families=fonts::families();
     let styles = values::style_names(app, &shown);
     let face = values::face_axes(app);
     let mut font_state = fonts::font_state(app);
-    let digits = values::digit_entries();
-    let languages = values::language_entries();
-    let mut controls = CharacterControls::new(tl!("Character"), &shown, &families, &styles).unit(unit).digits(&digits).languages(&languages);
+    let mut controls = CharacterControls::new(tl!("Character"), &shown, &families, &styles).unit(unit);
     controls = controls.rows(values::character_rows()).font_picker(font_state.source());
     if let Some(face) = &face {
         controls = controls.axes(face.view());
@@ -98,35 +94,65 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     if let Some(request) = out.requests.take_color() {
         values::pick_color(app, request.color.map(|c| [c.r, c.g, c.b]));
     }
-    if anti_alias {
-        anti_alias_select(app, ui);
-        #[cfg(any(target_os = "macos", windows))]
-        crate::export_dialog::studio::live::weight_control(app, ui);
-    }
-}
+    let zh=crate::i18n::current().code().starts_with("zh");
+    ui.horizontal(|ui|{
+        ui.spacing_mut().item_spacing.x=3.;
+        if anti_alias {
+            ui.add_space((ui.available_width() - if zh { 158. } else { 210. }).max(0.));
+            ui.label(if zh {"抗锯齿"}else{"Anti-aliasing"});
+            let width=ui.available_width();
+            let words=Env::of(ui).words::<TypeOptionWords>();
+            let active=values::anti_alias(app);
+            let mut name=active.map(|m|m.label(&words).as_str().to_owned()).unwrap_or_else(||"—".to_string());
+            #[cfg(any(target_os="macos",windows))]
+            if crate::export_dialog::studio::live::weight_active(app){name=crate::i18n::station("浑厚 Plus").into();}
+            egui::ComboBox::from_id_salt("aa").width(width).truncate().selected_text(name).show_ui(ui,|ui|{
+                for m in values::anti_alias_methods(){
+                    #[cfg(any(target_os="macos",windows))]
+                    if m == TextAntiAlias::Strong {
+                        crate::export_dialog::studio::live::weight_control(app,ui);
+                    }
+                    let mut selected=active==Some(m);
+                    #[cfg(any(target_os="macos",windows))]
+                    { selected &= !crate::export_dialog::studio::live::weight_active(app); }
+                    if ui.selectable_label(selected,m.label(&words).as_str().to_owned()).clicked(){
+                        #[cfg(any(target_os="macos",windows))]
+                        crate::export_dialog::studio::live::weight_off(app);
+                        values::station_aa(app,m);
+                    }
+                }
 
-/// The Character panel's anti-aliasing select under an "aa" mark: the Type Options methods, the Windows ones after a
-/// separator. A pick goes the Type Options way: `type.antiAlias.*` on the selected type layers, else the Type tool's
-/// option alone.
-fn anti_alias_select(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let words = Env::of(ui).words::<TypeOptionWords>();
-    let windows = |m: TextAntiAlias| matches!(m, TextAntiAlias::WindowsLcd | TextAntiAlias::Windows);
-    let mut entries: Vec<Entry<TextAntiAlias>> = Vec::new();
-    let mut previous = None;
-    for m in values::anti_alias_methods() {
-        if windows(m) && previous.is_some_and(|p| !windows(p)) {
-            entries.push(Entry::separator());
+            }).response.on_hover_text(if zh{"文字抗锯齿"}else{"Anti-aliasing"});
         }
-        entries.push(Entry::new(m, m.label(&words).clone()));
-        previous = Some(m);
-    }
-    let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text("aa")));
-    let shown = Field::new(words.anti_alias.clone()).side(side).show(ui, |ui, _| {
-        let method = Bind::given(values::shown(values::anti_alias(app)));
-        Select::new(words.anti_alias.clone(), method, &entries).placeholder("—").sizing(Sizing::FillWidth).show(ui).events
     });
-    let edits: Vec<EditEvent<TypeBarChange>> = shown.inner.unwrap_or_default().map(TypeBarChange::AntiAlias).into_iter().collect();
-    values::apply_bar_events(app, &edits);
+    #[cfg(any(target_os="macos",windows))]
+    ui.horizontal(|ui|{
+        use craft::text::ui::character::TextAlign;
+        ui.spacing_mut().item_spacing.x=2.;
+        ui.spacing_mut().button_padding.x=0.;
+        let unit = ((ui.available_width()-20.) / 3.).max(1.);
+        let align_width = (unit*0.5).min(42.);
+        let sizing_menu = target_text(app).is_some_and(|t| matches!(t.shape,photocraft_doc::text::TextShape::Box{..}));
+        let size_width = unit-align_width-if sizing_menu { 8. } else { 0. };
+        let current=values::paragraph_panel_values(app).align;
+        for (i,(align,key,hint)) in [(TextAlign::Left,"left","左对齐"),(TextAlign::Center,"center","居中"),(TextAlign::Right,"right","右对齐")].into_iter().enumerate(){
+            let resp=ui.add(egui::Button::new("").min_size(egui::vec2(align_width,32.)).selected(current==Some(align)).stroke(egui::Stroke::NONE)).on_hover_text(crate::i18n::station(hint));
+            let center=resp.rect.center();
+            for n in 0..4{
+                let w=if n%2==0{13.}else{8.};
+                let a=center+egui::vec2(-6.5+(13.-w)*i as f32/2.,n as f32*3.-4.5);
+                ui.painter().line_segment([a,a+egui::vec2(w,0.)],egui::Stroke::new(1.35,ui.visuals().text_color()));
+            }
+            if resp.clicked(){values::station_edit(app,json!({"align":key}));}
+        }
+        let available=target(app).is_some() && target_text(app).is_some_and(|t|t.orientation==photocraft_doc::text::Orientation::Horizontal && matches!(t.shape,photocraft_doc::text::TextShape::Box{..}|photocraft_doc::text::TextShape::Point));
+        ui.add_space(8.);
+        if available { studio_sizes(app,ui,size_width); } else {
+            for label in ["自动宽度","自动高度","固定尺寸"] {
+                size_icon(ui,label,size_width,false,false);
+            }
+        }
+    });
 }
 
 fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, standalone_panel: bool) {
@@ -183,7 +209,25 @@ mod character_panel_anti_alias_tests;
 mod character_panel_language_tests;
 
 #[cfg(any(target_os = "macos", windows))]
-fn studio_sizes(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+fn size_icon(ui:&mut egui::Ui,label:&str,width:f32,selected:bool,enabled:bool)->egui::Response{
+    let r=ui.add_enabled(enabled,egui::Button::new("").min_size(egui::vec2(width,32.)).selected(selected).stroke(egui::Stroke::NONE));
+    let color=if enabled {ui.visuals().text_color()}else{ui.visuals().weak_text_color()};
+    let stroke=egui::Stroke::new(1.35,color);
+    let pt=|x,y|r.rect.center()+if label=="自动高度"{egui::vec2(y,x)}else{egui::vec2(x,y)};
+    if label=="固定尺寸" {
+        ui.painter().rect_stroke(egui::Rect::from_center_size(r.rect.center(),egui::vec2(14.,12.)),1.,stroke,egui::StrokeKind::Inside);
+    } else {
+        ui.painter().line_segment([pt(-5.,0.),pt(5.,0.)],stroke);
+        for s in [-1.,1.]{
+            ui.painter().line_segment([pt(8.*s,-6.),pt(8.*s,6.)],stroke);
+            for y in [-3.,3.] {ui.painter().line_segment([pt(2.*s,y),pt(5.*s,0.)],stroke);}
+        }
+    }
+    r.on_hover_text(crate::i18n::station(label)).on_disabled_hover_text(crate::i18n::station(label))
+}
+
+#[cfg(any(target_os="macos",windows))]
+fn studio_sizes(app: &mut PhotocraftApp, ui: &mut egui::Ui, width: f32) {
     use photocraft_doc::text::{Orientation, TextShape};
     let (Some((id, _)), Some(t)) = (target(app), target_text(app)) else { return };
     if t.orientation != Orientation::Horizontal {
@@ -202,15 +246,15 @@ fn studio_sizes(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             ("autoHeight", "自动高度", "按固定宽度换行，高度跟随内容"),
             ("fixed", "固定尺寸", "手动调整文本框宽度和高度"),
         ] {
-            if ui.selectable_label(current == key, label).on_hover_text(hint).clicked() && key != current {
+            if size_icon(ui,label,width,current==key,true).on_hover_text(crate::i18n::station(hint)).clicked() && key != current {
                 next = Some(json!({"layer":id,"sizing":key}));
             }
         }
     }
     if current != "autoWidth" {
-        ui.horizontal_wrapped(|ui| {
-            let x = ui.add(egui::DragValue::new(&mut w).range(1.0..=300000.).prefix("宽 ").suffix(" px"));
-            let y = ui.add_enabled(current == "fixed", egui::DragValue::new(&mut h).range(1.0..=300000.).prefix("高 ").suffix(" px"));
+        ui.menu_button("…",|ui| {
+            let x = ui.add(egui::DragValue::new(&mut w).range(1.0..=300000.).prefix(crate::i18n::station("宽 ")).suffix(" px"));
+            let y = ui.add_enabled(current == "fixed", egui::DragValue::new(&mut h).range(1.0..=300000.).prefix(crate::i18n::station("高 ")).suffix(" px"));
             if x.drag_stopped() || y.drag_stopped() || ((x.changed() || y.changed()) && !x.dragged() && !y.dragged()) {
                 next = Some(json!({"layer":id,"sizing":current,"frameWidth":w,"frameHeight":h}));
             }

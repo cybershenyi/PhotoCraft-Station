@@ -1198,6 +1198,7 @@ pub struct TypePrefs {
     pub text_engine: TextEngine,
     pub font_preview: FontPreview,
     pub fill_new_type_layers_with_placeholder: bool,
+    pub station_blank_start: bool,
     pub recent_fonts: u32,
     /// Favourite font families, starred in the font menu (`type.font.favorite`), in the order
     /// they were added.
@@ -1209,11 +1210,12 @@ impl Default for TypePrefs {
         Self {
             smart_quotes: true,
             missing_glyph_protection: true,
-            show_font_names_in_english: true,
+            show_font_names_in_english: false,
             use_esc_to_commit: true,
             text_engine: TextEngine::WorldReady,
             font_preview: FontPreview::Medium,
             fill_new_type_layers_with_placeholder: true,
+            station_blank_start: false,
             recent_fonts: 10,
             favorite_fonts: Vec::new(),
         }

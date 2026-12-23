@@ -18,7 +18,7 @@ use crate::PhotocraftApp;
 use crate::menus::items;
 
 /// The name the app menu, About, Hide and Quit show.
-pub const APP_NAME: &str = "PhotoCraft";
+pub const APP_NAME: &str = "PhotoCraft Station";
 
 /// [`items::model`]'s menus laid out as a Mac menu bar, in the UI language.
 ///
@@ -28,7 +28,15 @@ pub(crate) fn laid_out(app: &mut PhotocraftApp, ctx: &egui::Context) -> Layout {
     let lang = crate::i18n::current();
     let label = |english: &'static str| crate::i18n::tr(lang, english).to_string();
     // The system items give way to the command the keymap gives a key to, in a menu or not (tool keys, canvas keys).
-    let keys = |chord: &craft::keymap::Chord| holder(ctx, chord);
+    // AppKit's automatic Close Window item bypasses the shortcut recorder
+    // when the draft has left Cmd+W unassigned.
+    let editing = crate::prefs_ui::shortcuts_open(app);
+    let keys = |chord: &craft::keymap::Chord| {
+        use craft::keymap::{Chord, CommandRef, Key, Mods};
+        holder(ctx, chord).or_else(|| {
+            (editing && *chord == Chord::new(Mods::CMD, Key::W)).then(|| CommandRef::new("file.close"))
+        })
+    };
     let options = LayoutOptions::new(APP_NAME).label(&label).keys(&keys);
     mac_layout(items::model(app, ctx).source(), &options)
 }
@@ -63,9 +71,9 @@ pub fn sync(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // Taken out for the pass: the layout borrows the whole app.
     let Some(mut native) = app.services.native_menu.take() else { return };
     let (gate, rules) = crate::menus::menu_gate(app);
-    native.set_gate(gate.text_editing(WindowHost::of(ctx).typing()));
+    native.set_gate(gate.text_editing(ctx.text_edit_focused() || WindowHost::of(ctx).typing()));
     native.set_modal_rules(rules);
-    let shown = (items::model(app, ctx).bar.revision(), app.framework.keymap_inputs());
+    let shown = (items::model(app, ctx).bar.revision(), app.framework.keymap_inputs(), crate::prefs_ui::shortcuts_open(app));
     for c in native.sync_with(&shown, || laid_out(app, ctx)) {
         log::info!("menu: {} is {} on macOS and {} in PhotoCraft; {}", c.shortcut.portable(), c.system, c.command.id, c.resolution);
     }

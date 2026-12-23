@@ -121,8 +121,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
                 tweak(&mut rules, &path, |r| r.group(interface_group(key)));
             }
             if path == "interface.language" {
-                let mut pairs: Vec<(String, String)> = vec![("auto".into(), "Auto".into())];
+                let mut pairs: Vec<(String, String)> = Vec::new();
                 pairs.extend(crate::i18n::Lang::for_picker().into_iter().map(|l| (l.code().to_string(), language_label(ctx, l.name(), l.code()))));
+                pairs.insert(pairs.len().min(3),("auto".into(),crate::i18n::station("跟随系统").into()));
                 let refs: Vec<(&str, &str)> = pairs.iter().map(|(id, label)| (id.as_str(), label.as_str())).collect();
                 tweak(&mut rules, &path, |r| r.choices(&refs));
             } else if let Some(options) = prefs::choices(&path) {

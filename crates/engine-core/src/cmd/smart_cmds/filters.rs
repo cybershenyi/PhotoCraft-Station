@@ -326,7 +326,11 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
     let copy = p.get("copy").and_then(Value::as_bool).unwrap_or(false);
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let src = smart(doc, from)?;
-    smart(doc, to).map_err(|_| bad(CMD, "smart filters can only be dropped on a smart object"))?;
+    let native=smart(doc,to).is_ok();
+    let enabled=src.filters_enabled;
+    let masked=src.filter_mask.is_some();
+    if !native && (doc.effective_locks(to).all || (!copy && doc.effective_locks(from).all) ||
+        !doc.layer(to).is_some_and(|l|matches!(l.content,LayerContent::Raster(_)|LayerContent::Text(_)|LayerContent::Shape(_)|LayerContent::Group(_)))){return Err(other("请选择未锁定的目标图层"));}
     let n = src.smart_filters.len();
     if n == 0 {
         return Err(other("the smart object has no smart filters"));
@@ -349,12 +353,16 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
         s,
         label,
         move |doc, _, ctx| {
+            if native {
             let dst = smart_mut(doc, to)?;
             dst.smart_filters.extend(filters);
             if dst.filter_mask.is_none() {
                 dst.filter_mask = mask;
             }
             refresh_or_fail_in(doc, to, ctx)?;
+            } else{
+                super::unpack::attach_filters(doc.layer_mut(to).ok_or(EngineError::NoLayer(to))?,&filters,enabled,masked,&[])?;
+            }
             if !copy {
                 let src = smart_mut(doc, from)?;
                 match index {

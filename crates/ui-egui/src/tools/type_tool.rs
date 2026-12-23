@@ -19,7 +19,10 @@ mod defaults;
 mod editing;
 mod fonts;
 mod host;
+mod rich_clipboard;
 mod insertion_style;
+mod local_history;
+
 mod layout;
 mod options_bar;
 mod panel;

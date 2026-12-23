@@ -2127,3 +2127,53 @@ fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
 
 #[path = "lens_correction_defaults_tests.rs"]
 mod lens_correction_defaults_tests;
+
+#[test]
+fn a_detail_filter_keeps_fractional_radius_in_both_themes() {
+    for command in ["filter.blur.gaussianBlur", "filter.sharpen.unsharpMask"] {
+        let mut app = new_app();
+        app.run("file.new", json!({"width":720,"height":480})).unwrap();
+        let id = open(&mut app, command).unwrap();
+        for theme in [egui::Visuals::light(), egui::Visuals::dark()] {
+            app.ctx().set_visuals(theme);
+            passes(&mut app, 2);
+            for value in [0.1, 0.35, 0.7] {
+                set(&mut app, id, "radius", json!(value));
+                passes(&mut app, 2);
+                let params = command_params(command, &fields_of(&app, id));
+                assert!((params["radius"].as_f64().unwrap()-value).abs()<1e-6);
+            }
+            assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().preview_centre().is_some());
+        }
+        cancel(&mut app, id);
+    }
+}
+
+#[cfg(any(target_os="macos",windows))]
+#[test]
+fn a_detail_filter_on_text_previews_before_converting_on_ok() {
+    for key in ["filter.blur.gaussianBlur", "filter.sharpen.unsharpMask"] {
+        let mut app = new_app();
+        app.run("file.new", json!({"width":600,"height":360})).unwrap();
+        app.run("type.create", json!({"x":30,"y":180,"text":"Test","size":80})).unwrap();
+        let original = app.session.active().unwrap().doc.clone();
+        let layer = app.session.active().unwrap().active_layer;
+        let start = |app: &mut PhotocraftApp| {
+            let value = crate::rasterize_prompt::intercept_filter(app, key, &json!({})).unwrap().unwrap();
+            let id = app.framework.dialogs.stack().top().unwrap();
+            assert_eq!(value["dialog"],id.value().to_string());
+            passes(app,2);
+            set(app,id,"radius",json!(0.45));
+            id
+        };
+        let first = start(&mut app);
+        let params = command_params(key, &fields_of(&app, first));
+        let preview = preview_document(&original,layer,key,&params,1).unwrap();
+        assert!(preview.layers.iter().any(crate::smart_ui::has_filters));
+        cancel(&mut app,first);
+        assert!(matches!(app.session.active().unwrap().doc.layer(layer.unwrap()).unwrap().content,photocraft_doc::LayerContent::Text(_)));
+        let second = start(&mut app);
+        assert!(ok(&mut app,second));
+        assert!(app.session.active().unwrap().doc.layers.iter().any(crate::smart_ui::has_filters));
+    }
+}

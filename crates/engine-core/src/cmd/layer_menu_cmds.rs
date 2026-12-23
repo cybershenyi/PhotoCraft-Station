@@ -1016,6 +1016,9 @@ pub fn is_empty_layer(e: &EngineError) -> bool {
 }
 
 pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
+    if let Some(page) = crate::artboard_cmds::artboard_document(doc, id)? {
+        return Ok(page);
+    }
     let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     let mut tmp = doc.clone();
     tmp.layers = clipping_stack(doc, id).unwrap_or_else(|| vec![export_base(l)]).into();

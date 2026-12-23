@@ -778,6 +778,11 @@ fn clear_artboard_guides(s: &mut Session) -> Result<Value> {
 /// One artboard as its own document: the board's size, its group moved to the origin. `None`
 /// when `id` is not an artboard; an error when the board is too far from the origin to move.
 pub fn artboard_document(doc: &Document, id: LayerId) -> Result<Option<Document>> {
+    export_page(doc, id, false)
+}
+
+/// Include visible edits outside the board group for a document-wide quick export.
+pub fn export_page(doc: &Document, id: LayerId, include_loose: bool) -> Result<Option<Document>> {
     let Some(l) = doc.layer(id) else { return Ok(None) };
     let Some(r) = l.artboard().map(|a| a.rect) else { return Ok(None) };
     // A board starting at i32::MIN needs an offset of 2^31 to reach the origin, one past
@@ -785,14 +790,21 @@ pub fn artboard_document(doc: &Document, id: LayerId) -> Result<Option<Document>
     let (Some(dx), Some(dy)) = (r.x0.checked_neg(), r.y0.checked_neg()) else {
         return Err(EngineError::Other(format!("artboard `{}` at ({}, {}) is too far from the origin to export", l.name, r.x0, r.y0)));
     };
-    let mut group = l.clone();
-    group.visible = true;
-    crate::commands::translate_layer(doc, &mut group, dx, dy);
-    crate::vector_cmds::translate_vectors(doc, &mut group, f64::from(dx), f64::from(dy));
+    let mut layers = Vec::new();
+    for layer in doc.layers.iter() {
+        if layer.id != id && (!include_loose || !layer.visible || layer.artboard().is_some()) {
+            continue;
+        }
+        let mut group = layer.clone();
+        group.visible = true;
+        crate::commands::translate_layer(doc, &mut group, dx, dy);
+        crate::vector_cmds::translate_vectors(doc, &mut group, f64::from(dx), f64::from(dy));
+        layers.push(group);
+    }
     let mut one = doc.clone();
     one.name = l.name.clone();
     one.size = Size::new(r.width(), r.height());
-    one.layers = vec![group].into();
+    one.layers = layers.into();
     one.channels.clear();
     one.selection = None;
     one.quick_mask = None;

@@ -17,6 +17,7 @@ pub struct TypeFontPreview {
     layer: LayerId,
     range: Option<[usize; 2]>,
     family: Option<String>,
+    face: Option<(String,u16,bool)>,
     shown: Option<Arc<Document>>,
     key: u64,
     original_area: Rect,
@@ -61,6 +62,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     let layer = p.layer;
     let family = family.to_string();
     let range = p.range;
+    let face=p.face.clone();
 
     {
         let l = doc.layer_mut(layer)?;
@@ -68,6 +70,11 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
             let (start, end) = range.map_or((0, t.text.len()), |[a, b]| (photocraft_text::byte_index(&t.text, a), photocraft_text::byte_index(&t.text, b)));
             photocraft_engine::type_cmds::style_range(t, start, end, &|style| {
                 style.font_family.clone_from(&family);
+                if let Some((name,w,italic))=&face {
+                    style.font_style.clone_from(name);
+                    style.weight=*w;
+                    style.italic=*italic;
+                }
                 style.postscript_name = None;
             });
             photocraft_engine::type_cmds::refresh(&original_doc, t);
@@ -90,6 +97,10 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
 }
 
 pub(crate) fn set(app: &mut PhotocraftApp, family: String) {
+    set_face(app,family,None);
+}
+
+pub(crate) fn set_face(app:&mut PhotocraftApp,family:String,face:Option<(String,u16,bool)>) {
     // A caret's font formats subsequent typing, not the existing layer's pixels.
     if app.ui.text_edit.as_ref().is_some_and(|ed| ed.caret == ed.anchor) {
         clear(app);
@@ -110,7 +121,7 @@ pub(crate) fn set(app: &mut PhotocraftApp, family: String) {
     }
     photocraft_text::served::request(&family);
     if app.type_font_preview.as_ref().is_some_and(|p| {
-        p.family.as_deref() == Some(family.as_str()) && p.document == st.doc.id && p.revision == st.revision && p.layer == layer && p.range == range
+        p.face==face && p.family.as_deref() == Some(family.as_str()) && p.document == st.doc.id && p.revision == st.revision && p.layer == layer && p.range == range
     }) {
         return;
     }
@@ -119,8 +130,8 @@ pub(crate) fn set(app: &mut PhotocraftApp, family: String) {
     let original_area = st.doc.layer(layer).and_then(|l| l.surface()).map_or(Rect::EMPTY, |s| s.tile_bounds());
     let previous = app.type_font_preview.take().filter(|p| p.document == doc_id && p.revision == revision && p.layer == layer && p.range == range);
     let (areas, original_area) = previous.map_or((VecDeque::new(), original_area), |p| (p.areas, p.original_area));
-    let key = preview_key(revision, layer, range, &family);
-    app.type_font_preview = Some(TypeFontPreview { document: doc_id, revision, layer, range, family: Some(family), shown: None, key, original_area, areas });
+    let key = preview_key(revision, layer, range, &format!("{family}:{face:?}"));
+    app.type_font_preview = Some(TypeFontPreview { document: doc_id, revision, layer, range, face, family: Some(family), shown: None, key, original_area, areas });
 }
 
 pub(crate) fn clear(app: &mut PhotocraftApp) {

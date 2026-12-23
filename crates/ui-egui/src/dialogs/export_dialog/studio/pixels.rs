@@ -106,6 +106,29 @@ pub(super) fn raster(doc: &Document, r: Rect, pic: &RgbaImage, name: &str) -> Re
     Ok(layer)
 }
 pub(super) fn place(app: &mut PhotocraftApp, r: Rect, pic: &RgbaImage, name: &str, mask: Option<Surface>) -> Result<(), String> {
+    place_colored(app,r,pic,name,mask,photocraft_doc::LabelColor::None,None)
+}
+pub(super) fn place_colored(app:&mut PhotocraftApp,r:Rect,pic:&RgbaImage,name:&str,mask:Option<Surface>,color:photocraft_doc::LabelColor, custom:Option<[u8;3]>)->Result<(),String>{
+    let mut layer = masked_raster(app, r, pic, name, mask)?;
+    photocraft_engine::layer_label_cmds::assign(&mut layer,color,custom);
+    let anchor = app.session.active().and_then(|st| st.active_layer);
+    insert(app, name, layer, anchor)
+}
+
+// A compressed composite must sit above the layers it sampled. Only use a
+// board as the parent when it can contain the entire selection without clipping.
+pub(super) fn place_quality(app: &mut PhotocraftApp, r: Rect, pic: &RgbaImage, mask: Surface) -> Result<(), String> {
+    let name = "区域画质";
+    let layer = masked_raster(app, r, pic, name, Some(mask))?;
+    let st = app.session.active().ok_or("没有活动文档")?;
+    let board = st.doc.layers.iter().rev().find(|l| {
+        l.visible && !l.locks.any() && l.artboard().is_some_and(|b| b.rect.intersect(&r) == r)
+    });
+    let anchor = board.map(|l| l.id);
+    insert(app, name, layer, anchor)
+}
+
+fn masked_raster(app: &PhotocraftApp, r: Rect, pic: &RgbaImage, name: &str, mask: Option<Surface>) -> Result<Layer, String> {
     if r.is_empty() || pic.dimensions() != (r.width(), r.height()) {
         return Err("图层尺寸不匹配".into());
     }
@@ -115,10 +138,30 @@ pub(super) fn place(app: &mut PhotocraftApp, r: Rect, pic: &RgbaImage, name: &st
         layer.mask =
             Some(photocraft_engine::commands::mask_at_depth(LayerMask { surface, ..LayerMask::reveal_all() }, st.doc.depth).map_err(|e| e.to_string())?);
     }
+    Ok(layer)
+}
+
+fn insert(app: &mut PhotocraftApp, name: &str, layer: Layer, anchor: Option<photocraft_doc::LayerId>) -> Result<(), String> {
     app.session
         .edit(name, move |doc, active| {
-            *active = Some(layer_place::insert_new(doc, *active, layer, layer_place::Place::AutoEditable));
+            *active = Some(layer_place::insert_new(doc, anchor, layer, layer_place::Place::AutoEditable));
             Ok(())
         })
         .map_err(|e| e.to_string())
+}
+
+pub(super) fn update_blend(app: &mut PhotocraftApp, id: photocraft_doc::LayerId, mask: Option<Surface>) -> Result<(), String> {
+    app.session.edit("调整返图融合", move |doc, active| {
+        if *active != Some(id) || doc.effective_locks(id).all {
+            return Err(EngineError::Other("请先解锁返图图层".into()));
+        }
+        let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        let next = mask.map(|surface| {
+            let mut m = layer.mask.clone().unwrap_or_else(LayerMask::reveal_all);
+            m.surface = surface;
+            photocraft_engine::commands::mask_at_depth(m, doc.depth)
+        }).transpose()?;
+        doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.mask = next;
+        Ok(())
+    }).map_err(|e| e.to_string())
 }

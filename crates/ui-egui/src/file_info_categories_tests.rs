@@ -582,3 +582,21 @@ fn a_single_quoted_basic_attribute_reads_edits_and_reopens_without_leaving_the_o
     h.run_steps(3);
     assert!(h.state().framework.dialogs.is_empty());
 }
+
+#[test]
+fn station_camera_xmp_roundtrip() {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    for model in ["Old", "Model X"] {
+        s.execute("file.fileInfo", json!({"stationMake": "Test", "stationModel": model, "stationLens": "35mm"})).unwrap();
+    }
+    for name in ["station.psd", "station.jpg"] {
+        let bytes = photocraft_io::export(&s.active().unwrap().doc, name, &Default::default()).unwrap().bytes;
+        let mut reopened = photocraft_engine::Session::new();
+        reopened.add_document(photocraft_io::import(name, &bytes).unwrap().document, None);
+        let info = reopened.execute("file.fileInfo", json!({})).unwrap();
+        assert_eq!(info["camera"]["make"], "Test", "{name}");
+        assert_eq!(info["camera"]["model"], "Model X", "{name}");
+        assert_eq!(info["camera"]["lens"], "35mm", "{name}");
+    }
+}

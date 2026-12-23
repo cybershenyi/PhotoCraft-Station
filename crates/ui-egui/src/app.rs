@@ -324,7 +324,30 @@ impl eframe::App for PhotocraftApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let frame_start = gpu_canvas::now_ms();
         #[cfg(any(target_os = "macos", windows))]
+        if let Some(input) = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique("station.font-search.focus")))
+            && ctx.memory(|m| m.has_focus(input))
+        {
+            // Native IME candidates stay in the system window. Only committed
+            // text enters the search buffer, so preedit cannot replace a previous commit.
+            raw_input.events.retain_mut(|event| match event {
+                egui::Event::Ime(egui::ImeEvent::Commit(text)) if !text.is_empty()=>{
+                    *event=egui::Event::Text(std::mem::take(text)); true
+                }
+                egui::Event::Ime(_)=>false,
+                _=>true,
+            });
+            // Printable input arrives separately as Text or Ime. Do not let its
+            // physical key press switch canvas tools while filtering fonts.
+            raw_input.events.retain(|event| !matches!(event,
+                egui::Event::Key { key, pressed: true, modifiers, .. }
+                    if !modifiers.command && !modifiers.ctrl && !modifiers.alt
+                    && (key.name().len() == 1 || *key == egui::Key::Space)
+            ));
+        }
+        #[cfg(any(target_os = "macos", windows))]
         crate::export_dialog::studio::keys(self, ctx, raw_input);
+
+        crate::canvas::document_display::transform_pan(self, ctx, raw_input);
         let brush_repeats = crate::shortcut_dispatch::brush_shortcut_repeats(self, raw_input);
         self.framework_before_input_with_repeat(ctx, brush_repeats);
         #[cfg(not(target_arch = "wasm32"))]
@@ -365,12 +388,37 @@ impl eframe::App for PhotocraftApp {
             return;
         }
         photocraft_compose::discard_unreadable_pixel_caches();
+        // Announce a capacity pause once, not on every retry or redraw.
+        let notice = egui::Id::unique("scratch-capacity-notice");
+        let now = ui.input(|i| i.time);
+        let seen = ui.ctx().data(|d|d.get_temp::<(String,f64,String)>(notice));
+        if let Some((_,start,text))=&seen && now-start >= 6. && &self.ui.status==text {
+            self.ui.status.clear();
+            self.ui.status_error=false;
+        }
         if let Err(error) = photocraft_raster::spill::check_integrity() {
             self.ui.status = error;
             self.ui.status_error = true;
         } else if let Some(error) = photocraft_raster::spill::last_error() {
-            self.ui.status = error;
-            self.ui.status_error = true;
+            if let Some((cause,_))=error.split_once("; spilling is paused")
+                && cause.starts_with("scratch disk ") && cause.ends_with("low on free space") {
+                if !seen.as_ref().is_some_and(|(previous,_,_)|previous==cause) && !self.ui.status_error {
+                    let text = if crate::i18n::current().code().starts_with("zh") {
+                        if cause.contains("size limit") {"暂存盘达到容量限制，暂用内存，稍后自动重试"}
+                        else {"暂存盘可用空间低于预留值，暂用内存，稍后自动重试"}
+                    } else {"Scratch space reserved or limited. Using memory until automatic retry."};
+                    self.ui.status=text.into();
+                    self.ui.status_error=true;
+                    ui.ctx().data_mut(|d|d.insert_temp(notice,(cause.to_owned(),now,text.to_owned())));
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs(6));
+                }
+            } else {
+                self.ui.status=error;
+                self.ui.status_error=true;
+            }
+        } else if let Some((_,_,text))=seen {
+            if self.ui.status==text {self.ui.status.clear();self.ui.status_error=false;}
+            ui.ctx().data_mut(|d|d.remove::<(String,f64,String)>(notice));
         }
         self.ui_frame(ui, frame);
         #[cfg(any(target_os = "macos", windows))]

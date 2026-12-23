@@ -17,7 +17,7 @@ fn harness() -> (Harness<'static, Box<PhotocraftApp>>, u64) {
     let id = app.run("type.create", json!({"text": "ABCDEFGH\nIJKLMNOP", "size": 48, "x": 40, "y": 120})).unwrap()["layer"].as_u64().unwrap();
     app.sync_views();
     let ctx = app.ctx().clone();
-    let mut h = Harness::builder().with_context(ctx).with_size(vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |_cc| app);
+    let mut h = Harness::builder().allow_missing_glyphs().with_context(ctx).with_size(vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |_cc| app);
     h.run_steps(4);
     (h, id)
 }
@@ -32,6 +32,11 @@ fn edit_at_caret(h: &mut Harness<'static, Box<PhotocraftApp>>, caret: usize) {
 }
 
 fn press(h: &mut Harness<'static, Box<PhotocraftApp>>, modifiers: Modifiers, key: Key) {
+    // Match the native modifier pair used by shortcut_dispatch on each platform.
+    let mut modifiers = modifiers;
+    if modifiers.command {
+        if cfg!(target_os = "macos") { modifiers.mac_cmd = true; } else { modifiers.ctrl = true; }
+    }
     h.key_press_modifiers(modifiers, key);
     h.run_steps(2);
 }
@@ -168,4 +173,26 @@ fn bare_caret_leading_keeps_doing_nothing() {
     crate::tools::type_tool::host::type_text(h.state_mut(), "X");
     super::commit(h.state_mut());
     assert_eq!(runs(&h, id), vec![("ABCDXEFGH\nIJKLMNOP".into(), 48.0, 0.0, None)], "auto leading stays untouched");
+}
+
+#[test]
+fn asterisk_baseline_stops_at_digits_and_survives_plain_paste() {
+    use photocraft_doc::text::FontBaseline;
+    let (mut h, id) = harness();
+    edit_at_caret(&mut h, 0);
+    for event in [egui::Event::Text("197".into()), egui::Event::Text("*".into()),
+                  egui::Event::Text("50".into()), egui::Event::Paste("*".into()),
+                  egui::Event::Text("8cm".into()), egui::Event::Paste("中*2".into())] {
+        h.event(event);
+        h.run_steps(2);
+    }
+    let layer = super::text_layer(&h.state().session.active().unwrap().doc, LayerId(id)).unwrap();
+    assert!(layer.text.starts_with("197*50*8cm中*2"), "{}", layer.text);
+    let mut offset = 0;
+    for run in layer.char_runs() {
+        for c in layer.text[offset..offset+run.len].chars() {
+            assert_eq!(run.style.baseline, if c == '*' { FontBaseline::Superscript } else { FontBaseline::Normal });
+        }
+        offset += run.len;
+    }
 }

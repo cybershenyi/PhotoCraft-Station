@@ -89,7 +89,6 @@ int wmain(int argc,wchar_t**argv) try {
         return status;
     }
     init_apartment();
-    if(name==L"ambience")return ambience();
     if(name==L"player")return audio_player();
     if(name==L"recognize") return recognize(argc,argv);
     return 1;

@@ -246,3 +246,26 @@ fn bulk_load_summary_counts_unsupported_steps_of_surviving_sets() {
     assert_eq!(names(&app), ["A", "B"]);
     assert!(app.session.actions().list.actions()[0].steps.iter().any(|step| step.command == "actions.photoshopStep"));
 }
+
+#[test]
+fn station_drop_loads_actions_without_opening_a_document() {
+    use crate::file_open::DropTo;
+    use craft::ui::runtime::drag::OsFile;
+    let mut app = super::runner_tests::disk_app(Arc::new(ScriptedFiles::default()));
+    let ctx = egui::Context::default();
+    let mut f = OsFile::default();
+    f.name = "test.ATN".into();
+    f.bytes = Some(action_set_bytes("Imported", "Dropped").into());
+    let count = app.session.documents().len();
+    app.open_dropped(&ctx, vec![f], DropTo::Window);
+    assert!(names(&app).contains(&"Dropped"), "{}", app.ui.status);
+    if let Ok(path) = std::env::var("STATION_TEST_ATN") {
+        let mut native = OsFile::default();
+        native.name = "test.atn".into();
+        native.path = Some(path.into());
+        app.open_dropped(&ctx, vec![native], DropTo::Window);
+        assert!(!app.ui.status_error, "{}", app.ui.status);
+        assert!(names(&app).contains(&"robot"), "{}", app.ui.status);
+    }
+    assert_eq!(count, app.session.documents().len());
+}

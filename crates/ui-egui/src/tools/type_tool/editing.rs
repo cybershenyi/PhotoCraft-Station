@@ -46,7 +46,9 @@ pub fn edit_active(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
         commit(app);
         let previous_tool = app.ui.tool;
         let key = session_key(app);
-        begin_edit(app, ctx, id, &key)?;
+        #[cfg(any(target_os="macos",windows))]
+    if crate::export_dialog::studio::workshop::edit_text(app,id){return Ok(());}
+    begin_edit(app, ctx, id, &key)?;
         app.ui.text_edit = Some(TextEdit { layer: id.0, document: active_doc_id(app), caret: n, anchor: 0, session: key, created: false, mask: false });
         app.ui.text_edit_return_tool = (previous_tool != tool).then_some(previous_tool);
     } else {
@@ -74,6 +76,8 @@ pub fn edit_at(app: &mut PhotocraftApp, ctx: &egui::Context, x: f64, y: f64) -> 
         return false;
     }
     let key = session_key(app);
+    #[cfg(any(target_os="macos",windows))]
+    if crate::export_dialog::studio::workshop::edit_text(app,id){return true;}
     if begin_edit(app, ctx, id, &key).is_err() {
         return false;
     }

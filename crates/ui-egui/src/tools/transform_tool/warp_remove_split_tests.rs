@@ -25,7 +25,12 @@ fn warp_harness() -> Harness {
     let mut app = app_with_square(640, photocraft_geom::Rect::new(80, 80, 560, 560));
     let ctx = app.ctx().clone();
     begin_warp(&mut app, &ctx).unwrap();
-    harness(app, egui::vec2(1400.0, 900.0))
+    // Headless test fonts lack CJK. Only mesh edits are asserted here.
+    let size = egui::vec2(1400.0, 900.0);
+    egui_kittest::Harness::builder().allow_missing_glyphs().with_context(app.ctx().clone()).with_size(size).with_max_steps(64).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        app
+    })
 }
 
 fn grid(h: &mut Harness, size: usize) {
@@ -138,26 +143,77 @@ fn assert_uses_center(h: &mut Harness) {
 }
 
 #[test]
-fn a_crossing_or_an_unpicked_grid_uses_the_center() {
+fn an_unpicked_grid_uses_the_center() {
     let mut h = warp_harness();
     grid(&mut h, 3);
-    pick(&mut h, 1, 1);
     assert_uses_center(&mut h);
 
+    // Undoing the removal of a picked crossing leaves nothing picked.
+    invoke(&mut h, "edit.undo", json!({}));
+    h.run_steps(2);
+    pick(&mut h, 1, 1);
+    invoke(&mut h, REMOVE, json!({}));
     invoke(&mut h, "edit.undo", json!({}));
     h.run_steps(2);
     assert_uses_center(&mut h);
 }
 
+/// #27818: both lines through a picked crossing go and every other line stays, wherever the
+/// crossing lies from the centre.
 #[test]
-fn a_crossing_of_two_added_splits_uses_the_center() {
+fn a_picked_crossing_removes_both_of_its_lines() {
+    for (size, column, row) in [(3, 1, 1), (3, 2, 1), (4, 2, 2), (4, 1, 3)] {
+        let mut h = warp_harness();
+        grid(&mut h, size);
+        let before = session_warp(h.state()).mesh.clone();
+        pick(&mut h, column, row);
+        invoke(&mut h, REMOVE, json!({}));
+
+        let (mut us, mut vs) = (before.us.clone(), before.vs.clone());
+        us.remove(column);
+        vs.remove(row);
+        let after = &session_warp(h.state()).mesh;
+        assert_eq!((&after.us, &after.vs), (&us, &vs), "{size} x {size} at ({column}, {row})");
+    }
+}
+
+#[test]
+fn removing_the_only_crossing_restores_the_default_grid_in_one_undo_step() {
+    let mut h = warp_harness();
+    // This engine exposes a 2x2 grid through two splits, not the grid presets.
+    invoke(&mut h, "edit.transform.splitWarpHorizontally", json!({"at": [320, 320]}));
+    invoke(&mut h, "edit.transform.splitWarpVertically", json!({"at": [344, 320]}));
+    h.run_steps(3);
+
+    // The added lines' own knots, whatever other lines the Default grid's split made real.
+    let mesh = session_warp(h.state()).mesh.clone();
+    let index = |knots: &[f64], at: f64| knots.iter().position(|k| (k - at).abs() < 1e-6).unwrap();
+    pick(&mut h, index(&mesh.us, 0.55), index(&mesh.vs, 0.5));
+    let before = session_warp(h.state()).warp.clone();
+    invoke(&mut h, REMOVE, json!({}));
+    let warp = session_warp(h.state());
+    assert_eq!((warp.mesh.columns(), warp.mesh.rows()), (1, 1));
+    assert!(warp.warp.is_identity());
+
+    invoke(&mut h, "edit.undo", json!({}));
+    assert_eq!(session_warp(h.state()).warp, before, "one Undo brings both lines back");
+}
+
+#[test]
+fn a_crossing_of_two_added_splits_removes_both() {
     let mut h = warp_harness();
     invoke(&mut h, "edit.transform.splitWarpHorizontally", json!({"at": [320, 320]}));
     invoke(&mut h, "edit.transform.splitWarpVertically", json!({"at": [344, 320]}));
     h.run_steps(3);
 
-    pick(&mut h, 2, 1);
-    assert_uses_center(&mut h);
+    // The added lines' own knots, whatever other lines the Default grid's split made real.
+    let mesh = session_warp(h.state()).mesh.clone();
+    let index = |knots: &[f64], at: f64| knots.iter().position(|k| (k - at).abs() < 1e-6).unwrap();
+    pick(&mut h, index(&mesh.us, 0.55), index(&mesh.vs, 0.5));
+    invoke(&mut h, REMOVE, json!({}));
+    let warp = session_warp(h.state());
+    assert_eq!((warp.mesh.columns(), warp.mesh.rows()), (1, 1), "the Default grid is back");
+    assert!(warp.warp.is_identity());
 }
 
 #[test]

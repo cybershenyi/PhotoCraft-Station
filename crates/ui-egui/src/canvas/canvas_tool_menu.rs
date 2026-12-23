@@ -2397,7 +2397,10 @@ pub(crate) fn run(
             app.ui.canvas_tool_menu = None;
         }
     }
-    crate::brush_picker::show_at(ui, app);
+    // A picker belongs to the canvas that opened it, not every window (#16897).
+    if app.session.active_index().is_some_and(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id() == canvas.response.id) {
+        crate::brush_picker::show_at(ui, app);
+    }
 }
 
 #[cfg(test)]

@@ -10,17 +10,24 @@ use std::{
     time::{Duration, Instant},
 };
 mod area;
+mod candidates;
 mod console;
 mod contact;
 mod jobs;
+mod gpt;
 mod network;
 mod panels;
+mod prompt;
 use area::{Area, Range};
 use jobs::{Draft, Task};
 const SERVICE: &str = "local.photocraft.studio";
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Seat {
+    ark_plan_full_key_path: bool,
+    watermark: bool,
+    avatar: Option<usize>,
+    card_alias: String,
     name: String,
     base: String,
     model: String,
@@ -31,9 +38,54 @@ struct Seat {
     protocol: u8,
     alternatives: Vec<String>,
     price: f32,
+    create_size: u8,
+    create_quality: u8,
 }
+const ARK_PLAN: &str = "https://ark.cn-beijing.volces.com/api/plan/v3";
+const QWEN_PLAN: &str = "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1";
+const SEED_PLAN_MODELS: [&str;3] = ["doubao-seedream-5.5", "doubao-seedream-5.0-pro", "doubao-seedream-5.0-flash"];
+const QWEN_PLAN_MODEL: &str = "qwen-image-3.0-pro";
 impl Seat {
+    fn normalize_image_endpoint(&mut self) {
+        let url = self.base.trim().trim_end_matches('/');
+        for (i, plan, suffix) in [(1, ARK_PLAN, "/images/generations"), (2, QWEN_PLAN, "/services/aigc/multimodal-generation/generation")] {
+            let root = url.strip_suffix(suffix).unwrap_or(url);
+            if root == plan || root == Self::preset(i).base {
+                self.protocol = i as u8;
+                self.base = root.to_owned();
+                if i==1 {
+                    let metered=Self::preset(1).model;
+                    let api=self.base!=ARK_PLAN;
+                    self.alternatives.retain(|m| if api { !SEED_PLAN_MODELS.contains(&m.as_str()) } else { m!=&metered });
+                    if !api {
+                        if self.model==metered || self.model=="doubao-seedream-5-5" || self.model.is_empty() { self.model=SEED_PLAN_MODELS[0].into(); }
+                        for m in SEED_PLAN_MODELS {
+                            if !self.alternatives.iter().any(|v|v==m) {self.alternatives.push(m.into());}
+                        }
+                    } else if SEED_PLAN_MODELS.contains(&self.model.as_str()) { self.model=metered; }
+                }
+                return;
+            }
+        }
+    }
+    fn plan(&self) -> bool { matches!(self.base.as_str(), ARK_PLAN | QWEN_PLAN) }
+
+    fn dealer_image(&self) -> bool {
+        let model = self.model.to_ascii_lowercase();
+        self.image && !["deepseek", "claude", "kimi", "glm", "mimo"].iter().any(|id| model.contains(*id))
+    }
+    fn gpt_size(&self) -> Option<&'static str> {
+        if !self.model.starts_with("gpt-image") { return None; }
+        ["1024x1024", "1536x1024", "1024x1536"].get(self.create_size.wrapping_sub(1) as usize).copied()
+    }
+    fn gpt_quality(&self) -> Option<&'static str> {
+        if !self.model.starts_with("gpt-image") { return None; }
+        ["low", "medium", "high"].get(self.create_quality.wrapping_sub(1) as usize).copied()
+    }
     fn account(&self, n: usize) -> String {
+        if self.ark_plan_full_key_path && self.base==ARK_PLAN {
+            return format!("{n}/{ARK_PLAN}/images/generations");
+        }
         format!("{n}/{}", self.base.trim_end_matches('/'))
     }
     fn is_local(&self) -> bool {
@@ -50,19 +102,34 @@ impl Seat {
     }
     fn preset(i: usize) -> Self {
         let (name, model, role, base, protocol, image) = match i {
-            0 => ("OpenAI", "gpt-image-1", 12, "https://api.openai.com/v1", 0, true),
-            1 => ("豆包 Seedream", "doubao-seedream-5-5-261028", 16, "https://ark.cn-beijing.volces.com/api/v3", 1, true),
+            0 => ("GPT", "gpt-image-2.6-flare", 12, "https://api.openai.com/v1", 0, true),
+            1 => ("doubao", "doubao-seedream-5-5-261028", 16, "https://ark.cn-beijing.volces.com/api/v3", 1, true),
             2 => ("千问 Image", "qwen-image-2.1-turbo", 14, "https://dashscope.aliyuncs.com/api/v1", 2, true),
-            3 => ("自定义中转", "", 15, "", 0, true),
-            4 => ("Grok", "", 7, "", 0, true),
-            5 => ("Gemini", "", 5, "", 0, true),
-            6 => ("FLUX", "", 4, "", 0, true),
-            _ => ("视觉问答", "", 1, "", 0, false),
+            3 => ("自定义", "", 15, "", 0, true),
+            4 => ("Grok", "grok-imagine-image-2.0", 7, "https://api.x.ai/v1", 0, true),
+            5 => ("Gemini", "google/gemini-3.1-flash-image", 5, "https://openrouter.ai/api/v1", 0, true),
+            6 => ("FLUX", "black-forest-labs/flux.2-pro", 4, "https://openrouter.ai/api/v1", 0, true),
+            _ => ("腾讯混元", "tencent/hy-image-v3.5-preview", 8, "https://openrouter.ai/api/v1", 0, true),
         };
-        Self { name: name.into(), model: model.into(), role, base: base.into(), protocol, image, enabled: i == 0, quantity: 1, ..Default::default() }
+        Self { name: name.into(), model: model.into(), role, base: base.into(), protocol, image, enabled: false, quantity: 1, alternatives: if i==0 {["gpt-image-2.6-sunburst","gpt-image-2.6-flare","gpt-image-2.5-sunburst","gpt-image-2.5-flare"].map(String::from).to_vec()}else{vec![]}, ..Default::default() }
     }
     fn title(&self, i: usize) -> String {
-        if self.name.trim().is_empty() { format!("自定义接口 {}", i + 1) } else { self.name.clone() }
+        if i == 3 {
+            if !self.card_alias.trim().is_empty() {
+                return self.card_alias.trim().to_owned();
+            }
+            if self.name.trim().is_empty() || self.name == "自定义" {
+                return roles::image_label(15).unwrap_or("Custom").into();
+            }
+        }
+        if matches!(self.name.trim(), "豆包 Seedream" | "豆包" | "seed" | "doubao") {
+            let portrait = if i == 1 && self.role == 13 { 13 } else { 16 };
+            return roles::image_label(portrait).unwrap_or("doubao").into();
+        }
+        if self.name.trim().eq_ignore_ascii_case("relay") || matches!(self.name.trim(), "自定义中转" | "自定义中转站" | "自訂中轉" | "自訂中轉站" | "Custom gateway") {
+            return roles::image_label(15).unwrap_or("Custom").into();
+        }
+        if self.name.trim().is_empty() { format!("自定义接口 {}", i + 1) } else { crate::i18n::station(&self.name).to_owned() }
     }
 }
 struct Reference {
@@ -77,8 +144,15 @@ struct PreviewImage {
     pan: egui::Vec2,
     path: Option<PathBuf>,
 }
+struct DealerIntro {
+    demo: bool,
+    elapsed: f32,
+    last_frame: std::time::Instant,
+}
+
 #[derive(Default)]
 pub(super) struct Desk {
+    rename_card: Option<String>,
     contact: contact::Contact,
     review_rx: Option<Receiver<Result<Vec<(u64, String, String)>, String>>>,
     names: Vec<(u64, String, String)>,
@@ -89,6 +163,8 @@ pub(super) struct Desk {
     key: String,
     confirm: bool,
     remember: bool,
+    // Keep only the saved character count for this account, never fill the editor from Keychain.
+    key_status: Option<(String, usize)>,
     session_keys: HashMap<String, String>,
     models_rx: Option<(usize, String, Receiver<Result<Vec<String>, String>>)>,
     textures: HashMap<usize, TextureHandle>,
@@ -96,30 +172,39 @@ pub(super) struct Desk {
     loaded: bool,
     range: Range,
     preview: area::Preview,
+    pub(super) dealer_accounts: bool,
     large: bool,
     zoom: Option<PreviewImage>,
     mode: usize,
     prompt: String,
     studio_prompt: String,
+    studio_models: [Vec<String>; 8],
+    studio_quantity: u8,
+    studio_reference: Vec<Reference>,
+    studio_history: bool,
+    studio_batch: usize,
     reference: Vec<Reference>,
     jobs: Vec<Task>,
     queue: Vec<Draft>,
     serial: usize,
     slots: usize,
+    demo_seen: bool,
+    intro: Option<DealerIntro>,
     order: [usize; 8],
-    style: usize,
     gallery: Vec<(PathBuf, TextureHandle)>,
     picked: Option<usize>,
+    chosen:Vec<PathBuf>,
     gallery_loaded: bool,
+    studio_preview: Option<(PathBuf, u32, TextureHandle)>,
     range_dirty: bool,
     studio_ref: bool,
-    prompt_from_doc: Option<u64>,
-    per_doc: HashMap<u64, String>,
+    configured: HashMap<String,bool>,
+    testing: bool,
 }
 impl Desk {
     fn persist(&mut self) {
         let data =
-            [("seats.json", json!(self.seats)), ("studio-ai.json", json!({"range":self.range,"slots":self.slots,"order":self.order,"style":self.style}))];
+            [("seats.json", json!(self.seats)), ("studio-ai.json", json!({"range":self.range,"slots":self.slots,"dealerDemoSeen":self.demo_seen,"order":self.order,"creatorModels":self.studio_models,"creatorQuantity":self.studio_quantity}))];
         for (name, v) in data {
             let temp = config().join(format!("{name}.{}.tmp", std::process::id()));
             if let Err(e) =
@@ -139,54 +224,94 @@ impl Desk {
         self.remember = cfg!(target_os="macos");
         self.seats =
             std::fs::read(config().join("seats.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| std::array::from_fn(Seat::preset));
-        for seat in &mut self.seats {
+        for (i,seat) in self.seats.iter_mut().enumerate() {
+            if !seat.image || seat.model.to_ascii_lowercase().contains("claude") || (i != 3 && seat.name.to_ascii_lowercase().contains("claude")) || (i!=3 && seat.base.is_empty() && seat.model.is_empty()) {
+                let backup=config().join("seats.before-image-only.json");
+                if !backup.exists() && config().join("seats.json").is_file() {
+                    if let Err(err) = std::fs::copy(config().join("seats.json"),backup) {
+                        self.message=err.to_string();
+                    }
+                }
+                *seat=Seat::preset(i);
+            }
+            // Keep existing keychain identifiers when migrating a pasted REST endpoint.
+            seat.ark_plan_full_key_path |= seat.base.trim_end_matches('/')==format!("{ARK_PLAN}/images/generations");
+            seat.normalize_image_endpoint();
+            if i == 3 && (seat.name.eq_ignore_ascii_case("relay") || matches!(seat.name.trim(), "自定义中转" | "自定义中转站" | "自訂中轉" | "自訂中轉站" | "Custom gateway")) {
+                seat.name = Seat::preset(3).name;
+            }
+            if i==0 && seat.base==Seat::preset(0).base && seat.model=="gpt-image-1" && seat.name=="OpenAI" {
+                seat.model=Seat::preset(0).model;
+            }
+            if i==0 && seat.alternatives.is_empty(){seat.alternatives=Seat::preset(0).alternatives;}
+            seat.alternatives.retain(|name|!name.to_ascii_lowercase().contains("claude"));
             seat.quantity = seat.quantity.clamp(1, 4);
-            seat.role = seat.role.min(roles::PORTRAITS.len() - 1);
+            if roles::image_label(seat.role).is_none() { seat.role = Seat::preset(i).role; }
             seat.protocol = seat.protocol.min(2);
         }
         let settings: Value = std::fs::read(config().join("studio-ai.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+        self.studio_models = serde_json::from_value(settings["creatorModels"].clone()).unwrap_or_else(|_| {
+            std::array::from_fn(|i| {
+                let seat = &self.seats[i];
+                if seat.image && seat.enabled { vec![seat.model.clone()] } else { Vec::new() }
+            })
+        });
+        self.studio_quantity = settings["creatorQuantity"].as_u64().unwrap_or(1).clamp(1,4) as u8;
         self.range = serde_json::from_value::<Range>(settings["range"].clone()).unwrap_or_default().sanitize();
-        self.slots = match settings["slots"].as_u64() {
-            Some(6) => 6,
-            Some(8) => 8,
-            _ => 4,
-        };
-        self.style = settings["style"].as_u64().unwrap_or(0).min(2) as usize;
+        self.demo_seen = settings["dealerDemoSeen"].as_bool().unwrap_or(false);
+        self.slots = settings["slots"].as_u64().filter(|n| (1..=8).contains(n)).unwrap_or(4) as usize;
         self.order =
-            serde_json::from_value::<[usize; 8]>(settings["order"].clone()).ok().filter(|v| (0..8).all(|i| v.contains(&i))).unwrap_or([0, 1, 2, 3, 4, 5, 6, 7]);
+            serde_json::from_value::<[usize; 8]>(settings["order"].clone()).ok().filter(|v| (0..8).all(|i| v.contains(&i))).filter(|v|self.demo_seen || *v!=[0,1,2,3,4,5,6,7]).unwrap_or([0,1,2,5,4,7,6,3]);
     }
     pub(super) fn edit_selection(&mut self, remove: bool) {
         self.load();
         self.mode = usize::from(!remove);
     }
-    fn sync(&mut self, app: &PhotocraftApp) {
-        self.load();
-        let next = app.session.active().map(|st| st.doc.id.0);
-        if self.prompt_from_doc != next {
-            if let Some(id) = self.prompt_from_doc {
-                self.per_doc.insert(id, self.prompt.clone());
-            }
-            if let Some(p) = next.and_then(|id| self.per_doc.get(&id)) {
-                self.prompt = p.clone();
-            }
-            self.prompt_from_doc = next;
-            self.per_doc.retain(|id, _| app.session.documents().iter().any(|st| st.doc.id.0 == *id));
-        }
+    fn sync(&mut self, _app: &PhotocraftApp) { self.load(); }
+    fn configured(&mut self,i:usize)->bool {
+        let id=self.seats[i].account(i);
+        self.session_keys.contains_key(&id) || *self.configured.entry(id.clone()).or_insert_with(||stored_key(&id).is_some_and(|k|!k.trim().is_empty()))
     }
     fn picture(&mut self, ctx: &egui::Context, role: usize) -> Option<TextureHandle> {
         if let Some(t) = self.textures.get(&role) {
             return Some(t.clone());
         }
         let (name, data) = roles::PORTRAITS.get(role)?;
-        let src = image::load_from_memory(data).ok()?.thumbnail(500, 700).to_rgba8();
+        let art = image::load_from_memory(data).ok()?;
+        // Figme board 640 uses two 2×2 sheets. Match its clipped frames without resampling the source.
+        let tile = match *name {
+            "baidu"=>Some((0,0)),
+            "seed"=>Some((1,0)),
+            "deepseek-rice"=>Some((0,1)),
+            "glm"|"duo-deepseek-claude-rice"=>Some((1,1)),
+            _=>None,
+        };
+        let art=if let Some((x,y))=tile {
+            let (w,h)=(art.width()/2,art.height()/2);
+            art.crop_imm(x*w,y*h,w,h)
+        } else { art };
+        let mut src = art.thumbnail(500, 700).to_rgba8();
+        // Cache antialiased transparent corners so they scale with the flip.
+        let (w, h) = src.dimensions();
+        let radius = w as f32 * 0.047;
+        for (x, y, pixel) in src.enumerate_pixels_mut() {
+            let dx = radius - x.min(w - 1 - x) as f32 - 0.5;
+            let dy = radius - y.min(h - 1 - y) as f32 - 0.5;
+            if dx > 0. && dy > 0. {
+                let coverage = (radius + 0.5 - dx.hypot(dy)).clamp(0., 1.);
+                pixel[3] = (pixel[3] as f32 * coverage).round() as u8;
+            }
+        }
         let t = pixels::texture(ctx, name, &src);
         self.textures.insert(role, t.clone());
         Some(t)
     }
     fn gallery(&mut self, ctx: &egui::Context) {
+        self.studio_preview = None;
         self.gallery.clear();
+        self.chosen.clear();
         self.picked = None;
-        let mut paths: Vec<_> = std::fs::read_dir(config().join("Candidates"))
+        let mut paths: Vec<_> = std::fs::read_dir(config().join("StudioCandidates"))
             .into_iter()
             .flatten()
             .flatten()
@@ -211,9 +336,25 @@ impl Desk {
         let pic = image::open(path).map_err(|e| e.to_string())?;
         Ok(pixels::texture(ctx, "Preview", &if w.max(h) > side { pic.thumbnail(side, side).to_rgba8() } else { pic.to_rgba8() }))
     }
+    fn gallery_texture(&mut self, ctx: &egui::Context, path: &Path, size: egui::Vec2) -> Result<TextureHandle, String> {
+        // Round up in steps so live window resizing reuses the current texture.
+        let limit = ctx.input(|i| i.max_texture_side).min(4096) as u32;
+        let pixels = (size.x.max(size.y) * ctx.pixels_per_point()).ceil() as u32;
+        let side = (pixels.div_ceil(512) * 512).max(512).min(limit);
+        if let Some((cached, loaded, tex)) = &self.studio_preview
+            && cached == path && *loaded >= side {
+            return Ok(tex.clone());
+        }
+        let tex = Self::image_texture(ctx, path, side)?;
+        self.studio_preview = Some((path.to_owned(), side, tex.clone()));
+        Ok(tex)
+    }
     fn enlarge(&mut self, ctx: &egui::Context, path: &Path) {
         match Self::image_texture(ctx, path, 4096) {
             Ok(texture) => {
+                if let Some(i) = self.gallery.iter().position(|(p,_)| p == path) {
+                    self.picked = Some(i);
+                }
                 self.zoom = Some(PreviewImage {
                     title: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
                     texture,
@@ -237,15 +378,9 @@ impl Desk {
         let i = self.seats.iter().position(|s| !s.image && s.enabled).or_else(|| self.seats.iter().position(|s| !s.image)).unwrap_or(self.index);
         let busy = self.review_rx.is_some();
         ui.weak("先预览建议，确认后再修改图层。");
-        if !self.seats[i].image {
-            ui.label(format!("问答模型 · {}  {}", self.seats[i].name, self.seats[i].model));
-        } else {
-            ui.label("在线拟名需要先在 API 控制台设置问答模型。");
-        }
         let local = ui.add_enabled(!busy, egui::Button::new("本地按类型编号")).clicked();
-        let online = ui.add_enabled(!busy && !self.seats[i].image, egui::Button::new(if busy { "正在整理…" } else { "发送名称并整理" })).clicked();
-        ui.weak("按名称整理只发送图层名称、类型与编号。");
-        let samples = self.contact.panel(ui, doc, rev, ids, !busy && !self.seats[i].image);
+        let online=false;
+        let samples:Vec<(u64,Arc<Vec<u8>>)>=Vec::new();
         if local || online || !samples.is_empty() {
             let mut rows: Vec<_> = doc
                 .walk()
@@ -280,7 +415,7 @@ impl Desk {
                         json!(rows)
                     );
                     let out = jobs::key_for(&seat, i, mem)
-                        .and_then(|key| network::send(&seat, &key, &prompt, &images, None, true).map(|reply| reply.text))
+                        .and_then(|key| network::send(&seat, &key, &prompt, &images, None, true, None, false).map(|reply| reply.text))
                         .and_then(|s| {
                             let body = s.trim().trim_start_matches("```json").trim_matches('`').trim();
                             let map = serde_json::from_str::<HashMap<String, String>>(body).map_err(|_| "模型未返回有效 JSON".to_owned())?;
@@ -422,3 +557,17 @@ fn stored_key(account: &str) -> Option<String> {
     #[cfg(windows)]
     { let _ = account; None }
 }
+
+impl Desk {
+    fn face_texture(&mut self, ctx: &egui::Context, key: usize, bytes: &[u8]) -> Option<TextureHandle> {
+        if let Some(t) = self.textures.get(&key) {
+            return Some(t.clone());
+        }
+        let src = image::load_from_memory(bytes).ok()?.to_rgba8();
+        let t = pixels::texture(ctx, &format!("dealer-face-{key}"), &src);
+        self.textures.insert(key, t.clone());
+        Some(t)
+    }
+}
+mod ornament;
+mod price;

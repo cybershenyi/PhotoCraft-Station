@@ -149,6 +149,9 @@ fn persist_colors(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if app.prefs_rt.tool_colors == Some(now) && app.prefs_rt.tool_cmyk_picks == app.session.tools.cmyk_picks && app.prefs_rt.tool_cmyk_roles == Some(roles) {
         return;
     }
+    if app.prefs_rt.launch_type_foreground.is_some_and(|fg| fg != now[0][0]) {
+        app.prefs_rt.launch_type_foreground = None;
+    }
     app.prefs_rt.tool_colors = Some(now);
     app.prefs_rt.tool_cmyk_picks = app.session.tools.cmyk_picks.clone();
     app.prefs_rt.tool_cmyk_roles = Some(roles);

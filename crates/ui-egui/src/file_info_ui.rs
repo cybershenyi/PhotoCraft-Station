@@ -146,7 +146,11 @@ fn initial_fields(info: &Value) -> DialogFields {
 }
 
 fn command_params(fields: &DialogFields) -> Value {
-    Value::Object(BASIC_KEYS.into_iter().map(|key| (key.to_owned(), json!(fields.text(key).unwrap_or_default()))).collect())
+    let mut result=Value::Object(BASIC_KEYS.into_iter().map(|key| (key.to_owned(), json!(fields.text(key).unwrap_or_default()))).collect());
+    for name in ["stationMake","stationModel","stationLens"]{
+        if let Some(v)=fields.text(name){result[name]=json!(v);}
+    }
+    result
 }
 
 /// Opens on the last page shown, keeping Basic's values from this document, not a previous form.
@@ -289,6 +293,29 @@ impl StackDialog for FileInfoDialog {
                                 ParamRows::new(tl!("Basic"), &rows, Bind::bound(fields)).show(ui);
                             }
                             "cameraData" => {
+                                let title=fields.text("stationModel").unwrap_or("选择机型…").to_owned();
+                                ui.menu_button(title, |ui|{
+                                    let id=ui.id().with("filter-camera");
+                                    let mut filter=ui.ctx().data(|m|m.get_temp::<String>(id)).unwrap_or_default();
+                                    if ui.add(egui::TextEdit::singleline(&mut filter).hint_text("搜索品牌或型号")).changed(){
+                                        ui.ctx().data_mut(|m|m.insert_temp(id,filter.clone()));
+                                    }
+                                    let filter=filter.to_lowercase();
+                                    egui::ScrollArea::vertical().max_height(300.).show(ui,|ui|{
+                                        for row in include_str!("station-cameras.tsv").lines().filter(|r|r.to_lowercase().contains(&filter)){
+                                            let mut parts=row.split('\t');
+                                            let (Some(make),Some(model),Some(lens))=(parts.next(),parts.next(),parts.next()) else{continue};
+                                            if ui.button(format!("{make}  ·  {model}")).clicked(){
+                                                for (k,v) in [("stationMake",make),("stationModel",model),("stationLens",lens)]{fields.set(k,v.to_owned());}
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                                });
+                                if let Some(make)=fields.text("stationMake"){
+                                    ui.label(format!("待写入 XMP   {make}  {}",fields.text("stationLens").unwrap_or_default()));
+                                }
+                                ui.weak("预设写入 XMP，保留原始 EXIF。下方为当前文件数据。");
                                 ParamRows::new(tl!("Camera Data"), &self.camera_params, Bind::bound(&mut self.camera_fields)).read_only(true).show(ui);
                             }
                             "history" => {

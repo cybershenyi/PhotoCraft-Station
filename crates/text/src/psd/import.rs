@@ -575,6 +575,18 @@ pub(crate) fn char_style(base: &[Option<&E>], d: &E, fonts: &[String], k: f32) -
         s.weight = r.weight;
         s.italic = r.italic;
         s.postscript_name = Some(ps.clone());
+        // Ignore stale hints if another editor changed the run's font.
+        if d.get("PcFace").and_then(E::as_str) == Some(ps.as_str())
+            && let Some(family) = d.get("PcFamily").and_then(E::as_str).filter(|n| !n.is_empty() && n.len() <= MAX_FONT_NAME)
+            && let Some(style) = d.get("PcStyle").and_then(E::as_str).filter(|n| n.len() <= MAX_FONT_NAME)
+            && let Some(weight) = d.get("PcWeight").and_then(E::as_i64).filter(|n| (1..=1000).contains(n))
+            && let Some(italic) = d.get("PcItalic").and_then(E::as_bool)
+        {
+            s.font_family = family.to_owned();
+            s.font_style = style.to_owned();
+            s.weight = weight as u16;
+            s.italic = italic;
+        }
     }
     if let Some(v) = numk("FontSize", k) {
         s.size_pt = v;

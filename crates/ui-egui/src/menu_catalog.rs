@@ -191,6 +191,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Image", "Mode"], "---", None, "---"),
     (&["Image", "Mode"], "Color Table…", None, "image.mode.colorTable"),
     (&["Image"], "---", None, "---"),
+    (&["Image", "Adjustments"], "调色大师…", None,"image.stationColor"),
     (&["Image", "Adjustments"], "Brightness/Contrast…", None, "image.adjustments.brightnessContrast"),
     (&["Image", "Adjustments"], "Levels…", Some("Cmd+L"), "image.adjustments.levels"),
     (&["Image", "Adjustments"], "Curves…", Some("Cmd+M"), "image.adjustments.curves"),
@@ -274,6 +275,8 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer"], "---", None, "---"),
     (&["Layer"], "Quick Export as PNG", Some("Cmd+Shift+'"), "layer.quickExportAsPng"),
     #[cfg(any(target_os = "macos", windows))]
+    (&["Layer"], "创建组件", Some("Cmd+Alt+K"),"layer.stationCreateComponent"),
+    (&["Layer"], "创建与管理组件…", None,"layer.stationComponent"),
     (&["Layer"], "导出选区供外部AI编辑", None, "layer.externalAiSelection"),
     (&["Layer"], "Export As…", Some("Cmd+Alt+Shift+'"), "layer.exportAs"),
     (&["Layer"], "---", None, "---"),
@@ -835,8 +838,6 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Window"], "整理图层", None, "window.panel.studioTidy"),
     #[cfg(any(target_os = "macos", windows))]
     (&["Window"], "计时与记账", None, "window.panel.studioLedger"),
-    #[cfg(any(target_os = "macos", windows))]
-    (&["Window"], "白噪音", None, "window.panel.studioSound"),
     #[cfg(any(target_os = "macos", windows))]
     (&["Window"], "在线音乐", None, "window.panel.studioMusic"),
     #[cfg(any(target_os = "macos", windows))]

@@ -107,6 +107,15 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(id) = app.layers_rename {
         panel = panel.start_rename(id);
     }
+    if st.doc.walk().iter().any(|(_,_,l)| photocraft_engine::components::link(l).is_some()) {
+        let dark = crate::theme::Tokens::get(ui.ctx()).dark;
+        panel = panel.trailing(move |id, _| {
+            use craft::ui::{display::Text, fonts::FontRef, primitives::DocRun, style::DataColor};
+            let Some((_, master)) = st.doc.layer(*id).and_then(photocraft_engine::components::link) else { return Text::new("") };
+            let color = if dark { egui::Color32::from_rgb(244,109,217) } else { egui::Color32::from_rgb(173,22,147) };
+            Text::spans(&[DocRun::new(if master { "❖" } else { "◇" }, FontRef::proportional(), 16., DataColor::new(color))])
+        }, |_,_| {});
+    }
     let out = panel.show(ui);
     // A press in the panel marks the key focus it gives the rows as a click's; the mark lasts while the rows keep the
     // focus, and goes once they lose it with the pointer at rest (Tab elsewhere, a click on another panel).

@@ -114,10 +114,6 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) 
         return Ok(false);
     }
     let show = show.unwrap_or_else(|| !is_front(app, panel));
-    #[cfg(any(target_os = "macos", windows))]
-    if show && panel == "studioWords" {
-        crate::export_dialog::studio::ocr::start(app)?;
-    }
     if app.ui.docking.layout().opens_in_flyout(&owned) {
         app.ui.flyout = show.then_some(owned);
         return Ok(show);
@@ -136,9 +132,21 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) 
     Ok(show)
 }
 
+/// Keep button-triggered panels within the editor. Position once on opening so
+/// normal drags, resizing and docking still work after the panel is visible.
+pub(crate) fn near_button(button: egui::Rect, screen: egui::Rect, size: egui::Vec2) -> egui::Rect {
+    let room = screen.shrink(5.);
+    let size = size.min(room.size().max(egui::Vec2::splat(1.)));
+    let above = button.top() - room.top() - 6.;
+    let below = room.bottom() - button.bottom() - 6.;
+    let y = if below >= size.y || below >= above { button.bottom() + 6. } else { button.top() - size.y - 6. };
+    let pos = egui::pos2(button.center().x-size.x*0.5, y).min(room.max-size).max(room.min);
+    egui::Rect::from_min_size(pos, size)
+}
+
 /// Reposition only standalone floats. Keep user-created docks and tab groups intact.
 pub(crate) fn toggle_at_status(app: &mut PhotocraftApp, panel: &str, button: egui::Rect, screen: egui::Rect) -> Result<(), String> {
-    if is_front(app, panel) || is_shown(app, panel) {
+    if is_front(app, panel) || is_shown(app, panel) || app.workspaces.set.locked {
         return show_panel(app, panel, None).map(|_| ());
     }
     let open = Action::open(panel.to_owned(), None);
@@ -146,12 +154,10 @@ pub(crate) fn toggle_at_status(app: &mut PhotocraftApp, panel: &str, button: egu
     if !next.layout().floating.iter().any(|w| w.contains(panel) && w.panels().count() == 1) {
         return show_panel(app, panel, None).map(|_| ());
     }
-    let mut size = float_rect(&Map::new(), panel)?.size();
-    size.y += 42.;
-    let x = (button.center().x - size.x * 0.5).min(screen.right() - size.x - 4.).max(screen.left() + 4.);
-    let y = (button.top() - size.y - 5.).max(screen.top() + 4.);
-    let rect = egui::Rect::from_min_size(egui::pos2(x,y), size);
-    apply(app, vec![open, Action::move_floating(panel.to_owned(), rect)])?;
+    let size = float_rect(&Map::new(), panel)?.size() + egui::vec2(0., 42.);
+    let rect = near_button(button, screen, size);
+    // A persisted native placement otherwise wins over the fresh editor-relative rect.
+    apply(app, vec![open, Action::set_native(panel.to_owned(), None), Action::move_floating(panel.to_owned(), rect)])?;
     Ok(())
 }
 
@@ -249,6 +255,7 @@ fn stop_closed_timeline(app: &mut PhotocraftApp, closed: &[String]) {
 /// revision moves.
 #[derive(Clone, Debug, Default, PartialEq, PlainData)]
 pub(crate) struct DockSpecs {
+    caps:Vec<(String,f32)>,
     /// The interface language the labels are in.
     lang: String,
     /// Each registered panel's label, by panel id.
@@ -261,11 +268,18 @@ pub(crate) struct DockSpecs {
     tool_presets_floating_alone: bool,
 }
 
+fn caps(app:&PhotocraftApp)->Vec<(String,f32)>{
+    #[cfg(any(target_os="macos",windows))]
+    return app.delivery.limits.iter().filter(|(k,_)|app.ui.docking.layout().floating.iter().any(|win|win.contains(k.as_str())&&win.panels().count()==1)).map(|(k,h)|(k.clone(),*h)).collect();
+    #[cfg(not(any(target_os="macos",windows)))]
+    Vec::new()
+}
 impl DockSpecs {
     /// The specs' model for the interface language and the toolbar now.
     fn of(app: &PhotocraftApp) -> Self {
         let labels = registry::PANELS.iter().map(|entry| (entry.id.to_owned(), (entry.label)())).collect();
         DockSpecs {
+            caps:caps(app),
             lang: crate::i18n::current().code().to_owned(),
             labels,
             documents: tl!("Documents").to_string(),
@@ -306,7 +320,7 @@ fn dock_specs(app: &mut PhotocraftApp) -> Arc<Tracked<DockSpecs>> {
     let lang = crate::i18n::current().code();
     let toolbar_cells = super::toolbar::cells(app);
     let held = &app.dock_model.specs;
-    if held.lang != lang
+    if held.caps!=caps(app)||held.lang != lang
         || held.toolbar_cells != toolbar_cells
         || held.tool_presets_floating_alone != tool_presets_floating_alone(app)
         || held.labels.is_empty()
@@ -327,6 +341,9 @@ fn spec(specs: &DockSpecs, panel: &str) -> PanelSpec {
     let label = specs.labels.iter().find(|(id, _)| id == panel).map_or_else(|| (entry.label)(), |(_, label)| label.clone());
     let least_width = if panel == "toolPresets" && specs.tool_presets_floating_alone { TOOL_PRESETS_FLOAT_WIDTH } else { entry.min[0] };
     let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(entry.icon))).limits(SizeLimits::at_least(egui::vec2(least_width, entry.min[1])));
+    if let Some((_,h))=specs.caps.iter().find(|(k,_)|k==panel){
+        spec=spec.limits(SizeLimits::new(egui::vec2(least_width,entry.min[1]),egui::vec2(SizeLimits::BOUND,h.max(entry.min[1]))));
+    }
     if let Some(heights) = entry.heights {
         spec = spec.heights(heights);
     }
@@ -444,7 +461,19 @@ impl DockPanels<String> for Panels<'_> {
 /// Draws panel `id`'s body in `ui`, the group's body room. Each body fills that room and scrolls itself.
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
     let Some(entry) = registry::entry(id) else { return };
+    #[cfg(any(target_os="macos",windows))]
+    {app.delivery.measuring=app.ui.docking.layout().floating.iter().any(|win|win.contains(id)&&win.panels().count()==1).then(||id.to_owned());}
     (entry.body)(app, ui);
+    // Native tool windows receive their own key events. Give inner controls first refusal.
+    let ctx = ui.ctx();
+    if ctx.viewport_id() != egui::ViewportId::ROOT && !ctx.any_popup_open() && !app.dialog_open()
+        && app.ui.docking.layout().floating.iter().any(|w| w.contains(id))
+        && crate::window_keys::take_escape(ctx)
+    {
+        if let Err(err) = show_panel(app, id, Some(false)) { app.ui.status = err; }
+    }
+    #[cfg(any(target_os="macos",windows))]
+    {app.delivery.measuring=None;}
 }
 
 /// Draws the workspace, the canvas included, in the room `ui` has left. Shift+Tab usually keeps
@@ -513,9 +542,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     #[cfg(any(target_os = "macos", windows))]
     let changes = {
         let mut edits = changes;
-        for id in ["studioStrip","studioDeal"] {
+        for id in ["studioStrip","studioDeal","studioCreate","studioAccounts","studioLocal","studioWords"] {
             if app.ui.docking.layout().contains(&id.to_owned()) {
-                crate::export_dialog::studio::set_special(app,id,true);
+                if !matches!(id, "studioAccounts" | "studioLocal" | "studioWords") {crate::export_dialog::studio::set_special(app,id,true);}
                 edits.push(Action::close(id.to_owned()));
             }
         }
@@ -822,12 +851,32 @@ fn minimize_command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, St
     run(app, vec![Action::set_minimized(panel, on)])
 }
 
+/// A split tab has no column header. Give it a real, narrow dock before collapsing.
+pub(crate) fn collapse_history(app:&mut PhotocraftApp, place:PanelPlace)->Result<(),String>{
+    let panel="history".to_owned();
+    let mut changes=Vec::new();
+    if matches!(place, PanelPlace::Node(_)) {
+        let layout=app.ui.docking.layout();
+        let anchor=layout.panels().into_iter().find(|p| matches!(layout.place(p), Some(PanelPlace::Dock{..})) && p.as_str()!=TOOLBAR);
+        let target=anchor.map_or_else(||Target::new_dock(DockEdge::End),|p|Target::at(p.clone(),DockPlacement::column(true)));
+        changes.push(Action::move_group(panel.clone(),target));
+    }
+    changes.push(Action::set_iconic(panel.clone(),true));
+    changes.push(Action::resize_iconic(panel,None));
+    apply(app,changes).map(|_|())
+}
+
 /// `window.panel.iconic {panel, iconic?}`: collapses the column holding the panel, docked or floating, to icons, or
 /// expands it; without `iconic`, toggles.
 fn iconic_command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
     let fields = fields(params)?;
     let panel = required_panel(&fields)?;
     let layout = app.ui.docking.layout();
+    if panel=="history" && let Some(place)=layout.place(&panel) && !layout.opens_in_flyout(&panel)
+        && fields.get("iconic").is_none_or(|v| v.is_null() || v.as_bool()==Some(true)) {
+        collapse_history(app,place)?;
+        return Ok(Value::Null);
+    }
     let current = layout.place(&panel).and_then(|place| layout.column(&place)).map(|column| column.iconic).ok_or("panel is hidden")?;
     let on = match fields.get("iconic") {
         None | Some(Value::Null) => !current,

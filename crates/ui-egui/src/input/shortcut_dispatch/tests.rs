@@ -52,7 +52,10 @@ fn services() -> crate::Services {
 /// commands they fired in the next frame, so a key needs two frames ([`press`], [`tap`]).
 pub(crate) fn app_harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
     let ctx = app.ctx().clone();
-    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_context(ctx).with_max_steps(64).with_step_dt(1.0 / 60.0).build_eframe(move |_cc| app);
+    // Like the appearance harness, the hostless driver has no system CJK
+    // fallback for the Station status bar. This suite tests command dispatch.
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_context(ctx).with_max_steps(64).with_step_dt(1.0 / 60.0)
+        .allow_missing_glyphs().build_eframe(move |_cc| app);
     h.run_steps(8);
     h
 }
@@ -898,7 +901,7 @@ fn delete_key_targets_a_smart_objects_filter_mask() {
     assert!(smart(&h).is_none(), "no selection deletes the layer, as in Photoshop");
 }
 
-/// Delete with several layers selected removes every one of them, or edits the targeted mask when a selection exists.
+/// A marquee left on the composite must not take Delete away from a multi-layer selection.
 #[test]
 fn delete_key_with_several_layers_selected() {
     // Every selected layer goes, pixel layers too.
@@ -917,7 +920,7 @@ fn delete_key_with_several_layers_selected() {
     assert!(doc.layer(paint).is_none() && doc.layer(adj).is_none(), "both selected layers are gone");
     assert_eq!(names(&h).len(), n - 2);
 
-    // Several layers selected with the mask of the active one targeted: a selection edits the mask, none deletes the layers.
+    // Multiple layers take priority even if an adjustment targeted its mask.
     let mut h = harness();
     put_focus(&mut h, Place::Canvas);
     let s = &mut h.state_mut().session;
@@ -932,12 +935,7 @@ fn delete_key_with_several_layers_selected() {
     h.state_mut().ui.mask_target = true;
     h.run_steps(2);
     let n = names(&h).len();
-    press(&mut h, "Delete");
-    assert_eq!(logged(&h), ["edit.fillBackground"], "a selection edits the mask");
-    assert_eq!(names(&h).len(), n);
-    h.state_mut().session.execute("select.deselect", json!({})).unwrap();
-    h.run_steps(2);
-    press(&mut h, "Delete");
+    press(&mut h, "Backspace");
     assert_eq!(logged(&h), ["layer.delete"]);
     let doc = &h.state().session.active().unwrap().doc;
     assert!(doc.layer(first).is_none() && doc.layer(second).is_none(), "both selected layers are gone");
@@ -973,6 +971,25 @@ fn a_key_for_a_missing_action_reports_it() {
     super::dispatch(h.state_mut(), &ctx, &id);
     assert!(h.state().ui.status_error);
     assert!(matches!(&take_log(&h.ctx)[..], [(logged, Outcome::Disabled(why))] if *logged == id && why == "The Action no longer exists"));
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn station_bound_f2_precedes_row_rename_once() {
+    let mut h = harness();
+    add_action(&mut h, "F2 test", &[("layer.new.layer", json!({"name":"F2 overlay"}))]);
+    crate::actions::assign_shortcut(h.state_mut(), "F2 test", "F2").unwrap();
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    let before = names(&h).len();
+    let mut raw = egui::RawInput::default();
+    for repeat in [false, true] {
+        raw.events.push(egui::Event::Key { key: Key::F2, physical_key: None, pressed: true, repeat, modifiers: Modifiers::NONE });
+    }
+    crate::export_dialog::studio::keys(h.state_mut(), &ctx, &mut raw);
+    assert!(raw.events.is_empty());
+    assert_eq!(names(&h).len(), before + 1);
+    assert_eq!(active_name(&h), "F2 overlay");
 }
 
 #[test]
@@ -1274,4 +1291,29 @@ fn legacy_channel_keys_do_not_restore_a_shortcut_the_user_removed() {
     let fired = legacy_channel_fired(true, "rgb", json!({"channel.target.slot3": ""}), &["Cmd+1", "Cmd+2"]);
     assert!(!fired[0].iter().any(|id| id == "channel.target.slot3"), "slot 3 stays without a key: {:?}", fired[0]);
     assert_eq!(fired[1], ["channel.target.slot4"], "the other legacy keys still apply");
+}
+
+#[test]
+fn swap_colors_is_bindable() {
+    let app = PhotocraftApp::new(realistic(), services());
+    let ctx = app.ctx().clone();
+    let mut h = Harness::builder().allow_missing_glyphs().with_context(ctx).with_size(vec2(1440., 900.)).build_eframe(move |_| app);
+    h.run_steps(8);
+    let rows = command_rows(h.state());
+    for id in ["tools.swapColors", "tools.defaultColors"] {
+        let row = rows.iter().find(|row| row.command.id == id).unwrap();
+        assert!(row.paths.iter().any(|path| path[0] == "Tools"));
+    }
+    h.state_mut().session.edit_prefs(|prefs| {
+        prefs.shortcuts.insert("tools.swapColors".into(), "Alt+Shift+F8".into());
+    });
+    h.run_steps(2);
+    let fg = h.state().session.tools.foreground;
+    let bg = h.state().session.tools.background;
+    assert_ne!(fg, bg);
+    tap(&mut h, Key::X, Modifiers::NONE);
+    assert_eq!(h.state().session.tools.foreground, fg);
+    tap(&mut h, Key::F8, Modifiers { alt: true, shift: true, ..Modifiers::NONE });
+    assert_eq!(h.state().session.tools.foreground, bg);
+    assert_eq!(h.state().session.tools.background, fg);
 }

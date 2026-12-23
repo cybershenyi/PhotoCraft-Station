@@ -359,6 +359,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             ) && matches!(p.key.as_str(), "reference" | "path"))
         })
         .map(|mut p| {
+            if p.key == "radius" && crate::i18n::current().code().starts_with("zh") {
+                p.label = "半径".into();
+            }
             // Edit › Fade's Mode is the blend list with the modes the document can't fade with greyed (#13852).
             if command == super::fade_modes::COMMAND && p.key == "mode" {
                 return super::fade_modes::param(app, p.label);
@@ -428,6 +431,20 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             if document_derived(command, &p.key) {
                 p = p.not_remembered();
+            }
+            if matches!(command, "filter.blur.gaussianBlur" | "filter.sharpen.unsharpMask") {
+                let chinese = crate::i18n::current().code().starts_with("zh");
+                match p.key.as_str() {
+                    "radius" => {
+                        if chinese { p.label = Label::from("半径"); }
+                        p = p.decimals(2).step(0.1);
+                    }
+                    "amount" | "threshold" => {
+                        if chinese { p.label = Label::from(if p.key == "amount" { "数量" } else { "阈值" }); }
+                        p = p.decimals(0).step(1.0);
+                    }
+                    _ => {}
+                }
             }
             // Global Light's Altitude takes whole degrees, as its Angle does (#14980).
             if command == "layer.layerStyle.globalLight" && p.key == "altitude" {
@@ -763,6 +780,9 @@ fn builder(
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
             .alt_resets(key != super::rotate_canvas_ui::COMMAND && key != super::auto_align_ui::COMMAND)
             .alert_title(tl!("PhotoCraft"));
+        if preview && key.starts_with("filter.") {
+            dialog = dialog.shaped(|d| d.backdrop(craft::ui::runtime::overlay::Backdrop::None));
+        }
         if key == "edit.definePattern" {
             dialog = dialog.shaped(|dialog| dialog.button_place(craft::ui::dialog::ButtonPlace::Side));
         }
@@ -907,12 +927,23 @@ pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogI
     open_as(app, command, true)
 }
 
+pub(crate) fn type_smart_filter(command: &str) -> bool {
+    matches!(command, "filter.blur.gaussianBlur" | "filter.sharpen.unsharpMask")
+}
+
 fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     let params = params(app, command, spec.params);
     let fields = fields(app, command, &params);
     let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
-    let captured = if command == MATCH_COLOR {
+    let captured = if type_smart_filter(command)
+        && let Some(st) = app.session.active()
+        && let Some(layer) = st.active_layer
+        && st.doc.layer(layer).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_)))
+        && !app.layer_mask_targeted()
+    {
+        json!({"typeFilterLayer":layer.0,"typeFilterDoc":st.doc.id.0})
+    } else if command == MATCH_COLOR {
         json!(app.session.active().map(|st| (st.doc.id, st.active_layer)))
     } else if command == rows::LENS_BLUR {
         // The Depth Map Source lists this document's alpha channels by index.
@@ -1488,6 +1519,22 @@ pub(super) fn finish(
     let previous_brush = if cmd == "edit.defineBrushPreset" && token.is_none() { crate::paint_mouse::brush_before_define(app) } else { None };
     let held_flatten = (cmd == CONVERT_PROFILE && result.fields.bool(CONVERT_FLATTEN_ENABLED) == Some(false))
         .then(|| app.session.prefs().dialogs.get(CONVERT_PROFILE).and_then(|memory| memory.get("flatten")).cloned());
+    // Defer conversion until OK. Cancel and preview never mutate the source document.
+    if let Some(layer) = captured.get("typeFilterLayer").and_then(Value::as_u64) {
+        let current = app.session.active().is_some_and(|st| {
+            Some(st.doc.id.0) == captured["typeFilterDoc"].as_u64()
+                && st.active_layer == Some(photocraft_doc::LayerId(layer))
+                && st.doc.layer(photocraft_doc::LayerId(layer)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_)))
+        });
+        if !current {
+            abandon(app, token);
+            return Err("文字图层已变化，请重新打开滤镜".into());
+        }
+        if let Err(e) = app.run("layer.smartObjects.convertToSmartObject", json!({"layer":layer})) {
+            abandon(app, token);
+            return Err(e);
+        }
+    }
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
     if outcome.is_ok()
         && let Some(before) = held_flatten
@@ -1720,6 +1767,12 @@ pub(crate) fn preview_document_for_target(
     add_source_documents(&mut s, doc_id, command, &mut p, documents, run_k);
     if let Some(id) = active {
         s.select_layer(id).ok()?;
+    }
+    if type_smart_filter(command) && let Some(id) = active
+        && s.active()?.doc.layer(id).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_)))
+        && p.get("target").is_none()
+    {
+        s.execute("layer.smartObjects.convertToSmartObject", json!({"layer":id.0})).ok()?;
     }
     s.active_mut()?.channel_view.target = target;
     s.execute(command, p).ok()?;

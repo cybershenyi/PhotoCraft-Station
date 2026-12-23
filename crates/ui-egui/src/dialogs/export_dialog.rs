@@ -289,6 +289,13 @@ fn open_sized(app: &mut PhotocraftApp, stem: String, title: Option<String>, sour
         [one] => layer_file_stem(&one.name),
         _ => stem,
     };
+    #[cfg(any(target_os="macos",windows))]
+    {
+        let dir=std::fs::read_to_string(studio::config().join("preview-directory")).ok()
+            .or_else(||app.session.active()?.path.as_ref().and_then(|s|std::path::Path::new(s).parent()).map(|p|p.to_string_lossy().into_owned()))
+            .unwrap_or_else(||std::env::var("HOME").map(|h|format!("{h}/Desktop")).unwrap_or_default());
+        app.ctx().data_mut(|d|d.insert_temp(egui::Id::new("station-export-target"),(dir,stem.clone())));
+    }
     let mut dialog = HostedExportAs::new(stem, source, options)
         .files(docs.len().max(1))
         .formats(dialog_formats())
@@ -698,7 +705,7 @@ fn settings(f: &Map<String, Value>) -> ExportSettings {
 /// The preview and size estimate share a single reduced document. Resizing every layer twice is
 /// especially expensive for layered PSDs, even when the canvas itself is small.
 fn preview_proxy(doc: &Document, f: &Map<String, Value>, source_profile: &Profile) -> Result<Document, String> {
-    export_for_encoding(doc, f, Some(if s_fmt(f) == "ico" { 256 } else { 512 }), source_profile)
+    export_for_encoding(doc, f, Some(if s_fmt(f) == "ico" { 256 } else { 1536 }), source_profile)
 }
 
 fn scaled_estimate(bytes: usize, doc: &Document, proxy: &Document, f: &Map<String, Value>) -> u64 {
@@ -728,7 +735,7 @@ struct PreviewPixels {
 }
 
 fn preview_pixels(proxy: &Document, estimate: Option<u64>) -> PreviewPixels {
-    let img = photocraft_compose::thumbnail(proxy, 360);
+    let img = photocraft_compose::thumbnail(proxy, 1536);
     PreviewPixels { estimate, width: img.width as usize, height: img.height as usize, rgba: img.pixels }
 }
 
@@ -747,7 +754,7 @@ struct PendingPreview {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn background_preview_needed(doc: &Document) -> bool {
-    doc.walk().len() > 32 || doc.size.area() > 16_000_000
+    doc.walk().len() > 8 || doc.size.area() > 1_000_000
 }
 
 /// Native app: keep the UI responsive while a many-layer document is reduced and encoded.
@@ -917,7 +924,34 @@ fn drive(app: &mut PhotocraftApp, ctx: &egui::Context, open: &mut ExportOpen) ->
     for event in events {
         store_preset(app, open.source, event, &saved);
     }
+    #[cfg(any(target_os="macos",windows))]
+    let target=egui::Id::new("station-export-target");
+    #[cfg(any(target_os="macos",windows))]
+    if ctx.data_mut(|d|d.remove_temp::<bool>(target.with("browse"))).unwrap_or(false){
+        let cx=ctx.clone();
+        let _=app.ask_folder(move|_,dir|{
+            cx.data_mut(|d|if let Some((_,name))=d.get_temp::<(String,String)>(target){d.insert_temp(target,(dir,name));});
+            Ok(json!({}))
+        });
+    }
     if let Some(request) = pick {
+        #[cfg(any(target_os="macos",windows))]
+        if !matches!(request.kind,PathKind::Folder) && let Some((dir,stem))=ctx.data(|d|d.get_temp::<(String,String)>(target)){
+            let folder=std::path::Path::new(dir.trim());
+            let ext=request.file_name.as_deref().and_then(|s|s.rsplit_once('.')).map(|(_,e)|e).unwrap_or("png");
+            let name=stem.trim();
+            let name=match name.rsplit_once('.') {Some((n,e)) if e.eq_ignore_ascii_case(ext)=>n,_=>name};
+            if let Some(dlg)=app.framework.dialogs.get_mut::<HostedExportAs>(){
+                if folder.is_absolute() && folder.is_dir() && !name.is_empty() && !name.contains(['/',':','\\']) && !matches!(name,"."|".."){
+                    let path=unused_export_path(folder,name,ext,|_|false);
+                    dlg.answer_path(request.key,path);
+                }else{
+                    dlg.cancel_requests();
+                    app.ui.status="请选择有效目录并填写文件名".into();app.ui.status_error=true;
+                }
+            }
+            return true;
+        }
         let key = request.key.clone();
         let suggested = request.file_name.clone().unwrap_or_default();
         let answer = move |app: &mut PhotocraftApp, path: String| -> Result<Value, String> {
@@ -1105,8 +1139,21 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, open: &ExportOpen, resul
             f.insert("__layer".into(), json!(layer.0));
         }
         // With more than one output the path is the folder the files go into.
-        if result.outputs.len() > 1 { export_sizes(app, &f, &rows, &path)? } else { export_to(app, &scaled_fields(&f, rows[0].size.factor()), &path)? }
+        if result.outputs.len() > 1 { export_sizes(app, &f, &rows, &path)? } else { export_single(app, &scaled_fields(&f, rows[0].size.factor()), &path, cfg!(any(target_os="macos",windows)))? }
     };
+    #[cfg(any(target_os="macos",windows))]
+    if result.outputs.len()==1 && let Some(dir)=std::path::Path::new(&path).parent(){
+        let _=std::fs::create_dir_all(studio::config());
+        let _=std::fs::write(studio::config().join("preview-directory"),dir.to_string_lossy().as_bytes());
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let files = exported.get("files").or_else(|| exported.get("exported")).and_then(Value::as_array);
+        let last = files.and_then(|items| items.last()).unwrap_or(&exported);
+        if let Some(saved) = last.get("path").and_then(Value::as_str) {
+            studio::export_receipt(app, saved, files.map_or(1, Vec::len), &f);
+        }
+    }
     result.remember(ctx);
     Ok(exported)
 }
@@ -1115,9 +1162,12 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, open: &ExportOpen, resul
 /// `f`. A whole-document export is kept by an action being recorded, with its destination and
 /// settings (#7207); a layer's isn't, since its layer is this document's.
 fn export_to(app: &mut PhotocraftApp, f: &Map<String, Value>, path: &str) -> Result<Value, String> {
+    export_single(app,f,path,false)
+}
+fn export_single(app: &mut PhotocraftApp, f: &Map<String, Value>, path: &str, exclusive:bool) -> Result<Value, String> {
     let doc = source_document(app, f)?;
     let source_profile = effective_source_profile(app, &doc);
-    let r = write_export(app, &doc, f, path, &source_profile)?;
+    let r = write_export_file(app, &doc, f, path, &source_profile,exclusive)?;
     if !f.contains_key("__layer") {
         let mut step = settings_of(f);
         step.insert("path".into(), json!(path));

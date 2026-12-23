@@ -251,6 +251,10 @@ fn step_char_metrics(t: &mut TextLayer, a: usize, b: usize, p: &Value) -> bool {
 /// Applies character-style keys from JSON. Returns true if any key was present.
 pub fn apply_char_props(s: &mut CharStyle, p: &Value) -> bool {
     let mut any = apply_font_props(s, p);
+    if p["stationFixedLeading"].as_bool()==Some(true) {
+        s.leading_pt=Some(s.leading_pt.unwrap_or(s.size_pt*1.2));
+        any=true;
+    }
     any |= apply_char_values(s, p);
     any |= apply_char_features(s, p);
     any
@@ -680,6 +684,34 @@ pub fn replace_text(t: &mut TextLayer, a: usize, b: usize, new: &str) {
     t.sync_summary();
 }
 
+fn paste_styles(t:&mut TextLayer,a:usize,text:&str,data:&Value){
+    let Ok((chars,paras))=serde_json::from_value::<(Vec<TextRun>,Vec<ParagraphRun>)>(data.clone()) else{return};
+    let valid=|lengths:Vec<usize>|{
+        let mut offset=0usize;
+        lengths.into_iter().all(|len|{
+            offset=offset.saturating_add(len);
+            len>0 && text.is_char_boundary(offset)
+        }) && offset==text.len()
+    };
+    if !valid(chars.iter().map(|r|r.len).collect()) || !valid(paras.iter().map(|r|r.len).collect())
+        || chars.iter().any(|r|!r.style.size_pt.is_finite() || r.style.size_pt<=0.){return;}
+    let mut start=a;
+    for run in chars {
+        style_range(t,start,start+run.len,&|s|*s=run.style.clone());
+        start+=run.len;
+    }
+    // Avoid re-aligning the surrounding paragraph on partial inline paste.
+    start=a;
+    for run in paras {
+        let end=start+run.len;
+        if (start==0 || t.text[..start].ends_with('\n')) && (end==t.text.len() || t.text[..end].ends_with('\n')) {
+            style_paragraphs(t,start,end,&|s|*s=run.style.clone());
+        }
+        start=end;
+    }
+    t.sync_summary();
+}
+
 /// Re-renders the layer's pixels and regenerates its PSD `TySh` data.
 pub fn refresh(doc: &Document, t: &mut TextLayer) {
     refresh_at(doc.resolution_dpi, doc.pixel_format(), t);
@@ -1019,6 +1051,15 @@ pub fn new_text_layer(s: &Session, p: &Value, cmd: &str) -> Result<TextLayer> {
         orientation,
         ..Default::default()
     };
+    if let Some(runs)=p.get("runs").and_then(Value::as_array){
+        for r in runs {
+            check_kerning(r).map_err(|m|bad(cmd,m))?;
+            check_size_tracking(r).map_err(|m|bad(cmd,m))?;
+            let start=byte_at(&t.text,r["start"].as_u64().unwrap_or(0) as usize);
+            let end=byte_at(&t.text,r["end"].as_u64().map_or(usize::MAX,|x|x as usize));
+            if end>start {style_range(&mut t,start,end,&|s|{apply_char_props(s,r);});}
+        }
+    }
     t.sync_summary();
     Ok(t)
 }
@@ -1108,10 +1149,18 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Type Layer",
             menu: &["Layer", "New"],
             shortcut: None,
-            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"align":"left|center|right|justify…"?,"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
+            params: r##"{"stationPosition":[xPercent,yPercent]?,"runs":[{"start":char,"end":char,…character keys}]?,"stationFixedLeading":bool?,"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"align":"left|center|right|justify…"?,"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
             enabled: type_create_enabled,
             journal: true,
             run: |s, p| {
+                let mut placed;
+                let p=if let Some(point)=p["stationPosition"].as_array().filter(|v|v.len()==2) {
+                    placed=p.clone();
+                    let size=s.active().ok_or(EngineError::NoDocument)?.doc.size;
+                    placed["x"]=json!(point[0].as_f64().unwrap_or(0.)*f64::from(size.width)/100.);
+                    placed["y"]=json!(point[1].as_f64().unwrap_or(0.)*f64::from(size.height)/100.);
+                    &placed
+                }else{p};
                 let mut t = new_text_layer(s, p, "type.create")?;
                 let given = p.get("name").and_then(Value::as_str).map(str::to_string);
                 let name = given.clone().unwrap_or_else(|| layer_name(&t.text));
@@ -1151,7 +1200,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Type",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"sizing":"autoWidth|autoHeight|fixed"?,"frameWidth":px?,"frameHeight":px?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}?,"runs":[{"start":char,"end":char,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth"?,"name":str?,"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
+            params: r##"{"stationFixedLeading":bool?,"layer":id?,"sizing":"autoWidth|autoHeight|fixed"?,"frameWidth":px?,"frameHeight":px?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}?,"runs":[{"start":char,"end":char,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth"?,"name":str?,"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
             enabled: has_doc,
             journal: true,
             run: |s, p| {
@@ -1224,6 +1273,9 @@ pub fn specs() -> Vec<CommandSpec> {
                         let b = byte_at(&t.text, r.get("end").and_then(Value::as_u64).map_or(usize::MAX, |x| x as usize));
                         let new = r.get("text").and_then(Value::as_str).unwrap_or("");
                         replace_text(t, a, b.max(a), new);
+                        if let Some(data)=r.get("styles"){
+                            paste_styles(t,a,&norm_text(new),data);
+                        }
                     }
                     if let Some(Value::Array(runs)) = p.get("runs") {
                         for r in runs {

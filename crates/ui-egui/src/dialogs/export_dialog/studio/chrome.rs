@@ -12,6 +12,29 @@ pub(crate) struct Appearance {
     pub(crate) theme: Option<crate::theme::AppTheme>,
     pub(crate) prefs: Option<(&'static str, &'static str)>,
 }
+impl Appearance {
+    pub(crate) fn apply(self, app: &mut PhotocraftApp, ctx: &egui::Context) {
+        if let Some((key, value)) = self.prefs {
+            match app.run("prefs.set", json!({"values": {(key): value}})) {
+                Ok(_) => {
+                    if key == "interface.language" {
+                        crate::i18n::sync_context(ctx, &app.session.prefs().interface.language);
+                    }
+                    ctx.request_repaint();
+                }
+                Err(error) => app.ui.status = error,
+            }
+        }
+        if let Some(theme) = self.theme {
+            app.set_theme(ctx, theme);
+        }
+    }
+}
+
+pub(crate) fn language_popup(host: &'static str) -> egui::Id {
+    egui::Id::unique(("station-language", host))
+}
+
 pub(super) fn toolbar(ui: &mut Ui) {
     let v = ui.visuals_mut();
     v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
@@ -25,68 +48,103 @@ pub(super) fn toolbar(ui: &mut Ui) {
         state.expansion = 0.;
     }
 }
-fn flag(ui: &Ui, rect: egui::Rect, code: &str) {
-    let p = ui.painter();
-    let at = |x: f32, y: f32| rect.min + vec2(x * rect.width(), y * rect.height());
-    let red = Color32::from_rgb(221, 42, 50);
-    if code == "en" {
-        p.rect_filled(rect, 1., Color32::WHITE);
-        for i in (0..13).step_by(2) {
-            p.rect_filled(egui::Rect::from_min_max(at(0., i as f32 / 13.), at(1., (i + 1) as f32 / 13.)), 0., red);
-        }
-        p.rect_filled(egui::Rect::from_min_max(rect.min, at(0.45, 0.54)), 0., Color32::from_rgb(40, 61, 136));
-        for i in 0..3 {
-            for j in 0..2 {
-                p.circle_filled(at(0.09 + i as f32 * 0.13, 0.16 + j as f32 * 0.21), 0.55, Color32::WHITE);
-            }
-        }
-    } else {
-        p.rect_filled(rect, 1., red);
-        for (x, y, r) in [(0.23, 0.32, 0.21), (0.43, 0.11, 0.06), (0.51, 0.25, 0.06), (0.51, 0.41, 0.06), (0.43, 0.55, 0.06)] {
-            let pts = (0..5)
-                .map(|i| {
-                    let a = i as f32 * std::f32::consts::TAU / 5.;
-                    at(x, y) + vec2(a.sin(), -a.cos()) * rect.height() * r
-                })
-                .collect::<Vec<_>>();
-            for i in 0..5 {
-                p.add(egui::Shape::convex_polygon(vec![at(x, y), pts[i], pts[(i + 2) % 5]], Color32::YELLOW, egui::Stroke::NONE));
-            }
-        }
-    }
+// Keep each flag in the same text run as its label.
+pub(crate) fn language_caption(code: &str, caption: &str) -> String {
+    let flag = match code {
+        "en" => "🇺🇸",
+        "ja" => "🇯🇵",
+        "zh-hans" | "zh-hant" => "🇨🇳",
+        "es" => "🇪🇸",
+        "ru" => "🇷🇺",
+        "uk" => "🇺🇦",
+        "sr-latn" => "🇷🇸",
+        "bs" => "🇧🇦",
+        "cs" => "🇨🇿",
+        "fr" => "🇫🇷",
+        "id" => "🇮🇩",
+        "ko" => "🇰🇷",
+        "pl" => "🇵🇱",
+        "de" => "🇩🇪",
+        "pt-br" => "🇧🇷",
+        "el" => "🇬🇷",
+        "nl" => "🇳🇱",
+        "it" => "🇮🇹",
+        "hu" => "🇭🇺",
+        "tr" => "🇹🇷",
+        "az" => "🇦🇿",
+        "vi" => "🇻🇳",
+        "th" => "🇹🇭",
+        "hi" => "🇮🇳",
+        "ar" => "🇸🇦",
+        "sv" => "🇸🇪",
+        "fi" => "🇫🇮",
+        "da" => "🇩🇰",
+        "nb" => "🇳🇴",
+        "he" => "🇮🇱",
+        "ur" => "🇵🇰",
+        "ro" => "🇷🇴",
+        "ta" => "🇮🇳",
+        "ka" => "🇬🇪",
+        _ => return caption.to_owned(),
+    };
+    let caption=match code {
+        "he"=>"Hebrew", "ar"=>"Arabic", "ur"=>"Urdu", "hi"=>"Hindi", "ta"=>"Tamil",
+        "th"=>"Thai", "ka"=>"Georgian", _=>caption,
+    };
+    format!("{flag} {caption}")
 }
-pub(crate) fn appearance(display: &str, current: &crate::theme::AppTheme, ui: &mut Ui) -> Appearance {
+
+fn theme_icon() -> egui::Atom<'static> {
+    egui::Atom::paint(vec2(13., 13.), |ui, args| {
+        let center = args.rect.center();
+        let ink = args.fallback_text_color;
+        let points = (0..=16)
+            .map(|i| {
+                let angle = std::f32::consts::PI * (i as f32 / 16. - 0.5);
+                center + egui::Vec2::angled(angle) * 5.5
+            })
+            .collect();
+        ui.painter().add(egui::Shape::convex_polygon(points, ink, egui::Stroke::NONE));
+        ui.painter().circle_stroke(center, 5.5, egui::Stroke::new(1.2, ink));
+    })
+}
+
+pub(crate) fn appearance(host: &'static str, preferred: &str, display: &str, current: &crate::theme::AppTheme, ui: &mut Ui) -> Appearance {
     use crate::theme::AppTheme;
     let mut prefs = None;
     let mut theme = None;
 
-    ui.spacing_mut().button_padding = vec2(5., 2.);
     let zoom = if display == "auto" { "100%".to_owned() } else { format!("{display}%") };
     let lang = crate::i18n::current().code();
-    ui.horizontal_wrapped(|ui| {
+    let en = lang == "en";
+    // Keep all three buttons on the same center line in both hosts.
+    ui.horizontal(|ui| {
         toolbar(ui);
+        ui.spacing_mut().button_padding = vec2(5., 2.);
+        ui.spacing_mut().interact_size.y = 24.;
         ui.spacing_mut().item_spacing.x = 5.;
         ui.menu_button(zoom, |ui| {
-            ui.strong("界面缩放");
+            ui.strong(if en { "UI scale" } else { crate::i18n::station("界面缩放") });
             for v in ["auto", "75", "80", "85", "90", "95", "100", "105", "110", "115", "120", "125", "150", "175", "200", "250", "300"] {
-                if ui.selectable_label(display == v, if v == "auto" { "跟随系统".into() } else { format!("{v}%") }).clicked() {
+                if ui.selectable_label(display == v, if v == "auto" { (if en { "System" } else { crate::i18n::station("跟随系统") }).into() } else { format!("{v}%") }).clicked() {
                     prefs = Some(("interface.uiScale", v));
                     ui.close();
                 }
             }
         })
         .response
-        .on_hover_text("界面缩放");
-        ui.menu_button("主题", |ui| {
+        .on_hover_text(if en { "UI scale" } else { crate::i18n::station("界面缩放") });
+        ui.menu_button((theme_icon(), if en { "Theme" } else { crate::i18n::station("主题") }), |ui| {
             for (name, choice) in [
-                ("深灰", AppTheme::pro()),
-                ("中灰", AppTheme::pro_medium()),
-                ("浅灰", AppTheme::pro_light_gray()),
-                ("亮白", AppTheme::pro_light()),
-                ("工作室 · 深", AppTheme::studio()),
-                ("工作室 · 浅", AppTheme::studio_light()),
-                ("柔和 · 深", AppTheme::soft_dark()),
-                ("柔和 · 浅", AppTheme::soft_light()),
+                (if en { "Dark gray" } else { crate::i18n::station("深灰") }, AppTheme::pro()),
+                (if en { "Medium gray" } else { crate::i18n::station("中灰") }, AppTheme::pro_medium()),
+                (if en { "Light gray" } else { crate::i18n::station("浅灰") }, AppTheme::pro_light_gray()),
+                (if en { "White" } else { crate::i18n::station("亮白") }, AppTheme::pro_light()),
+                (if en { "Studio dark" } else { crate::i18n::station("工作室 · 深") }, AppTheme::studio()),
+                (if en { "Studio light" } else { crate::i18n::station("工作室 · 浅") }, AppTheme::studio_light()),
+
+                (if en { "Soft dark" } else { crate::i18n::station("柔和 · 深") }, AppTheme::soft_dark()),
+                (if en { "Soft light" } else { crate::i18n::station("柔和 · 浅") }, AppTheme::soft_light()),
             ] {
                 if ui.selectable_label(current.id() == choice.id() && current.is_dark() == choice.is_dark(), name).clicked() {
                     theme = Some(choice);
@@ -94,51 +152,42 @@ pub(crate) fn appearance(display: &str, current: &crate::theme::AppTheme, ui: &m
                 }
             }
         });
-        if matches!(lang, "en" | "zh-hans") {
-            ui.add_space(8.);
-            ui.spacing_mut().item_spacing.x = 0.;
-            ui.spacing_mut().button_padding.x = 3.;
-            let (rect, _) = ui.allocate_exact_size(vec2(19., 13.), egui::Sense::hover());
-            flag(ui, rect, lang);
-        }
-        ui.menu_button(
-            match lang {
-                "zh-hans" => "简中",
-                "zh-hant" => "繁中",
-                "en" => "EN",
-                other => other,
-            },
-            |ui| {
-                ui.strong("主界面语言");
-                for (id, label) in [
-                    ("auto", "跟随系统"),
-                    ("zh-hans", "简体中文"),
-                    ("zh-hant", "繁體中文"),
-                    ("en", "English"),
-                    ("ja", "日本語"),
-                    ("ko", "한국어"),
-                    ("fr", "Français"),
-                    ("de", "Deutsch"),
-                    ("it", "Italiano"),
-                    ("es", "Español"),
-                    ("pt-br", "Português"),
-                    ("ru", "Русский"),
-                    ("tr", "Türkçe"),
-                    ("ar", "العربية"),
-                ] {
-                    let row = ui.selectable_label(lang == id, if matches!(id, "en" | "zh-hans") { format!("       {label}") } else { label.to_owned() });
-                    if matches!(id, "en" | "zh-hans") {
-                        flag(ui, egui::Rect::from_center_size(row.rect.left_center() + vec2(14., 0.), vec2(18., 12.)), id);
-                    }
-                    if row.clicked() {
-                        prefs = Some(("interface.language", id));
+        ui.add_space(8.);
+        let caption = match lang {
+            "zh-hans" => "简中",
+            "zh-hant" => "繁中",
+            "en" => "EN",
+            _ => crate::i18n::current().name(),
+        };
+        // The two hosts can coexist. Anchor each menu inward from its own button.
+        let popup = language_popup(host);
+        let button = ui.add(Button::new(language_caption(lang, caption)).selected(egui::Popup::is_id_open(ui.ctx(), popup)))
+            .on_hover_text(crate::i18n::station("主界面语言"));
+        egui::Popup::menu(&button)
+            .id(popup)
+            .align(egui::emath::RectAlign::BOTTOM_END)
+            .width(158.)
+            .show(|ui| {
+                ui.strong(if en { "Language" } else { crate::i18n::station("主界面语言") });
+                let height = (ui.ctx().content_rect().bottom() - button.rect.bottom() - 48.).max(80.);
+                let pinned = [("zh-hans","简体中文"), ("zh-hant","繁體中文"), ("en","English")];
+                for (id,label) in pinned {
+                    if crate::i18n::Lang::all().any(|l|l.code()==id) && ui.selectable_label(preferred==id,language_caption(id,label)).clicked(){
+                        prefs=Some(("interface.language",id));
                         ui.close();
                     }
                 }
-            },
-        )
-        .response
-        .on_hover_text("主界面语言 / Language");
+                ui.separator();
+                egui::ScrollArea::vertical().max_height((height-96.).max(50.)).show(ui, |ui| {
+                    let system = ("auto", if en { "System" } else { crate::i18n::station("跟随系统") });
+                    for (id, label) in std::iter::once(system).chain(crate::i18n::Lang::for_picker().into_iter().filter(|l|!pinned.iter().any(|p|p.0==l.code())).map(|l| (l.code(),l.name()))) {
+                        if ui.selectable_label(preferred == id, language_caption(id, label)).clicked() {
+                            prefs = Some(("interface.language", id));
+                            ui.close();
+                        }
+                    }
+                });
+            });
     });
     Appearance { prefs, theme }
 }
@@ -146,6 +195,8 @@ pub(crate) fn appearance(display: &str, current: &crate::theme::AppTheme, ui: &m
 pub(super) struct Clock {
     elapsed: HashMap<u64, Duration>,
     last: Option<(u64, Instant)>,
+    history: HashMap<String,Vec<(String,u64)>>,
+    started: HashMap<u64,String>,
     previous: HashMap<String, u64>,
     active: HashMap<u64, (String, u64)>,
     loaded: bool,
@@ -153,9 +204,9 @@ pub(super) struct Clock {
     flush: Option<Instant>,
     paused: bool,
     laps: Vec<(u64, String, Duration)>,
-    pub(super) noise: bool,
     pub(super) timer: bool,
     pub(super) shortcuts: bool,
+    shortcut_button: Option<egui::Rect>,
 }
 fn time(d: Duration) -> String {
     let t = d.as_secs();
@@ -166,9 +217,17 @@ impl Clock {
         if !self.dirty {
             return;
         }
+        for (id,(file,_)) in &self.active {
+            let Some(start)=self.started.get(id) else {continue};
+            let secs=self.elapsed.get(id).map_or(0,Duration::as_secs);
+            if secs==0 {continue}
+            let records=self.history.entry(file.clone()).or_default();
+            if let Some(record)=records.iter_mut().find(|v|v.0==*start){record.1=secs;}else{records.push((start.clone(),secs));}
+        }
         let path = config().join("durations.json");
         let temp = path.with_extension(format!("{}.tmp", std::process::id()));
         if std::fs::create_dir_all(config())
+            .and_then(|_| std::fs::write(config().join("edit-sessions.json"),json!(self.history).to_string()))
             .and_then(|_| std::fs::write(&temp, json!(self.previous).to_string()))
             .and_then(|_| std::fs::rename(temp, path))
             .is_ok()
@@ -186,6 +245,7 @@ impl Clock {
     }
     pub(super) fn tick(&mut self, ctx: &egui::Context, doc: Option<u64>, path: Option<&str>) {
         if !self.loaded {
+            self.history=std::fs::read(config().join("edit-sessions.json")).ok().and_then(|v|serde_json::from_slice(&v).ok()).unwrap_or_default();
             self.previous = std::fs::read(config().join("durations.json")).ok().and_then(|v| serde_json::from_slice(&v).ok()).unwrap_or_default();
             self.loaded = true;
         }
@@ -216,6 +276,7 @@ impl Clock {
             && !self.paused
             && ctx.input(|i| i.focused)
         {
+            self.started.entry(id).or_insert_with(||chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string());
             self.last = Some((id, now));
             ctx.request_repaint_after(Duration::from_secs(1));
         }
@@ -227,7 +288,11 @@ impl Drop for Clock {
     }
 }
 pub(crate) fn status(app: &mut PhotocraftApp, ui: &mut Ui, bar_width: f32) {
-    let Some(st) = app.session.active() else { return };
+    let Some(st) = app.session.active() else {
+        let r=ui.add(Button::new(crate::i18n::station("在线音乐")).frame(false));
+        if r.clicked() && let Err(e)=crate::panel_docking::toggle_at_status(app,"studioMusic",r.rect,ui.ctx().content_rect()){app.delivery.message=e;}
+        return
+    };
     let id = st.doc.id.0;
     let name = st.doc.name.clone();
     let mut panel = None;
@@ -236,70 +301,72 @@ pub(crate) fn status(app: &mut PhotocraftApp, ui: &mut Ui, bar_width: f32) {
     let elapsed = *clock.elapsed.get(&id).unwrap_or(&Duration::ZERO);
     let compact = bar_width < 1320.;
     let mini = bar_width < 1210.;
-    let anchor = ui.horizontal(|ui| {
+    ui.horizontal(|ui| {
+        let v=ui.visuals_mut();
+        v.widgets.inactive.bg_stroke=egui::Stroke::NONE;
+        v.widgets.hovered.bg_stroke=egui::Stroke::NONE;
+        v.widgets.active.bg_stroke=egui::Stroke::NONE;
+        v.widgets.open.bg_stroke=egui::Stroke::NONE;
+        v.selection.stroke.width=0.;
         ui.spacing_mut().item_spacing.x = if compact { 2. } else { 5. };
         ui.spacing_mut().button_padding = vec2(5., 1.);
-        let t = if clock.paused { "暂停" } else { "编辑" };
+        let t = if clock.paused { "暂停" } else { crate::i18n::station("编辑") };
         let before = Duration::from_secs(clock.active.get(&id).map_or(0, |v| v.1));
         let total = before.saturating_add(elapsed);
-        if ui
-            .selectable_label(clock.paused, RichText::new(format!("{t}  {}", time(total))).monospace())
-            .on_hover_text(format!("上次累计  {}\n本次编辑  {}\n合计  {}\n点击暂停或恢复", time(before), time(elapsed), time(total)))
-            .clicked()
-        {
-            clock.paused = !clock.paused
-        }
+        ui.menu_button(RichText::new(format!("{t}  {}",time(total))).monospace(),|ui|{
+            ui.strong(format!("本次 {}   累计 {}",time(elapsed),time(total)));
+            if ui.button(if clock.paused {"继续计时"}else{"暂停计时"}).clicked(){clock.paused=!clock.paused;}
+            if let Some((file,_))=clock.active.get(&id) && let Some(records)=clock.history.get(file){
+                egui::ScrollArea::vertical().max_height(300.).show(ui,|ui|{
+                    for (date,secs) in records.iter().rev(){
+                        if Some(date)!=clock.started.get(&id){ui.label(format!("{date}   {}",time(Duration::from_secs(*secs))));}
+                    }
+                });
+            }
+        });
         if mini {
             ui.menu_button("更多", |ui| {
-                if ui.button("打点").clicked() {
+                if ui.button(crate::i18n::station("打点")).clicked() {
                     clock.laps.push((id, name.clone(), elapsed));
                     ui.close();
                 }
-                for (title, id) in [("记账", "studioLedger"), ("番茄钟", "studioTimer"), ("白噪音", "studioSound"), ("在线音乐", "studioMusic")] {
-                    if ui.button(title).clicked() {
-                        panel = Some(id);
+                for (title, id) in [(crate::i18n::station("番茄钟"), "studioTimer"), (crate::i18n::station("在线音乐"), "studioMusic")] {
+                    let r = ui.button(title);
+                    if r.clicked() {
+                        panel = Some((id, r.rect));
                         ui.close();
                     }
                 }
-                if ui.button("快捷键").clicked() {
+                let shortcuts = ui.button(crate::i18n::station("快捷键"));
+                if shortcuts.clicked() {
+                    clock.shortcut_button = Some(shortcuts.rect);
                     clock.shortcuts = !clock.shortcuts;
                     ui.close();
                 }
             });
             return;
         }
-        if ui.button("打点").clicked() {
-            clock.laps.push((id, name.clone(), elapsed));
+        let mark=ui.add(Button::new(crate::i18n::station("打点")).frame(false)).on_hover_text("点击记录时间，右键撤销最近一次打点");
+        if mark.clicked(){clock.laps.push((id,name.clone(),elapsed));}
+        if mark.secondary_clicked() && let Some(k)=clock.laps.iter().rposition(|v|v.0==id){clock.laps.remove(k);}
+        let label = d.expiry.map(|end| time(end.saturating_duration_since(Instant::now()))).unwrap_or_else(|| crate::i18n::station("番茄钟").to_owned());
+        let r = ui.selectable_label(clock.timer || d.expiry.is_some(), label);
+        if r.clicked() {
+            panel = Some(("studioTimer", r.rect));
         }
-        if !clock.laps.is_empty() && ui.button("↶").on_hover_text("撤销最后一次打点").clicked() {
-            clock.laps.pop();
+        let r = ui.button(crate::i18n::station("在线音乐"));
+        if r.clicked() {
+            panel = Some(("studioMusic", r.rect));
         }
-        if ui.selectable_label(d.visible && d.screen == 3, "记账").clicked() {
-            panel = Some("studioLedger");
-            if d.editing.is_none() {
-                d.task = name.clone();
-                d.minutes = elapsed.as_secs().div_ceil(60).clamp(1, 1440) as u32;
+        if !compact {
+            let r = ui.selectable_label(clock.shortcuts, crate::i18n::station("快捷键"));
+            if r.clicked() {
+                clock.shortcuts = !clock.shortcuts;
+                clock.shortcut_button = Some(r.rect);
             }
         }
-        let label = d.expiry.map(|end| time(end.saturating_duration_since(Instant::now()))).unwrap_or_else(|| "番茄钟".to_owned());
-        if ui.selectable_label(clock.timer || d.expiry.is_some(), label).clicked() {
-            panel = Some("studioTimer");
-        }
-        if ui.selectable_label(clock.noise || d.ambience.is_some(), "白噪音").clicked() {
-            panel = Some("studioSound");
-        }
-        if ui.button("在线音乐").clicked() {
-            panel = Some("studioMusic");
-        }
-        if !compact && ui.selectable_label(clock.shortcuts, "快捷键").clicked() {
-            clock.shortcuts = !clock.shortcuts;
-        }
     });
-    if let Some(id) = panel {
-        let mut button = anchor.response.rect;
-        if let Some(pos) = ui.ctx().pointer_interact_pos() {
-            button.set_center(egui::pos2(pos.x, button.center().y));
-        }
+    if let Some((id, button)) = panel {
         if let Err(e) = crate::panel_docking::toggle_at_status(app, id, button, ui.ctx().content_rect()) {
             app.delivery.message = e;
         }
@@ -307,15 +374,26 @@ pub(crate) fn status(app: &mut PhotocraftApp, ui: &mut Ui, bar_width: f32) {
 }
 pub(super) fn windows(d: &mut Delivery, ctx: &egui::Context) {
     if d.clock.shortcuts {
-        egui::Window::new("常用快捷键").open(&mut d.clock.shortcuts).resizable(false).show(ctx, |ui| {
+        let mut window=egui::Window::new("常用快捷键").resizable(false)
+            .collapsible(false).pivot(egui::Align2::CENTER_BOTTOM);
+        if let Some(button)=d.clock.shortcut_button.take() {
+            let rect=crate::panel_docking::near_button(button,ctx.content_rect(),vec2(330.,305.));
+            window=window.current_pos(rect.center_bottom());
+        }
+        window.open(&mut d.clock.shortcuts).show(ctx, |ui| {
+            crate::export_dialog::studio::utility_escape(ui);
             for (cmd, key) in [
                 ("自动布局", "Shift + A"),
                 ("自由变换", "⌘ T"),
                 ("复制到新图层", "⌘ J"),
                 ("取消选择", "⌘ D"),
-                ("交付设置", "F8"),
+                (crate::i18n::station("交付设置"), "F8"),
                 ("保存、导出并关闭", "F10"),
                 ("快速导出", "F12"),
+                ("区域压缩", "Shift + F11"),
+                ("关闭浮窗", "Esc"),
+                #[cfg(target_os="macos")]
+                ("上一首 / 播放暂停 / 下一首", "系统媒体键"),
                 ("关闭大图预览", "空格 / Esc"),
             ] {
                 ui.horizontal(|ui| {
@@ -353,10 +431,25 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
     let mut choose = false;
     let mut today_view = false;
     let mut remove = None;
+    #[cfg(any(target_os = "macos", windows))]
+    let updates = &mut app.updates_rt;
     let d = &mut app.delivery;
+    if d.home.history_open {
+        egui::Window::new(format!("{} · PhotoCraft Station",crate::i18n::station("更新日志"))).open(&mut d.home.history_open)
+            .default_pos(ui.ctx().content_rect().center()-vec2(310.,255.)).default_size(vec2(620.,510.)).collapsible(false).show(ui.ctx(),|ui|{
+            crate::export_dialog::studio::utility_escape(ui);
+            egui::ScrollArea::vertical().auto_shrink([false,false]).show(ui,|ui|{
+                for line in include_str!(concat!(env!("CARGO_MANIFEST_DIR"),"/../../RELEASE-HISTORY.md")).lines().skip(1) {
+                    if let Some(title)=line.strip_prefix("## ") { ui.add_space(12.); ui.heading(title); ui.separator(); }
+                    else if let Some(title)=line.strip_prefix("### ") {ui.add_space(5.);ui.strong(title);}
+                    else if !line.is_empty() {ui.label(line.replace("- ","• ").replace("**","")); }
+                }
+            });
+        });
+    }
     let colors = crate::theme::Tokens::get(ui.ctx());
     let recent = if app.session.prefs().interface.show_home_recent_files { app.ui.recent_files.iter().take(24).cloned().collect::<Vec<_>>() } else { vec![] };
-    let width = (ui.available_width().min(1130.) - 32.).max(80.);
+    let width = (ui.available_width() - 32.).max(80.);
     let offset = ((ui.available_width() - width) * 0.5).max(0.);
     let top = if recent.is_empty() && !d.library.active() { (ui.available_height() * 0.09).min(76.) } else { (ui.available_height() * 0.055).clamp(20., 54.) };
     let mut recent_action = None;
@@ -382,17 +475,21 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
         let bounds = egui::Rect::from_min_size(start, vec2(room, 28.));
         let controls = ui.scope_builder(egui::UiBuilder::new().max_rect(bounds)
             .layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true)), |ui| {
-            if ui.button("快捷键").clicked() {
+            if ui.button(crate::i18n::station("快捷键")).clicked() {
                 command = Some("edit.keyboardShortcuts");
             }
-            if ui.button("面板布局").clicked() { d.manage = true; }
-            if ui.button("暂存盘").clicked() {
+            if ui.button(crate::i18n::station("面板布局")).clicked() { d.manage = true; }
+            if ui.button(crate::i18n::station("暂存盘")).clicked() {
                 command = Some("edit.preferences.scratchDisks");
             }
             d.home.scratch.show(ui);
-            ui.separator();
-            ui.label("UI 缩放");
-            appearance_change = appearance(scale, &theme, ui);
+            // The title bar remains visible over Home. Expose a single, stable
+            // language target, falling back to Home only without that bar.
+            if !app.ui.panels.menu_bar || ui.ctx().content_rect().width() <= 730. {
+                ui.separator();
+                ui.label("UI 缩放");
+                appearance_change = appearance("home", &app.session.prefs().interface.language, scale, &theme, ui);
+            }
         });
         let actual = controls.response.rect.width();
         if (actual - d.home.controls_width).abs() > 0.5 {
@@ -412,75 +509,129 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
                     {
                         d.home.logo = Some(pixels::texture(ui.ctx(), "PhotoCraft", &im.to_rgba8()));
                     }
-                    if let Some(tex) = &d.home.logo {
-                        ui.image((tex.id(), vec2(86., 86.)));
-                    }
+                    let logo = d.home.logo.as_ref().map(|tex| {
+                        let side=if width>=700. {112.}else{96.};
+                        let (_, slot) = ui.allocate_space(vec2(side,side));
+                        (tex.id(), slot)
+                    });
                     ui.add_space(10.);
-                    ui.vertical(|ui| {
-                        ui.add_space(5.);
-                        ui.label(RichText::new("PhotoCraft Station").size(32.).strong());
+                    let intro = ui.vertical(|ui| {
+                        ui.label(RichText::new(crate::i18n::station("PhotoCraft Station 图像编辑器")).font(crate::theme::semibold(30.)).strong());
+                        ui.label(crate::i18n::station("开源桌面修图工具 · 用图层、蒙版和文字编辑 PSD，借助 AI 修图并批量交付成片。"));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.weak(crate::i18n::station("基于"));
+                            ui.hyperlink_to("PhotoCraft", "https://github.com/storytold/photocraft");
+                            ui.weak(crate::i18n::station("开发  ·  定制分支"));
+                            ui.hyperlink_to("PhotoCraft Station", "https://github.com/cybershenyi/PhotoCraft-Station");
+                        });
                         ui.add_space(2.);
                         ui.horizontal_wrapped(|ui| {
-                            ui.weak(format!("PhotoCraft Station 0.3.0    ·    构建时间 {}    ·", env!("PC_LAB_DATE")));
-                            ui.hyperlink_to("我的项目", "https://github.com/cybershenyi?tab=repositories");
+                            ui.weak(format!("PhotoCraft Station {}    ·    {} {}    ·", crate::updates_ui::station_version(), crate::i18n::station("构建时间"),env!("PC_LAB_DATE")));
+                            #[cfg(any(target_os = "macos", windows))]
+                            if ui.button(if crate::i18n::current().code().starts_with("zh") { "检查更新" } else { "Check for updates" }).clicked() {
+                                updates.station.manual(ui.ctx());
+                            }
+                            if ui.button(crate::i18n::station("更新日志")).clicked() { d.home.history_open=true; }
                         });
                     });
+                    if let Some((texture, slot)) = logo {
+                        let text = intro.response.rect;
+                        // Measure after wrapping. Keep the original slot if the text moved below it.
+                        let y = if text.left() >= slot.right() {
+                            text.center().y
+                        } else {
+                            slot.center().y
+                        };
+                        ui.painter().image(
+                            texture,
+                            egui::Rect::from_center_size(egui::pos2(slot.center().x, y), vec2(1.,1.) * (text.height()-8.).clamp(80.,slot.width())),
+                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                            egui::Color32::WHITE,
+                        );
+                    }
                 });
                 ui.add_space(22.);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 12.;
-                    create = ui.add_sized([135., 36.], primary("新建…", colors.dark)).clicked();
-                    paste = ui.add_sized([135., 36.], Button::new("剪贴板")).clicked();
-                    if ui.add_sized([135., 36.], Button::new("打开…")).clicked() {
+                    create = ui.add_sized([135., 36.], primary(crate::i18n::station("新建…"), colors.dark)).clicked();
+                    paste = ui.add_sized([135., 36.], Button::new(crate::i18n::station("剪贴板"))).clicked();
+                    if ui.add_sized([135., 36.], Button::new(crate::i18n::station("打开…"))).clicked() {
                         browse = Some(PathBuf::new());
                     }
                     ui.add_space(12.);
-                    ui.weak("也可以将照片或 PSD 拖到此处");
+                    ui.weak(crate::i18n::station("也可以将照片或 PSD 拖到此处"));
                 });
                 ui.add_space(18.);
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("交付设置").clicked() {
+                    if ui.button(crate::i18n::station("交付设置")).clicked() {
                         d.screen = 1;
                         d.visible = true;
                     }
-                    today_view = ui.button("今日归档").clicked();
-                    ui.separator();
-                    ui.label("常用文件夹");
-                    choose = ui.button("＋ 固定").clicked();
-                    for (n, folder) in d.folders.iter().enumerate() {
+                    today_view = ui.button(crate::i18n::station("今日归档")).clicked();
+                });
+                ui.add_space(12.);
+                ui.separator();
+                ui.horizontal_top(|ui|{
+                    ui.vertical(|ui|{
+                        ui.set_width((ui.available_width()*0.2).clamp(108.,176.));
+                        if ui.selectable_label(!d.library.active(),crate::i18n::station("最近项目")).clicked(){d.library=library::Library::default();}
+                        ui.separator();
+                        ui.strong(crate::i18n::station("常用文件夹"));
+                    let day = chrono::Local::now().date_naive();
+                    let days = [0,1,2].map(|offset| {
+                        let date = day - chrono::Days::new(offset);
+                        super::archive_day(&d.dirs[1], &date.format("%Y-%m-%d").to_string())
+                    });
+                    let pinned = d.folders.iter().enumerate().filter(|(_,p)| !days.contains(p)).map(|(n,p)| (Some(n),p));
+                    for (n, folder) in days.iter().map(|p| (None,p)).chain(pinned) {
                         let name = folder.file_name().unwrap_or_default().to_string_lossy();
-                        let r = ui.button(name.as_ref()).on_hover_text(folder.display().to_string());
+                        let r = ui.add(egui::Button::selectable(d.library.path.as_ref()==Some(folder),name.as_ref()).truncate()).on_hover_text(folder.display().to_string());
                         if r.clicked() {
-                            browse = Some(folder.clone());
+                            if n.is_none() && !folder.is_dir() {
+                                d.message = format!("{name} 暂无归档");
+                            } else {
+                                browse = Some(folder.clone());
+                            }
                         }
                         r.context_menu(|ui| {
-                            if ui.button("在访达中显示").clicked() {
+                            if ui.button(crate::i18n::station("在访达中显示")).clicked() {
                                 open(folder);
                                 ui.close();
                             }
-                            if ui.button("取消固定").clicked() {
-                                remove = Some(n);
+                            if n.is_some() && ui.button(crate::i18n::station("取消固定")).clicked() {
+                                remove = n;
                                 ui.close();
                             }
                         });
                     }
-                });
-                ui.add_space(16.);
-                if d.library.active() {
-                    let current = app.session.documents().iter().filter_map(|st| st.path.clone()).collect::<Vec<_>>();
-                    let files = d.library.view(ui, &current);
-                    recent_action = d.home.grid(ui, &files, true);
-                } else if !recent.is_empty() {
-                    ui.separator();
-                    ui.add_space(10.);
-                    ui.label(RichText::new("最近项目").size(17.).strong());
-                    ui.add_space(10.);
-                    recent_action = d.home.grid(ui, &recent, false);
-                } else {
-                    ui.collapsing("版本更新   ·   PhotoCraft Station 0.3", |ui| {
-                        ui.label("面板可拖放、浮动并保存布局。支持通道抠图、模型对比与选区返图。");
+
+                        choose=ui.button(crate::i18n::station("＋ 固定")).clicked();
                     });
-                }
+                    ui.separator();
+                    ui.vertical(|ui|{
+                        let folder=d.library.active();
+                        let key=ui.id().with(("view",&d.library.path));
+                        let (mut list,mut thumb)=ui.ctx().data(|d|d.get_temp::<(bool,f32)>(key)).unwrap_or((false,110.));
+                        ui.horizontal_wrapped(|ui|{
+                            ui.heading(if folder {"文件夹"}else{crate::i18n::station("最近项目")});
+                            ui.selectable_value(&mut list,false,crate::i18n::station("网格"));
+                            ui.selectable_value(&mut list,true,crate::i18n::station("列表"));
+                            if !list {ui.menu_button("视图设置",|ui|{ui.add(egui::Slider::new(&mut thumb,60.0..=200.0).text(crate::i18n::station("缩略图")));});}
+                        });
+                        ui.ctx().data_mut(|d|d.insert_temp(key,(list,thumb)));
+                        d.home.thumb=thumb;
+                        let files=if folder{
+                            let current=app.session.documents().iter().filter_map(|st|st.path.clone()).collect::<Vec<_>>();
+                            d.library.view(ui,&current,list)
+                        }else{recent.clone()};
+                        if list {for path in &files {
+                            let path=Path::new(path);
+                            if ui.selectable_label(false,path.file_name().unwrap_or_default().to_string_lossy()).on_hover_text(path.display().to_string()).clicked(){
+                                recent_action=Some(craft::ui::shell::StartAction::OpenRecent(path.to_owned()));
+                            }
+                        }}else if let Some(action)=d.home.grid(ui,&files,folder){recent_action=Some(action);}
+                    });
+                });
             });
         });
     });
@@ -502,7 +653,7 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
         }
     }
     if today_view && let Ok(day) = today() {
-        let date = Path::new(&d.dirs[1]).join(day);
+        let date = super::archive_day(&d.dirs[1],&day);
         if date.is_dir() {
             browse = Some(date);
         } else {
@@ -514,21 +665,14 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
     {
         app.ui.status = e;
     }
-    if let Some((key, value)) = appearance_change.prefs
-        && let Err(e) = app.run("prefs.set", json!({"path":key,"value":value}))
-    {
-        app.ui.status = e;
-    }
-    if let Some(t) = appearance_change.theme {
-        app.set_theme(ui.ctx(), t);
-    }
+    appearance_change.apply(app, ui.ctx());
     if let Some(action) = recent_action {
         crate::home_recent_ui::act(app, &action);
     }
     if create {
         crate::new_doc_ui::open(app);
     }
-    if paste && let Err(e) = crate::menus::invoke(app, ui.ctx(), "edit.paste", json!({})) {
+    if paste && let Err(e) = crate::menus::invoke(app, ui.ctx(), "file.newFromClipboard", json!({})) {
         app.delivery.message = e;
     }
     if let Some(folder) = browse {
@@ -598,6 +742,9 @@ impl ScratchMeter {
 
 #[derive(Default)]
 pub(super) struct Home {
+    history_open: bool,
+
+    thumb: f32,
     controls_width: f32,
     scratch: ScratchMeter,
     logo: Option<egui::TextureHandle>,
@@ -634,14 +781,14 @@ impl Home {
                 ctx.request_repaint();
             });
         }
-        let cols = ((ui.available_width() / 184.).floor() as usize).clamp(1, 6);
+        let thumb=if self.thumb>0. {self.thumb}else{121.}; let cols = ((ui.available_width() / (thumb*1.5)).floor() as usize).clamp(1, 12);
         let mut action = None;
         for row in paths.chunks(cols) {
             ui.columns(cols, |cells| {
                 for (ui, path) in cells.iter_mut().zip(row) {
                     let file = PathBuf::from(path);
                     let title = file.file_name().unwrap_or_default().to_string_lossy();
-                    let size = vec2(ui.available_width() - 4., 121.);
+                    let size = vec2(ui.available_width() - 4., thumb);
                     let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click());
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title.as_ref()));
                     let bg = if r.hovered() || r.has_focus() { ui.visuals().selection.bg_fill } else { ui.visuals().extreme_bg_color };
@@ -663,7 +810,7 @@ impl Home {
                         action = Some(StartAction::OpenRecent(file.clone()));
                     }
                     r.context_menu(|ui| {
-                        if ui.button("在访达中显示").clicked() {
+                        if ui.button(crate::i18n::station("在访达中显示")).clicked() {
                             let _ = craft::platform::open::reveal(&file);
                             ui.close();
                         }
@@ -673,7 +820,9 @@ impl Home {
                         }
                     });
                     r.on_hover_text(path);
-                    if ui.add(egui::Label::new(title.as_ref()).truncate().sense(egui::Sense::click())).clicked() {
+                    let caption = super::workspace::ellipsize(ui, &title, size.x);
+                    if ui.add(egui::Label::new(RichText::new(caption).small()).sense(egui::Sense::click()))
+                        .on_hover_text(title.as_ref()).clicked() {
                         action = Some(StartAction::OpenRecent(file.clone()));
                     }
                     ui.add_space(15.);
@@ -710,4 +859,51 @@ pub(crate) fn metrics(app: &mut PhotocraftApp, ui:&mut Ui) {
         .map(|f|if f.len()<1048576 {format!("{:.1} KB",f.len() as f64/1024.)} else {format!("{:.2} MB",f.len() as f64/1048576.)}).unwrap_or_else(||"—".into());
     ui.separator();
     ui.label(RichText::new(format!("文件 {size:<10} {:<24}",m.value)).monospace().size(11.5)).on_hover_text("磁盘文件大小 · PhotoCraft Station 进程 CPU 和常驻内存");
+}
+
+#[cfg(test)]
+mod station_appearance {
+    use super::*;
+    use crate::theme::AppTheme;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn captions_use_complete_flag_sequences() {
+        assert_eq!(language_caption("zh-hans", "简中"), "🇨🇳 简中");
+        assert_eq!(language_caption("en", "EN"), "🇺🇸 EN");
+        assert_eq!(language_caption("zh-hant", "繁中"), "🇨🇳 繁中");
+        assert_eq!(language_caption("ja", "日本語"), "🇯🇵 日本語");
+        assert_eq!(language_caption("auto", "跟随系统"), "跟随系统");
+    }
+
+    #[test]
+    fn zoom_theme_and_language_share_a_center_line() {
+        let lang = crate::i18n::Lang::from_code("zh-hans").expect("Simplified Chinese");
+        crate::i18n::with_language(lang, || {
+            let ctx = egui::Context::default();
+            PhotocraftApp::setup_context(&ctx, AppTheme::pro());
+            let mut h = Harness::builder().with_context(ctx)
+                // Headless builds can load CJK glyphs on demand after the first pass.
+                .allow_missing_glyphs().with_size(vec2(270., 48.)).with_pixels_per_point(2.5).build_ui_state(
+                |ui, theme: &mut AppTheme| {
+                    appearance("title", "zh-hans", "125", theme, ui);
+                },
+                AppTheme::pro(),
+            );
+            for (name, theme) in [("dark", AppTheme::pro()), ("light", AppTheme::pro_light())] {
+                crate::theme::apply(&h.ctx, &theme);
+                *h.state_mut() = theme;
+                h.run_steps(4);
+                if let Some(dir) = std::env::var_os("PCS_APPEARANCE_RENDER") {
+                    h.render().unwrap().save(std::path::Path::new(&dir).join(format!("controls-{name}.png"))).unwrap();
+                }
+                let zoom = h.get_by_label("125%").rect();
+                let switch = h.get_by_label(crate::i18n::station("主题")).rect();
+                let lang = h.get_by_label("🇨🇳 简中").rect();
+                assert!(zoom.right() < switch.left() && switch.right() < lang.left());
+                assert!((zoom.center().y - switch.center().y).abs() < 0.5);
+                assert!((zoom.center().y - lang.center().y).abs() < 0.5);
+            }
+        });
+    }
 }

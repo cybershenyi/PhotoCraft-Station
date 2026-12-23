@@ -55,10 +55,22 @@ pub fn load(app: &mut PhotocraftApp) {
     crate::last_brush::restore(app);
     sync_rulers(app);
     crate::tool_memory::restore(app);
+    // Keep the restored paint swatch separate from the initial type colour.
+    if app.services.settings.is_some() {
+        app.prefs_rt.launch_type_foreground = Some(app.session.tools.foreground);
+    }
     crate::view_cmds::restore(app);
     app.sync_recent();
     // The store holds what was loaded; only a change from here on is handed to it.
     app.prefs_rt.saved_rev = app.session.prefs.rev();
+    // Migrate the old default once. Subsequent explicit choices in Type preferences win.
+    #[cfg(any(target_os = "macos", windows))]
+    if app.services.settings.is_some() && !app.session.prefs().type_.station_blank_start {
+        app.session.prefs.edit(|p| {
+            p.type_.fill_new_type_layers_with_placeholder = false;
+            p.type_.station_blank_start = true;
+        });
+    }
     if !reset.is_empty() {
         repair_invalid(app, &reset);
     }

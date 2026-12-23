@@ -501,8 +501,12 @@ fn quick_actions_section(app: &PhotocraftApp, ui: &mut egui::Ui, content: &Layer
     Section::new(tl!("Quick Actions")).show(ui, |ui, _| {
         let columns = if ui.available_width() >= TWO_COLUMNS_FROM { TWO_COLUMNS } else { ONE_COLUMN };
         Grid::new(columns).label(tl!("Quick Actions")).sizing(Sizing::FillWidth).show(ui, |ui, _| {
-            for (_, id) in &actions {
-                Button::command(CommandRef::new(*id)).sizing(Sizing::FillWidth).show(ui);
+            for (label, id) in &actions {
+                let button=Button::command(CommandRef::new(*id)).sizing(Sizing::FillWidth);
+                let button=if crate::i18n::current().code()=="zh-hans" {
+                    button.painted(crate::i18n::tr(crate::i18n::current(),label).to_owned())
+                }else{button};
+                button.show(ui);
             }
         });
     });

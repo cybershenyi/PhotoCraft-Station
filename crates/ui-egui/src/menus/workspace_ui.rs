@@ -380,13 +380,14 @@ pub(crate) fn switcher_entries(set: &WorkspaceSet<String>) -> Vec<Entry<Switcher
     let row = |w: &NamedWorkspace<String>| Entry::new(SwitcherPick::Workspace(w.id.clone()), w.name.clone()).checked(set.current == w.id);
     let mut builtin: Vec<&NamedWorkspace<String>> = set.builtin.iter().collect();
     builtin.sort_by_cached_key(|w| w.name.to_lowercase());
-    let mut rows: Vec<Entry<SwitcherPick>> = builtin.into_iter().map(row).collect();
+    let mut rows: Vec<Entry<SwitcherPick>> = builtin.into_iter().map(|w| Entry::new(SwitcherPick::Workspace(w.id.clone()), crate::i18n::tr(crate::i18n::current(), &w.name).to_owned()).checked(set.current == w.id)).collect();
     if !set.saved.is_empty() {
         rows.push(Entry::separator());
         rows.extend(set.saved.iter().map(row));
     }
     rows.push(Entry::separator());
     let current = set.find(&set.current).map_or("", |w| w.name.as_str());
+    let current = if set.builtin.iter().any(|w| w.id == set.current) { crate::i18n::tr(crate::i18n::current(), current) } else { current };
     rows.push(Entry::new(SwitcherPick::Reset, tl!("Reset {}").replacen("{}", current, 1)));
     rows.push(Entry::new(SwitcherPick::New, tl!("New Workspace…").to_owned()));
     rows.push(Entry::new(SwitcherPick::Delete, tl!("Delete Workspace…").to_owned()));

@@ -89,7 +89,8 @@ pub(super) fn default_style_params(app: &PhotocraftApp, o: &crate::state::ToolOp
     p["size"] = json!(o.type_size);
     p["align"] = json!(o.type_align);
     p["direction"] = json!(o.type_direction);
-    p["color"] = json!(hex(app.session.tools.foreground));
+    let fg = app.session.tools.foreground;
+    p["color"] = json!(hex(if app.prefs_rt.launch_type_foreground == Some(fg) { [0., 0., 0., 1.] } else { fg }));
     p
 }
 
@@ -279,6 +280,7 @@ pub fn open_color_picker(app: &mut PhotocraftApp, rgb: [f32; 3]) -> craft::ui::d
 /// While characters are selected in a type layer, a new foreground colour (Color and Swatches
 /// panels, the Color Picker) recolours them, in the editing session's history step.
 pub fn foreground_changed(app: &mut PhotocraftApp) {
+    app.prefs_rt.launch_type_foreground = None;
     let Some((layer, Some(range))) = target(app) else { return };
     let Some(ed) = app.ui.text_edit.as_ref() else { return };
     let p = json!({"layer": layer, "range": range, "color": hex(app.session.tools.foreground), "coalesce": ed.session});

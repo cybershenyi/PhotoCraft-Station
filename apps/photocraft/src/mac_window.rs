@@ -22,3 +22,20 @@ pub fn disable_native_title_drag() {
         window.setMovable(false);
     }
 }
+
+/// The receipt is a helper process, so AppKit treats a return to PCS as an
+/// external drop. Check only the drag pasteboard, never the user's clipboard.
+pub fn filter_receipt_drop(input: &mut egui::RawInput) {
+    use objc2_app_kit::NSPasteboard;
+    use objc2_foundation::NSString;
+    if input.hovered_files.is_empty() && input.dropped_files.is_empty() {
+        return;
+    }
+    // NSPasteboard.Name.drag.rawValue (the extern AppKit constant requires unsafe).
+    let drag = NSPasteboard::pasteboardWithName(&NSString::from_str("Apple CFPasteboard drag"));
+    let marker = NSString::from_str("local.photocraft.station.export-receipt");
+    if drag.stringForType(&marker).is_some_and(|owner| owner.to_string() == std::process::id().to_string()) {
+        input.hovered_files.clear();
+        input.dropped_files.clear();
+    }
+}

@@ -53,6 +53,7 @@ enum Palette {
     SoftDark,
     /// A low-contrast light theme: pale violet-grey surfaces, softened dark text and a periwinkle accent.
     SoftLight,
+    Moonlight,
 }
 
 impl Palette {
@@ -88,12 +89,20 @@ impl Palette {
             Palette::AdwaitaDark => ("craft.adwaita", true),
             Palette::BreezeLight => ("craft.breeze", false),
             Palette::BreezeDark => ("craft.breeze", true),
+            Palette::Moonlight => (STATION_DUO, false),
             Palette::SoftDark => ("craft.soft", true),
             Palette::SoftLight => ("craft.soft", false),
         }
     }
 
     fn label(self) -> &'static str {
+        if crate::i18n::current().code()=="zh-hans"{return match self{
+            Palette::Pro=>"专业（深色）", Palette::ProMedium=>"专业（中灰）",Palette::ProLightGray=>"专业（浅灰）",Palette::ProLight=>"专业（亮色）",
+            Palette::Classic=>"经典",Palette::Adwaita=>"环境（浅色）",Palette::AdwaitaDark=>"环境（深色）",
+            Palette::Studio=>"工作室（深色）",Palette::StudioLight=>"工作室（浅色）",Palette::SolarizedDark=>"日光（深色）",
+            Palette::BreezeLight=>"微风（浅色）",Palette::BreezeDark=>"微风（深色）",Palette::SoftDark=>"柔和（深色）",Palette::SoftLight=>"柔和（浅色）",
+            Palette::Moonlight=>"月光紫",
+        };}
         match self {
             Palette::Pro => "Pro (Dark)",
             Palette::ProMedium => "Pro (Medium Gray)",
@@ -107,6 +116,7 @@ impl Palette {
             Palette::SolarizedDark => "Solarized Dark",
             Palette::BreezeLight => "Breeze Light",
             Palette::BreezeDark => "Breeze Dark",
+            Palette::Moonlight => "Moonlight Violet",
             Palette::SoftDark => "Soft Dark",
             Palette::SoftLight => "Soft Light",
         }
@@ -182,7 +192,7 @@ palette_themes! {
     pro => Pro, pro_medium => ProMedium, pro_light_gray => ProLightGray, pro_light => ProLight,
     studio => Studio, studio_light => StudioLight, classic => Classic, solarized_dark => SolarizedDark,
     adwaita => Adwaita, adwaita_dark => AdwaitaDark, breeze_light => BreezeLight, breeze_dark => BreezeDark,
-    soft_dark => SoftDark, soft_light => SoftLight,
+    moonlight => Moonlight, soft_dark => SoftDark, soft_light => SoftLight,
 }
 
 impl AppTheme {
@@ -793,6 +803,44 @@ impl Tokens {
             },
             // Soft Light: pale violet-grey surfaces, softened dark-violet text (not black) and a
             // periwinkle accent, with the same generous radii as Soft Dark.
+            Palette::Moonlight => Tokens {
+                dark: kind.is_dark(),
+                chrome: Color32::from_rgb(233,230,246),
+                canvas: Color32::from_rgb(206,202,223),
+                dock: Color32::from_rgb(239,237,248),
+                card: Color32::from_rgb(247,245,255),
+                card_border: Color32::from_rgb(207,200,224),
+                field: Color32::from_rgb(254,253,255),
+                field_border: Color32::from_rgb(184,175,207),
+                hover: Color32::from_rgb(228,222,247),
+                pressed: Color32::from_rgb(215,205,243),
+                text: Color32::from_rgb(41,35,56),
+                text_dim: Color32::from_rgb(62, 60, 76),
+                text_faint: Color32::from_rgb(80, 78, 96),
+                icon: Color32::from_rgb(64, 62, 80),
+                accent: Color32::from_rgb(117,74,192),
+                accent_soft: Color32::from_rgba_unmultiplied(116,76,182,46),
+                accent_border: Color32::from_rgb(114,70,188),
+                accent_text: Color32::from_rgb(46, 58, 146),
+                separator: Color32::from_rgb(210, 207, 218),
+                shadow: Color32::from_black_alpha(40),
+                primary_bg: Color32::from_rgb(97,55,152),
+                primary_text: Color32::from_rgb(255,255,255),
+                danger: Color32::from_rgb(166, 44, 62),
+                warning: Color32::from_rgb(140, 72, 0),
+                radius_sm: 7.0,
+                radius: 10.0,
+                radius_lg: 14.0,
+                bevel: false,
+                pro: false,
+                tab_strip: Color32::TRANSPARENT,
+                row_selected: Color32::TRANSPARENT,
+                histogram_bg: Color32::from_rgb(44, 42, 56),
+                histogram_level: 240,
+                caption_close: Color32::from_rgb(200, 60, 72),
+                caption_close_text: Color32::WHITE,
+                scrim: Color32::from_black_alpha(90),
+            },
             Palette::SoftLight => Tokens {
                 dark: kind.is_dark(),
                 chrome: Color32::from_rgb(232, 230, 236),
@@ -980,6 +1028,9 @@ fn ui_fonts(ctx: &egui::Context, ui_language: &str) -> UiFonts<'static> {
     add("Inter", bundled(photocraft_text::fonts::INTER_REGULAR.as_slice()), &[proportional.clone(), medium.clone(), semibold.clone()]);
     // The monochrome emoji face egui's `default_fonts` would add; the last resort after the system fonts.
     let mut emoji = Emoji::default();
+    // All language picker flags from Noto Color Emoji (@fontsource/noto-color-emoji 5.3.4).
+    // Keep both regional indicators together, even on systems without color flag glyphs.
+    emoji.color = Some(FontData::from_static(include_bytes!("../../../assets/fonts/StationLanguageEmoji.ttf")));
     emoji.monochrome = craft::ui::fonts::noto_emoji();
     let mut fonts = UiFonts::new(&I18nScripts)
         .family(Family::named("medium").weight(500))
@@ -1504,3 +1555,7 @@ pub mod live {
         true
     }
 }
+
+
+/// PCS ships this paired palette locally. Other Craft apps cannot resolve its ID.
+pub(crate) const STATION_DUO: &str = "station.duo";

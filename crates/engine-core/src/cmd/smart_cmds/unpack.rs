@@ -1,8 +1,7 @@
 //! Layer › Smart Objects › Convert to Layers: unpacks a smart object's contents back into layers
 //! at its placement, as Photoshop does. Several layers land in a group named after the smart
 //! object, which carries its opacity, blend mode, masks and style; a single layer replaces the
-//! smart object directly when those fold into it without changing the look. Smart filters are
-//! discarded (the result reports how many).
+//! smart object directly when those fold into it without changing the look. Supported smart filters become editable Station filters.
 
 use crate::color_cmds::ColorExt;
 use std::sync::Arc;
@@ -189,8 +188,11 @@ pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let sm = smart(doc, id)?;
     let (mut layers, patterns) = contents(s, doc, sm, intent, bpc)?;
     place(s, doc, sm, &mut layers)?;
-    let discarded = sm.smart_filters.len();
-    let out = unpacked(so, layers);
+    let discarded=0;
+    let mut out=unpacked(so,layers);
+    let outer=photocraft_compose::studio_filters::read(so);
+    if out.is_group() && !outer.is_empty() {photocraft_compose::studio_filters::write(&mut out,&[]);}
+    attach_filters(&mut out,&sm.smart_filters,sm.filters_enabled,sm.filter_mask.is_some(),&outer)?;
     let (new_id, group) = (out.id, out.is_group());
     s.edit("Convert Smart Object to Layers", |doc, active| {
         let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
@@ -234,3 +236,29 @@ fn check_destination_shapes(
 #[cfg(test)]
 #[path = "contents_unpack_history_names_tests.rs"]
 mod contents_unpack_history_names_tests;
+
+/// Bridge only the common editable subset. Reject unsupported parameters
+/// before replacing the source layer, instead of silently baking its pixels.
+pub(super) fn attach_filters(out:&mut Layer,items:&[photocraft_doc::SmartFilter],on:bool,masked:bool,outer:&[photocraft_compose::studio_filters::Filter])->Result<()> {
+    use photocraft_compose::studio_filters as fx;
+    if items.is_empty() && outer.is_empty(){return Ok(());}
+    if !items.is_empty() && masked {return Err(other("请先处理智能滤镜蒙版，原智能对象已保留"));}
+    let mut stack=fx::read(out);
+    for f in items{
+        let unsupported=||other(format!("暂时无法无损转换 {} 的参数，已保留原图层",f.command));
+        if f.blend!=BlendMode::Normal{return Err(unsupported());}
+        let p=|key:&str,default:f64|f.params[key].as_f64().unwrap_or(default);
+        let (kind,r,a)=match f.command.as_str(){
+            "filter.blur.gaussianBlur"=>(0,p("radius",1.),0.),
+            "filter.blur.motionBlur"=>(1,p("distance",10.),p("angle",0.)),
+            "filter.pixelate.mosaic"=>(4,p("cellSize",10.),0.),
+            "filter.sharpen.sharpen"=>(3,1.,0.),
+            _=>return Err(unsupported())
+        };
+        if !(1.0..=32.0).contains(&r)||r.fract()!=0.||a.abs()>180.||a.fract()!=0.{return Err(unsupported());}
+        stack.push(fx::Filter{kind,radius:r as u8,angle:a as i16,mix:(f.opacity*100.).round() as u8,enabled:on&&f.visible});
+    }
+    stack.extend_from_slice(outer);
+    if !fx::write(out,&stack){return Err(other("滤镜数量或总半径超出限制，已保留原图层"));}
+    Ok(())
+}

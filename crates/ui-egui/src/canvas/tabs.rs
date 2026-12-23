@@ -282,7 +282,7 @@ pub(super) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, out: DocumentT
 }
 
 /// The close affordance shared by the tab strip and a tiled document's title.
-pub(super) fn close_tab(app: &mut PhotocraftApp, ctx: &egui::Context, id: DocId) {
+pub(crate) fn close_tab(app: &mut PhotocraftApp, ctx: &egui::Context, id: DocId) {
     if app.ui.tool == crate::Tool::PerspectiveCrop
         && app.session.active().is_some_and(|document| document.doc.id == id)
         && crate::perspective_crop_ui::quad(app).is_some()

@@ -618,6 +618,10 @@ pub struct Services {
     /// SVG text copied by another app: imported only by an explicit pixels/path/shape paste,
     /// and read after an ordinary paste too, only to remember which SVG came with that image.
     pub clipboard_get_svg: Option<ClipboardGetSvgFn>,
+    /// Native HTML with a plain-text fallback for text-layer selections.
+    pub clipboard_set_rich: Option<Box<dyn FnMut(String,String)->bool>>,
+    /// Used only to identify the last selection copied by this instance.
+    pub clipboard_get_html: Option<Box<dyn FnMut()->Option<String>>>,
     /// True when the last `clipboard_get_image` read had no clipboard to read, as in a Flatpak on
     /// Wayland (#5031), rather than a clipboard that holds no image. `None` where that can't happen.
     pub clipboard_unreadable: Option<ClipboardUnreadableFn>,

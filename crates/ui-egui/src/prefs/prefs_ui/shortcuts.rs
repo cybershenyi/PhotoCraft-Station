@@ -100,6 +100,32 @@ pub(crate) fn draft_keymap(app: &PhotocraftApp) -> Keymap {
     let mut rows: Vec<_> = rows.into_iter().chain(crate::shortcut_dispatch::bridged_rows()).collect();
     // A run started with Use Legacy Undo Shortcuts lists the undo keys it uses as their defaults (#14319).
     crate::shortcut_dispatch::legacy_undo_defaults(&mut rows, app.session.prefs().legacy_undo_keys);
+    // Search both the tool's short name and its full description even when
+    // the user is running in English or editing an imported shortcut set.
+    let lang = crate::i18n::Lang::from_pref(&app.session.prefs().interface.language);
+    for row in &mut rows {
+        if row.command.id == "tools.swapColors" {
+            row.aliases.push(row.label.clone());
+            row.aliases.extend([
+                "交换", "交换颜色", "交换前景色和背景色", "前景色", "背景色", "切换颜色",
+                "交換顏色", "Swap Colors", "Switch Foreground and Background Colors",
+            ].map(String::from));
+            match lang.code() {
+                "zh-hans" => row.label = "交换颜色（前景色和背景色）".into(),
+                "zh-hant" => row.label = "交換顏色（前景色和背景色）".into(),
+                _ => {}
+            }
+        } else if lang.code() == "zh-hans" {
+            let label = row.label.as_str();
+            row.label = if row.command.id == "tools.defaultColors" {
+                "恢复默认前景色和背景色".into()
+            } else if let Some(base) = label.strip_suffix(" (cycles)") {
+                format!("{}（循环切换）", crate::i18n::tr(lang, base))
+            } else {
+                crate::i18n::tr(lang, label).to_owned()
+            };
+        }
+    }
     Keymap::new(rows, Scopes::new(), platform).with_reserved(reserved::system(platform)).with_overrides(keymap_defs::prefs_overrides(app.session.prefs()))
 }
 
@@ -518,4 +544,42 @@ pub(crate) fn rebind(
 #[cfg(test)]
 pub(crate) fn press_ok(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::testing::run_ui(ctx, Default::default(), |ui| pass(app, ui, true));
+}
+
+#[cfg(test)]
+#[test]
+fn station_language_swap_search_and_rebind() {
+    use egui_kittest::{Harness, kittest::{AccessKitNode, Queryable}};
+    let _guard = crate::i18n::language_scope(crate::i18n::current());
+    for lang in ["zh-hans", "en"] {
+        let mut session = photocraft_engine::Session::new();
+        session.execute("prefs.set", json!({"path":"interface.language","value":lang})).unwrap();
+        let app = PhotocraftApp::new(session, crate::Services::default());
+        let ctx = app.ctx().clone();
+        let mut h = Harness::builder().allow_missing_glyphs().with_context(ctx.clone())
+            .with_size(egui::vec2(1500., 900.)).build_eframe(move |_| app);
+        h.run_steps(8);
+        open(h.state_mut(), 0);
+        h.run_steps(4);
+        let command = CommandRef::new("tools.swapColors");
+        let draft = &h.state().prefs_rt.shortcuts.as_ref().unwrap().keymap;
+        let label = draft.catalog().iter().find(|row| row.command.id == command.id).unwrap().label.clone();
+        assert!(draft.bindings(&command).iter().any(|b| b.trigger.to_string().eq_ignore_ascii_case("X")));
+        for query in ["交换", "交换颜色", "前景色", "背景色", "Swap Colors"] {
+            let session = h.state_mut().prefs_rt.shortcuts.as_mut().unwrap();
+            crate::testing::run_ui(&ctx, Default::default(), |ui| {
+                dialog(&mut session.keymap, &mut session.profiles, &builtins(), &options())
+                    .set_json_field(ui, &mut session.state, "search", &json!(query)).unwrap();
+            });
+            h.run_steps(5);
+            let row = |n: &AccessKitNode<'_>| n.label().as_deref().is_some_and(|name| name.contains(label.as_str()));
+            assert!(h.get_all_by(row).next().is_some(), "missing {label} for {query} in {lang}");
+        }
+        rebind(h.state_mut(), &command, Binding::parse("Alt+Shift+F8").unwrap(), craft::keymap::Policy::Steal).unwrap();
+        press_ok(h.state_mut(), &ctx);
+        h.run_steps(3);
+        let keys = draft_keymap(h.state()).bindings(&command);
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].trigger, Binding::parse("Alt+Shift+F8").unwrap().trigger);
+    }
 }

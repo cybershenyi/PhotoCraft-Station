@@ -999,10 +999,14 @@ pub fn finish_object_selection(app: &mut PhotocraftApp, start: [f64; 2], end: [f
         // Object Finder off: the click has nothing to select from, so it does nothing (#12864).
         return;
     }
-    let r = app.run(
+    let mut r = app.run(
         "select.object",
         json!({"rect": [x.round(), y.round(), w.round(), h.round()], "mode": mode, "sampleAllLayers": sample_all, "hardEdge": hard_edge, "recordEmptyArea": true}),
     );
+    // Empty layers and thin outlines often give GrabCut no background to learn from.
+    if !sample_all && (r.is_err() || matches!(&r,Ok(v) if v["changed"]==false)) {
+        r=app.run("select.object",json!({"rect":[x.round(),y.round(),w.round(),h.round()],"mode":mode,"sampleAllLayers":true,"hardEdge":hard_edge}));
+    }
     if matches!(r, Ok(ref v) if v.get("changed").and_then(Value::as_bool) == Some(false)) {
         let why = tl!("Couldn't find an object to select. There might not be enough edge contrast, or the object might be too small.");
         let _ = crate::dialogs::alerts::alert_once(app, why, OBJECT_NOT_FOUND_PREF);

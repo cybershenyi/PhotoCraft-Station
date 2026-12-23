@@ -240,6 +240,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let mut model = std::mem::take(&mut app.delivery.migration);
     let mut keep = true;
     egui::Window::new("备份与迁移").default_width(420.).collapsible(false).open(&mut keep).show(ctx, |ui| {
+            crate::export_dialog::studio::utility_escape(ui);
         if let Err(e) = model.window(app, ui) {
             model.message = e;
         }

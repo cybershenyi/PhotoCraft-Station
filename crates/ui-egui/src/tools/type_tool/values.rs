@@ -559,6 +559,12 @@ fn run_command(app: &mut PhotocraftApp, id: &str) {
     }
 }
 
+pub(super) fn station_edit(app:&mut PhotocraftApp,props:serde_json::Value){
+    run(app,vec![(Step::Style(props),None)]);
+}
+pub(super) fn station_aa(app:&mut PhotocraftApp,aa:TextAntiAlias){
+    if let Some(step)=bar_step(&TypeBarChange::AntiAlias(aa)){run(app,vec![(step,None)]);}
+}
 fn run(app: &mut PhotocraftApp, pending: Vec<Pending>) {
     for (step, key) in pending {
         match step {

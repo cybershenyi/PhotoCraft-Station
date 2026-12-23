@@ -137,12 +137,13 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
         (Target::Layer, _) => {
             // The locked Background has no opacity or fill.
             let Some(st) = app.session.active() else { return };
-            let Some(layer) = st.active_layer.and_then(|id| st.doc.layer(id)) else { return };
-            if crate::doc_props_ui::is_background(&st.doc, layer) {
-                return;
-            }
+            let layers: Vec<_> = st.selected_layers().iter()
+                .filter_map(|&id| st.doc.layer(id))
+                .filter(|l| !crate::doc_props_ui::is_background(&st.doc, l) && !st.doc.effective_locks(l.id).all)
+                .map(|l| l.id.0).collect();
+            if layers.is_empty() { return; }
             let key = if shift { "fill" } else { "opacity" };
-            let _ = app.run("layer.setProps", json!({ "layer": layer.id.0, key: v }));
+            let _ = app.run("layer.setProps", json!({ "layers": layers, key: v }));
         }
         _ => {}
     }
@@ -173,6 +174,20 @@ mod tests {
         app.run("layer.new.layer", json!({})).unwrap();
         app.ui.tool = tool;
         app
+    }
+
+    #[test]
+    fn zero_restores_the_entire_selection_as_one_edit() {
+        let mut app = app(Tool::Move);
+        let first = app.session.active().unwrap().active_layer.unwrap();
+        app.run("layer.new.layer",json!({})).unwrap();
+        let second = app.session.active().unwrap().active_layer.unwrap();
+        app.run("layer.setProps",json!({"layers":[first.0,second.0],"opacity":0.3})).unwrap();
+        *app.session.active_mut().unwrap().selection_mut() = vec![first,second];
+        assert!(fire(&mut app,D::OpacityZero,1.0));
+        for id in [first,second] {assert_eq!(app.session.active().unwrap().doc.layer(id).unwrap().opacity,1.0);}
+        app.run("edit.undo",json!({})).unwrap();
+        for id in [first,second] {assert_eq!(app.session.active().unwrap().doc.layer(id).unwrap().opacity,0.3);}
     }
 
     /// Fires `command` at `now` seconds.

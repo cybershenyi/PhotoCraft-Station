@@ -55,7 +55,7 @@ fn filtered_preview(
 ) -> Option<(FilterPreviewKey, std::sync::Arc<Document>)> {
     let preview = app.filter_preview.as_ref()?;
     let key = &preview.key;
-    (previewing && key.dialog == id && key.doc == doc && key.command == previewed).then(|| preview.result.clone().map(|result| (key.clone(), result))).flatten()
+    ((previewing || crate::filter_dialog::type_smart_filter(previewed)) && key.dialog == id && key.doc == doc && key.command == previewed).then(|| preview.result.clone().map(|result| (key.clone(), result))).flatten()
 }
 
 /// The proxy factor of the picture the dialog shows: the filtered key's when it exists, else the request's.
@@ -80,6 +80,27 @@ pub(crate) fn feed(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let ids: Vec<DialogId> = app.framework.dialogs.stack().ids().collect();
     for id in ids {
         let Some(picture) = picture(app, ctx, id) else { continue };
+        // Initialize once. A later worker result must not undo a drag or a canvas click.
+        if picture.is_some() && locator(app) == Some(id)
+            && app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some_and(|d| d.preview_centre().is_none())
+            && let Some(st) = app.session.active()
+        {
+            let bounds = st.doc.bounds();
+            let target = st.doc.selection.as_ref().map(|s| s.content_bounds())
+                .or_else(|| st.active_layer.and_then(|id| st.doc.layer(id))
+                    .map(|l| photocraft_compose::layer_bounds(l, bounds))
+                    .filter(|r| *r != bounds))
+                .filter(|r| r.width() > 0 && r.height() > 0);
+            let view = app.session.active_index().and_then(|i| app.ui.views.get(i));
+            let point = if let Some(r) = target {
+                [f64::from(r.x0) + f64::from(r.width()) * 0.5, f64::from(r.y0) + f64::from(r.height()) * 0.5]
+            } else if let Some(v) = view {
+                v.center.map(f64::from)
+            } else {
+                [f64::from(bounds.width()) * 0.5, f64::from(bounds.height()) * 0.5]
+            };
+            centre_on(app, point);
+        }
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
             dialog.set_preview(picture.map(PreviewState::Ready));
         }
@@ -126,7 +147,7 @@ fn picture(app: &PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Option<Opt
     }
     // Press-and-hold shows the unfiltered image, as Photoshop's preview does.
     let shown = if dialog.is_comparing() { cache.original.as_ref() } else { cache.filtered.as_ref().or(cache.original.as_ref()) };
-    let picture = shown.filter(|c| c.size[0] > 0 && c.size[1] > 0).map(|c| SizedTexture::from_handle(&c.tex));
+    let picture = shown.filter(|c| c.size[0] > 0 && c.size[1] > 0).map(|c| SizedTexture::new(c.tex.id(), egui::vec2(c.size[0] as f32, c.size[1] as f32)));
     ctx.data_mut(|d| d.insert_temp(cache_id, cache));
     Some(picture)
 }

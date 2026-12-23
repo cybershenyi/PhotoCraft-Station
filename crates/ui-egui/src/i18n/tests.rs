@@ -69,11 +69,12 @@ fn tamil_tags_and_placeholders() {
 }
 
 #[test]
-fn picker_lists_english_first_then_names_alphabetically() {
+fn picker_pins_chinese_and_english_then_sorts_by_name() {
     let order = Lang::for_picker();
-    assert_eq!(order.first().map(|l| l.code()), Some("en"));
+    let pinned: Vec<_> = ["zh-hans","zh-hant","en"].into_iter().filter(|&code| Lang::all().any(|l|l.code()==code)).collect();
+    assert_eq!(order.iter().take(pinned.len()).map(|l| l.code()).collect::<Vec<_>>(),pinned);
     assert_eq!(order.len(), Lang::all().count());
-    let keys: Vec<String> = order[1..].iter().map(|l| name_sort_key(l.name())).collect();
+    let keys: Vec<String> = order[pinned.len()..].iter().map(|l| name_sort_key(l.name())).collect();
     assert!(keys.windows(2).all(|w| w[0] <= w[1]), "{keys:?}");
     assert_eq!(name_sort_key("Tiếng Việt"), "tieng viet");
     assert_eq!(name_sort_key("Türkçe"), "turkce");

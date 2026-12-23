@@ -96,7 +96,7 @@ fn review_pending(app: &PhotocraftApp) -> bool {
     app.prefs_rt.shortcuts.as_ref().is_some_and(|s| s.pending_import.is_some())
 }
 
-/// Opening or dropping a `.kys` opens the dialog with the set queued for review; a second file
+/// Opening a `.kys` opens the dialog with the set queued for review; a second file
 /// goes to the same dialog.
 #[test]
 fn an_opened_kys_file_opens_the_dialog_filled() {
@@ -238,4 +238,31 @@ fn a_windows_set_with_tool_keys_imports_as_photoshop_meant_it() {
     assert!(keymap.overrides().get("tools.select.move").is_none(), "Move's own V keeps it cycling");
     crate::prefs_ui::shortcuts::press_ok(&mut app, &ctx);
     assert_eq!(crate::tool_shortcuts::shortcut(&app, crate::state::Tool::Pencil).as_deref(), Some("N"));
+}
+
+#[test]
+fn station_drop_applies_keys_without_review() {
+    use crate::file_open::DropTo;
+    use craft::ui::runtime::drag::OsFile;
+    let mut app = app();
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("自定义.KYS");
+    for to in [DropTo::Canvas { at: None }, DropTo::Window, DropTo::Slot(0)] {
+        std::fs::write(&path, SAMPLE).unwrap();
+        let mut f = OsFile::default();
+        f.path = Some(path.clone());
+        f.name = "自定义.KYS".into();
+        app.open_dropped(&ctx, vec![f], to);
+        assert!(!crate::prefs_ui::shortcuts_open(&app));
+        assert!(!app.ui.status_error, "{}", app.ui.status);
+        assert_eq!(crate::shortcuts::effective_shortcut(&app, "filter.blur.gaussianBlur", None).as_deref(), Some("Cmd+Ctrl+Alt+G"));
+        assert!(app.session.documents().is_empty());
+    }
+    let mut bad = OsFile::default();
+    bad.name = "bad.kys".into();
+    bad.bytes = Some(b"not xml".to_vec().into());
+    app.open_dropped(&ctx, vec![bad], DropTo::Window);
+    assert!(app.ui.status_error && !crate::prefs_ui::shortcuts_open(&app));
+    assert_eq!(crate::shortcuts::effective_shortcut(&app, "filter.blur.gaussianBlur", None).as_deref(), Some("Cmd+Ctrl+Alt+G"));
 }

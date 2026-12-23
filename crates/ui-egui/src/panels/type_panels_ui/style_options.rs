@@ -118,13 +118,9 @@ fn align_of(align: photocraft_doc::text::TextAlign) -> TextAlign {
 pub(crate) fn character_values(style: &CharStyle) -> CharacterValues {
     use photocraft_doc::text as d;
     let family = if style.font_family.is_empty() { photocraft_text::fonts::DEFAULT_FAMILY.to_string() } else { style.font_family.clone() };
-    let mut opentype = Vec::new();
-    if style.ligatures {
-        opentype.push("liga");
-    }
-    if style.discretionary_ligatures {
-        opentype.push("dlig");
-    }
+    let opentype = craft::text::ui::character::OPENTYPE_FEATURES.into_iter()
+        .filter(|tag| photocraft_engine::type_extra_cmds::feature_on(style, tag))
+        .collect();
     // The framework's value structs are `#[non_exhaustive]`: built from their default, field by field.
     let mut values = CharacterValues::default();
     values.family = Some(family);

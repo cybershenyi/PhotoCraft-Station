@@ -299,7 +299,9 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
             def.paths.extend(menu_path(&def.command.id));
         }
         // The Move tool's boundary keys are in no menu; they are filed under Tools, as in Photoshop's list.
-        if def.paths.is_empty() && crate::move_hover::boundary_command(&def.command.id).is_some() {
+        if def.paths.is_empty()
+            && (crate::move_hover::boundary_command(&def.command.id).is_some() || matches!(def.command.id.as_str(), "tools.swapColors" | "tools.defaultColors"))
+        {
             def.paths.push(vec!["Tools".into(), def.label.clone()]);
         }
         push_row(&mut rows, &mut index, def);
@@ -583,6 +585,11 @@ pub(crate) fn delete_key_command(app: &PhotocraftApp, id: String) -> String {
         return "edit.fillBackground".into();
     }
     let composite = st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::Composite && st.doc.quick_mask.is_none();
+    // A pixel marquee left by an edit must not swallow a multi-layer Delete.
+    let several = st.selected_layers().len() > 1;
+    if several && composite && !path_tool_owns_delete(app.ui.tool) {
+        return "layer.delete".into();
+    }
     let has_mask = st.active_layer.and_then(|l| st.doc.layer(l)).is_some_and(|l| l.mask.is_some());
     let colors_off = st.channel_view.visible_colors(photocraft_engine::channel_cmds::color_count(&st.doc)) == 0;
     let alpha_on = (0..st.doc.channels.len()).any(|i| st.channel_view.alpha_shown(i));
@@ -591,7 +598,6 @@ pub(crate) fn delete_key_command(app: &PhotocraftApp, id: String) -> String {
     let mask = (app.ui.mask_target || solo_mask || layer_mask) && has_mask;
     // Several selected layers outrank the active one's targeted mask (#4025): a new adjustment
     // layer targets its mask, so the first press used to delete only that mask.
-    let several = st.selected_layers().len() > 1;
     if mask && (composite || layer_mask) && !(several && composite && st.doc.selection.is_none()) {
         let cmd = if st.doc.selection.is_some() { "edit.fillBackground" } else { "layer.layerMask.delete" };
         return cmd.into();
@@ -752,6 +758,11 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         ctx.request_repaint();
     }
     for f in fired {
+        if (ctx.text_edit_focused() || craft::ui::runtime::windows::WindowHost::of(ctx).typing())
+            && (f.source == FireSource::Key || f.command.id == EditCommands::Delete.id() || f.command.id=="edit.clear")
+            && f.phase != FirePhase::Release {
+            continue;
+        }
         if f.target.is_some() || held_by_perspective_crop(app, f) {
             continue;
         }
@@ -1021,6 +1032,8 @@ pub fn dispatch(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) {
 /// [`dispatch`] of a fired command, its parameters included (an Appearance or Language row's choice); with `last`, an
 /// adjustment dialog opens at its last confirmed settings and New Layer makes the layer without its dialog.
 fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef, last: bool) {
+    #[cfg(any(target_os="macos",windows))]
+    if crate::export_dialog::studio::workshop::modal(app){return;}
     let id = command.id.as_str();
     let action = id.strip_prefix(crate::actions::SHORTCUT_PREFIX);
     let command_id = if action.is_some() { "actions.play" } else { id };

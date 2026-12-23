@@ -178,7 +178,7 @@ pub(crate) fn navigation(app: &PhotocraftApp) -> NavigationOptions {
     options.zoom_clicked_point_to_center = p.tools.zoom_clicked_point_to_center;
     options.flick_panning = p.tools.enable_flick_panning;
     options.scroll_all_windows = app.ui.tool_options.hand_scroll_all;
-    options.overscroll = p.tools.overscroll;
+    options.overscroll = p.tools.overscroll || app.ui.transform.is_some();
     options.pinch_zooms = p.enhanced_controls.zoom_with_trackpad_pinch;
     options.trackpad_rotate = p.enhanced_controls.rotate_view_with_trackpad;
     options.touch_gestures = p.enhanced_controls.touch_gestures;
@@ -283,6 +283,46 @@ fn pasteboard_color(app: &PhotocraftApp) -> PasteboardColor {
         Some(color) => PasteboardColor::Custom(DataColor::new(color)),
         None if app.ui.view.hides_chrome() => PasteboardColor::Black,
         None => PasteboardColor::Default,
+    }
+}
+
+/// Transform handles cover the canvas. Reserve a middle press on the document
+/// before those handles see it, and move only the view, never the transform.
+pub(crate) fn transform_pan(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    let key = egui::Id::unique("transform-middle-pan");
+    let mut drag = ctx.data_mut(|d| d.remove_temp::<(usize, Pos2)>(key));
+    if (app.ui.transform.is_none() && app.ui.tool != crate::state::Tool::Crop) || app.dialog_open() || !raw.focused { return; }
+    let Some(idx) = app.session.active_index() else { return };
+    let Some(space) = active_view(app) else { return };
+    let mut delta = egui::Vec2::ZERO;
+    drag = drag.filter(|(id,_)| *id == idx);
+    raw.events.retain(|ev| {
+        match *ev {
+            egui::Event::PointerButton {button:egui::PointerButton::Middle, pressed:true, pos,..}
+                if space.rect.contains(pos) && !ctx.any_popup_open()
+                    && ctx.layer_id_at(pos).is_none_or(|l| l.order <= egui::Order::Middle) => {
+                drag = Some((idx,pos));
+                false
+            }
+            egui::Event::PointerMoved(pos) if drag.is_some() => {
+                if let Some((_,last)) = &mut drag { delta += pos - *last; *last = pos; }
+                true
+            }
+            egui::Event::PointerButton {button:egui::PointerButton::Middle, pressed:false, pos,..} if drag.is_some() => {
+                if let Some((_,last)) = drag.take() { delta += pos - last; }
+                false
+            }
+            egui::Event::PointerGone => { drag = None; true }
+            _ => true,
+        }
+    });
+    if let Some(state) = drag { ctx.data_mut(|d| d.insert_temp(key,state)); }
+    if delta != egui::Vec2::ZERO && let Some(view) = app.ui.views.get_mut(idx) {
+        let d = space.unmap_vec(delta);
+        view.center[0] -= d.x as f32;
+        view.center[1] -= d.y as f32;
+        view.zoom_from = None;
+        ctx.request_repaint();
     }
 }
 
@@ -691,7 +731,9 @@ fn canvas_controls(
         let pointer = crate::direct_select::edits::PassPointer::of(&frame, &space.view);
         crate::direct_select::edits::apply(app, &shown.output, &shown.refs, app.ui.tool, frame.mods, pointer);
     }
-    crate::type_tool::canvas_controls(app, ui, rect);
+    if app.session.active_index() == Some(host.idx) {
+        crate::type_tool::canvas_controls(app, ui, rect);
+    }
     crate::type_path_placement::show(app, ui, rect);
     // Only the document's own canvas shows and drives the open Free Transform (production's `paint_primary_overlays`):
     // a New Window copy of the document shows no box, and its tool keeps its presses.
@@ -749,7 +791,7 @@ fn canvas_controls(
         if primary {
             drawn |= crate::transform_task_bar::show(app, ui, bar_area);
             drawn |= crate::shape_task_bar::show(app, ui, bar_area);
-            drawn |= crate::tools::type_tool::task_bar::show(app, ui, bar_area);
+            if !drawn { drawn = crate::tools::type_tool::task_bar::show(app, ui, bar_area); }
             drawn |= crate::tools::adjustment_brush::task_bar(app, ui, bar_area);
         }
         drawn |= crate::frame_tool::task_bar::show(ui, app, bar_area);

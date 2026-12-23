@@ -150,6 +150,19 @@ impl TextEditorHost for LayerHost<'_> {
         self.app.session.active().and_then(|st| text_layer(&st.doc, self.layer)).map_or("", |t| t.text.as_str())
     }
 
+    fn history_state(&self) -> (bool, bool) {
+        super::local_history::available(self.app)
+    }
+
+    fn edit_history(&mut self, redo: bool) -> Option<TextSelection> {
+        super::local_history::step(self.app, redo).map(|(a,c)| TextSelection::new(a,c))
+    }
+
+    fn copy_html(&mut self, selection:TextSelection)->Option<String>{
+        let t=text_layer(&self.app.session.active()?.doc,self.layer)?;
+        super::rich_clipboard::capture(self.app,t,selection.range())
+    }
+
     fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<TextReplacement> {
         // A free transform in progress commits before the text changes under it.
         crate::type_transform::finish(self.app);

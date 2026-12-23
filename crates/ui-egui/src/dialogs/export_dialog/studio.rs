@@ -2,17 +2,22 @@
 //! A delivery never replaces a file and never closes on a warning.
 use super::*;
 mod batch;
+pub(crate) mod workshop;
+mod naming;
 pub(crate) mod chrome;
 mod cutout;
+mod redaction;
 mod desk;
 pub(crate) use desk::external_selection;
 mod library;
+mod labels;
 pub(crate) mod last_saved;
 pub(crate) mod live;
 mod migrate;
 mod music;
 pub(crate) mod ocr;
 mod pixels;
+pub(crate) mod layer_svg;
 pub(crate) mod proof;
 mod roles;
 mod surfaces;
@@ -20,10 +25,20 @@ pub(crate) mod workspace;
 use std::{collections::HashMap, io::Read, path::Path};
 #[derive(Default)]
 pub(crate) struct Delivery {
+    workshop:workshop::Workshop,
+    pub(crate) measuring:Option<String>, pub(crate) limits:std::collections::HashMap<String,f32>,
     workspace: workspace::Workspace,
     pub(crate) last_saved: last_saved::LastSaved,
     ultimate: Option<ocr::Ocr>,
+    words_open: bool,
+    words_size: Option<egui::Vec2>,
+    last_tool: Option<&'static str>,
+    creator_open: bool,
+    accounts_open: bool,
+    pub(crate) labels: labels::Labels,
     dealer_open: bool,
+    dealer_size: Option<egui::Vec2>,
+    local_open: bool,
     dealer_selection: DealerSelection,
     mix: bool,
     proof: proof::Proof,
@@ -49,9 +64,6 @@ pub(crate) struct Delivery {
     minutes: u32,
     bills: Vec<(String, String, f64, u32)>,
     task: String,
-    ambience: Option<std::process::Child>,
-    gains: [f32; 3],
-    muted_mix: [f32; 3],
     day: String,
     editing: Option<usize>,
     text_count: Option<usize>,
@@ -59,6 +71,10 @@ pub(crate) struct Delivery {
     folders: Vec<PathBuf>,
 
     sources: HashMap<u64, &'static str>,
+    naming:Option<naming::Batch>,
+    paired:Option<PathBuf>,
+    rename_choice:u8,
+    last_layer:HashMap<u64,photocraft_doc::LayerId>,
     receipt: Option<PathBuf>,
     receipt_until: Option<std::time::Instant>,
     archive: Option<PathBuf>,
@@ -93,7 +109,7 @@ fn format_of(path: &str) -> Option<&'static str> {
         _ => None,
     }
 }
-fn config() -> PathBuf {
+pub(crate) fn config() -> PathBuf {
     std::env::var_os("PHOTOCRAFT_CONFIG_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| if cfg!(windows) {PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("PhotoCraft Station")} else {PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support/PhotoCraft Studio")})
@@ -101,11 +117,19 @@ fn config() -> PathBuf {
 fn today() -> Result<String, String> {
     Ok(chrono::Local::now().format("%Y-%m-%d").to_string())
 }
+fn archive_day(root:&str, date:&str)->PathBuf {
+    let base=if root.trim().is_empty(){
+        PathBuf::from(std::env::var_os(if cfg!(windows) {"USERPROFILE"} else {"HOME"}).unwrap_or_default())
+            .join("Desktop").join(&date[..7])
+    }else{PathBuf::from(root)};
+    base.join(date.replace('-',"."))
+}
 fn initialize(app: &mut PhotocraftApp) {
     let d = &mut app.delivery;
     if !d.initialized {
         d.initialized = true;
         d.workspace.load();
+        d.labels.load();
         d.folders = std::fs::read(config().join("pinned-folders.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         d.jpeg = std::fs::read_to_string(config().join("jpeg-quality")).ok().and_then(|s| s.parse::<u8>().ok()).unwrap_or(92).clamp(1, 100);
         d.bills = std::fs::read(config().join("ledger.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -115,7 +139,7 @@ fn initialize(app: &mut PhotocraftApp) {
         d.dirs = std::fs::read(config().join("folders.json"))
             .ok()
             .and_then(|v| serde_json::from_slice(&v).ok())
-            .unwrap_or_else(|| ["Exports", "Archive"].map(|n| root.join(n).to_string_lossy().into_owned()));
+            .unwrap_or_else(|| [root.join("Exports").to_string_lossy().into_owned(),String::new()]);
     }
     if let Some(st) = app.session.active()
         && let Some(path) = &st.path
@@ -133,8 +157,19 @@ fn output_root(app: &mut PhotocraftApp) -> Result<PathBuf, String> {
     Ok(root)
 }
 
+pub(super) fn export_receipt(app: &mut PhotocraftApp, saved: &str, count: usize, fields: &serde_json::Map<String, Value>) {
+    let format = super::s_fmt(fields).to_uppercase();
+    let quality = if format == "JPG" { super::n(fields, "quality", 85.).round() as u8 } else { 0 };
+    let mut detail = if quality > 0 { format!("JPEG {quality}") } else { format };
+    if count > 1 { detail.push_str(&format!(" · 已导出 {count} 个文件")); }
+    app.delivery.proof.detail = detail;
+    reveal_png(app, PathBuf::from(saved));
+    app.delivery.quality = quality;
+}
+
 fn reveal_png(app: &mut PhotocraftApp, path: PathBuf) {
     let d = &mut app.delivery;
+    d.paired=None;
     d.quality = 0;
     d.renaming = false;
     d.message.clear();
@@ -164,13 +199,34 @@ pub(crate) fn quick_layers(app: &mut PhotocraftApp) -> Result<Value, String> {
     Ok(result)
 }
 
+fn quick_pages(doc: Arc<Document>) -> Result<Vec<(String, Arc<Document>)>, String> {
+    let name = export_name(stem_of(&doc.name).as_ref());
+    let mut boards = doc.artboards();
+    boards.sort_by_key(|(_, _, board)| (board.rect.y0, board.rect.x0));
+    if boards.len() < 2 {
+        return Ok(vec![(name.to_string(), doc)]);
+    }
+    let mut pages = Vec::new();
+    for (index, (id, _, _)) in boards.into_iter().enumerate() {
+        if !doc.layer(id).is_some_and(|l| l.visible) { continue; }
+        let page = photocraft_engine::artboard_cmds::export_page(&doc, id, true)
+            .map_err(|e| e.to_string())?.ok_or("无法获取画板")?;
+        pages.push((format!("{name} - {:02}", index + 1), Arc::new(page)));
+    }
+    if pages.is_empty() { return Err("没有可见画板".into()); }
+    Ok(pages)
+}
+
 pub(crate) fn quick_document(app: &mut PhotocraftApp) -> Result<Value, String> {
     let root = output_root(app)?;
     let st = app.session.active().ok_or("请先打开文档")?;
-    let path = unused_export_path(&root, &export_name(stem_of(&st.doc.name).as_ref()), "png", |_| false);
-    let doc = st.doc.clone();
-    let result = write_quick_pngs(app, std::slice::from_ref(&*doc), [path.to_string_lossy().into_owned()], true)?;
-    reveal_png(app, path);
+    let pages = quick_pages(st.doc.clone())?;
+    let paths = pages.iter().map(|(name, _)| unused_export_path(&root, name, "png", |_| false).to_string_lossy().into_owned());
+    let docs: Vec<_> = pages.iter().map(|(_, doc)| doc.as_ref().clone()).collect();
+    let result = write_quick_pngs(app, &docs, paths, true)?;
+    if let Some(path) = result["files"].as_array().and_then(|v| v.last()).and_then(|f| f["path"].as_str()) {
+        reveal_png(app, path.into());
+    }
     Ok(result)
 }
 
@@ -186,10 +242,10 @@ fn deliver(app: &mut PhotocraftApp, close: bool) -> Result<(), String> {
         return Err("请选择绝对路径".into());
     }
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    let image = unused_export_path(&root, &name, ext, |_| false);
+    let pages = quick_pages(st.doc.clone())?;
     let mut saved = None;
     if close {
-        let day = PathBuf::from(&app.delivery.dirs[1]).join(today()?);
+        let day = archive_day(&app.delivery.dirs[1],&today()?);
         if !day.is_absolute() {
             return Err("请设置归档目录".into());
         }
@@ -201,30 +257,50 @@ fn deliver(app: &mut PhotocraftApp, close: bool) -> Result<(), String> {
         }
         crate::app::ensure_memory_to_save(&st.doc, path)?;
         let (bytes, warnings) = app.services.export.as_ref().ok_or("缺少导出器")?(&st.doc, path, &app.save_settings())?;
-        app.services.write_new.as_mut().ok_or("缺少文件写入服务")?(path, &bytes)?;
+        // Preserve unsupported smart filters in the native project instead of closing on a lossy PSD.
+        let (archive,bytes)=if warnings.iter().any(|w|w.contains("filter.liquify")) {
+            drop(bytes);
+            let native=unused_export_path(&day,&name,"pcraft", |_|false);
+            let dest=native.to_str().ok_or("归档路径无效")?;
+            if !photocraft_engine::file_cmds::holds_at(&st.doc,dest){return Err("液化无法完整归档，原文档已保留".into());}
+            crate::app::ensure_memory_to_save(&st.doc,dest)?;
+            let (data,issues)=app.services.export.as_ref().ok_or("缺少导出器")?(&st.doc,dest,&app.save_settings())?;
+            if !issues.is_empty() || data.is_empty(){return Err("无法完整保存液化工程，已保留原文档".into());}
+            (native,data)
+        }else if warnings.is_empty(){(archive,bytes)}else{
+            return Err(format!("部分内容无法写入 PSD，保留原文档 · {}",warnings.join(" / ")));
+        };
+        app.services.write_new.as_mut().ok_or("缺少文件写入服务")?(archive.to_str().ok_or("归档路径无效")?, &bytes)?;
         app.delivery.clock.archive(id.0, &archive);
         app.delivery.archive = Some(archive.clone());
-        if !warnings.is_empty() {
-            return Err(format!("归档有警告，保留工程 · {}", warnings.join(" / ")));
-        }
         saved = Some(archive);
     }
     let fields = json!({"format":ext,"quality":app.delivery.jpeg,"metadata":"none","embedProfile":true,"profile":"srgb","scale":100.0});
     let fields = fields.as_object().ok_or("导出参数无效")?;
-    let source = app.delivery.proof.apply(source_document(app, fields)?)?;
-    let profile = effective_source_profile(app, &source);
-    let result = encode_and_save(app, &source, fields, image.to_str().ok_or("无效路径")?, &profile, true, true)?;
+    let count = pages.len();
+    let mut last = None;
+    for (stem, page) in pages {
+        let path = unused_export_path(&root, &stem, ext, |_| false);
+        let source = app.delivery.proof.apply(page)?;
+        let profile = effective_source_profile(app, &source);
+        let result = encode_and_save(app, &source, fields, path.to_str().ok_or("无效路径")?, &profile, true, true)?;
+        if result["warnings"].as_array().is_some_and(|v| !v.is_empty()) {
+            return Err(format!("导出警告 · {}", result["warnings"]));
+        }
+        last = Some(path);
+    }
+    let image = last.ok_or("没有可导出的页面")?;
+    if count > 1 { app.ui.status = format!("已导出 {count} 个画板"); }
+    app.delivery.proof.detail=format!("{} · sRGB · 无个人元数据{}",if ext=="jpg"{format!("JPEG {}",app.delivery.jpeg)}else{"PNG 无损".to_owned()},if saved.as_ref().is_some_and(|p|p.extension().is_some_and(|e|e=="pcraft")){" · 液化已存入 .pcraft"}else{""});
     reveal_png(app, image);
     app.delivery.quality = if ext == "jpg" { app.delivery.jpeg } else { 0 };
     app.delivery.renaming = false;
-    // JPEG quality is explicit in this workflow. All unexpected warnings keep the source open.
-    if result["warnings"].as_array().is_some_and(|v| !v.is_empty()) {
-        return Err(format!("导出警告 · {}", result["warnings"]));
-    }
     if let Some(path) = saved {
         if !app.session.active().is_some_and(|s| s.doc.id == id && s.revision == rev) {
             return Err("文档已变化，保留工程".into());
         }
+        app.delivery.paired=Some(path.clone());
+        // reveal_png already presented the single native receipt.
         app.saved(id, rev, &path.to_string_lossy(), &[], false);
         if app.session.active().is_some_and(|s| s.doc.id == id && !s.is_dirty()) {
             app.run("file.close", json!({"save":"ask"}))?;
@@ -233,6 +309,7 @@ fn deliver(app: &mut PhotocraftApp, close: bool) -> Result<(), String> {
     Ok(())
 }
 pub(crate) fn keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    if crate::prefs_ui::shortcuts_open(app) { return; }
     if app.delivery.desk.close_preview(raw) {
         return;
     }
@@ -240,6 +317,28 @@ pub(crate) fn keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui:
         return;
     }
     raw.events.retain(|event| {
+        // Action and layer lists also use F2 for inline renaming. Resolve
+        // an explicitly bound action before either list can consume the event.
+        if let egui::Event::Key { key: egui::Key::F2, pressed: true, modifiers, repeat, .. } = event
+            && modifiers.is_none()
+        {
+            use photocraft_engine::actions_cmds::ActionsExt;
+            let bound = app.session.actions().list.actions().iter()
+                .map(|action| crate::actions::shortcut_id(&action.name))
+                .find(|id| app.session.prefs().shortcuts.get(id).is_some_and(|k| k.eq_ignore_ascii_case("F2")));
+            if let Some(id) = bound {
+                if !repeat { crate::shortcut_dispatch::dispatch(app, ctx, &id); }
+                return false;
+            }
+        }
+        if let egui::Event::Key { key: egui::Key::F11, pressed: true, modifiers, repeat, .. } = event
+            && *modifiers == egui::Modifiers::SHIFT
+        {
+            if !repeat {
+                workspace::toggle(app, "studioLocal");
+            }
+            return false;
+        }
         if let egui::Event::Key { key, pressed: true, modifiers, repeat, .. } = event
             && modifiers.is_none()
             && matches!(key, egui::Key::F8 | egui::Key::F10 | egui::Key::F12)
@@ -270,20 +369,37 @@ fn rename(src: &Path, name: &str) -> Result<PathBuf, String> {
         return Ok(dest);
     }
     std::fs::hard_link(src, &dest).map_err(|e| e.to_string())?;
-    std::fs::remove_file(src).map_err(|e| e.to_string())?;
+    if let Err(e)=std::fs::remove_file(src){let _=std::fs::remove_file(&dest);return Err(e.to_string());}
     Ok(dest)
 }
 pub(crate) fn special_open(app: &PhotocraftApp, id: &str) -> Option<bool> {
     match id {
+        "studioProof" => Some(app.delivery.proof.open),
         "studioStrip" => Some(app.delivery.workspace.rail),
         "studioUltimate" => Some(app.delivery.ultimate.is_some()),
+        "studioWords" => Some(app.delivery.words_open),
+        "studioCreate" => Some(app.delivery.creator_open),
+        "studioAccounts" => Some(app.delivery.creator_open && app.delivery.accounts_open),
         "studioDeal" => Some(app.delivery.dealer_open),
+        "studioLocal" => Some(app.delivery.local_open),
         _ => None,
     }
 }
 pub(crate) fn set_special(app: &mut PhotocraftApp, id: &str, open: bool) {
     initialize(app);
-    if id=="studioStrip" {
+    if open {
+        match id {
+            "studioWords" => app.delivery.last_tool = Some("studioWords"),
+            "studioDeal" => app.delivery.last_tool = Some("studioDeal"),
+            "studioCreate" | "studioAccounts" => app.delivery.last_tool = Some("studioCreate"),
+            _ => {}
+        }
+    }
+    if id=="studioProof" { app.delivery.proof.open=open; } else if id=="studioWords" {
+        app.delivery.words_open = open;
+        if !open { app.delivery.words_size = None; }
+
+    } else if id=="studioStrip" {
         if app.delivery.workspace.rail != open {
             app.delivery.workspace.rail = open;
             app.delivery.workspace.persist();
@@ -296,27 +412,168 @@ pub(crate) fn set_special(app: &mut PhotocraftApp, id: &str, open: bool) {
                 Err(e) => app.delivery.message = e,
             }
         }
+    } else if id=="studioCreate" || id=="studioAccounts" {
+        app.delivery.creator_open=open;
+        app.delivery.accounts_open=open && id=="studioAccounts";
+    } else if id == "studioLocal" {
+        app.delivery.local_open = open;
+        app.delivery.surfaces.reset_quality();
     } else if id=="studioDeal" {
         app.delivery.dealer_open = open;
     }
     app.ctx().request_repaint();
 }
+fn at_tool(ctx:&egui::Context, tool:&str, builder:egui::ViewportBuilder,size:egui::Vec2)->egui::ViewportBuilder {
+    let key=egui::Id::unique(("pcs-tool-opening",tool));
+    let frame=ctx.cumulative_frame_nr();
+    let last=ctx.data_mut(|d|{let last=d.get_temp::<u64>(key);d.insert_temp(key,frame);last});
+    if last.is_none_or(|n|n+1<frame)
+        && let Some(button)=crate::export_dialog::studio::workspace::button_rect(ctx,tool)
+        && let Some(inner)=ctx.input(|i|i.viewport().inner_rect) {
+        let rect=crate::panel_docking::near_button(button,ctx.content_rect(),size+egui::vec2(0.,30.));
+        return builder.with_position(inner.min+rect.min.to_vec2());
+    }
+    builder
+}
+
+fn close_requested(ui: &mut egui::Ui) -> bool {
+    ui.input(|i| i.viewport().close_requested())
+        || (!ui.ctx().any_popup_open() && crate::window_keys::take_escape(ui.ctx()))
+}
+
+pub(crate) fn top_tool(app: &PhotocraftApp) -> Option<&'static str> {
+    app.delivery.last_tool.into_iter().chain(["studioWords","studioDeal","studioCreate"])
+        .find(|id| special_open(app,id) == Some(true))
+}
+
+fn words_window(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let title = crate::i18n::station("大爆炸");
+    let limit = (ctx.content_rect().size()-egui::vec2(16.,52.)).max(egui::vec2(280.,200.));
+    let size = app.delivery.words_size.unwrap_or(egui::vec2(520.,360.)).min(limit);
+    let builder = egui::ViewportBuilder::default().with_title(title).with_inner_size(size)
+        .with_min_inner_size(egui::vec2(280.,200.)).with_resizable(true);
+    let builder = at_tool(ctx,"studioWords",builder,size);
+    let mut embedded = false;
+    let mut open = true;
+    let shown = ctx.try_show_viewport_immediate(egui::ViewportId::from_hash_of("station-words"),builder,|ui,class|{
+        if class == egui::ViewportClass::EmbeddedWindow { embedded = true; return; }
+        if close_requested(ui) { open = false; return; }
+        egui::CentralPanel::default().show(ui, |ui| {
+            let actual = ui.ctx().content_rect().size();
+            let result = egui::ScrollArea::vertical()
+                .scroll_source(egui::scroll_area::ScrollSource::SCROLL_BAR)
+                .show(ui, |ui| panel(app,ui,"studioWords"));
+            let overflow = (result.content_size.y - result.inner_rect.height()).ceil();
+            // Measure wrapped rows again after each width change. Never resize during a drag.
+            if overflow > 1. && !ui.input(|i| i.pointer.any_down()) {
+                let mut next = actual;
+                next.y = (actual.y + overflow + 8.).min(limit.y);
+                if actual.y + overflow > limit.y {
+                    next.x = (actual.x * 1.35).ceil().min(limit.x);
+                }
+                if next.x > actual.x + 1. || next.y > actual.y + 1. {
+                    app.delivery.words_size = Some(next);
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(next));
+                    if let Some(parent) = ctx.input(|i| i.viewport().inner_rect)
+                        && let Some(button) = workspace::button_rect(ctx,"studioWords") {
+                        let fit = crate::panel_docking::near_button(button,ctx.content_rect(),next+egui::vec2(0.,30.));
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::OuterPosition(parent.min + fit.min.to_vec2()));
+                    }
+                    ctx.request_repaint();
+                }
+            }
+        });
+    });
+    if embedded || shown.is_none() {
+        let mut window = egui::Window::new(title).open(&mut open).default_size(size);
+        if let Some(button) = workspace::button_rect(ctx,"studioWords") {
+            window = window.default_pos(crate::panel_docking::near_button(button,ctx.content_rect(),size).min);
+        }
+        window.show(ctx, |ui| { utility_escape(ui); panel(app,ui,"studioWords"); });
+    }
+    if !open {
+        set_special(app,"studioWords",false);
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
+}
+
+// Studio utility windows are egui areas, outside the dock window machinery.
+fn utility_escape(ui: &egui::Ui) {
+    let ctx = ui.ctx();
+    if ui.is_enabled() && ctx.top_layer_id() == Some(ui.layer_id())
+        && !ctx.any_popup_open() && crate::window_keys::take_escape(ctx)
+    {
+        // The closest closable parent may only be the collapsible body.
+        ui.close_kind(egui::UiKind::Window);
+    }
+}
+
 pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     initialize(app);
+    labels::show(app,ctx);
     let remember = app.recent_cap() > 0;
     app.delivery.last_saved.tick(ctx, remember);
+    workshop::show(app,ctx);
     tab_edit(app, ctx);
+    naming::show(app,ctx);
+    if let Some(st)=app.session.active(){
+        let id=st.doc.id.0;
+        if let Some(current)=st.active_layer.filter(|&i|st.doc.layer(i).is_some()){
+            app.delivery.last_layer.insert(id,current);
+        }else if let Some(next)=st.selected_layers().last().copied()
+            .or_else(||app.delivery.last_layer.get(&id).copied().filter(|&i|st.doc.layer(i).is_some()))
+            .or_else(||st.doc.top_layer()){
+            let _=app.session.select_layer(next);
+        }
+    }
     app.delivery.workspace.pins(ctx);
+    redaction::show(app, ctx);
     app.delivery.player.tick(ctx);
+    #[cfg(not(test))]
+    if !ctx.data(|d|d.get_temp::<bool>(egui::Id::new("station-atn-once")).unwrap_or(false)){
+        ctx.data_mut(|d|d.insert_temp(egui::Id::new("station-atn-once"),true));
+        let pending=config().join("PendingActions.atn");
+        if pending.is_file(){
+            let done=config().join("ImportedActions.atn");
+            if !done.exists(){
+                match app.run("actions.load",json!({"path":pending,"replace":false,"skipShortcuts":true})){
+                    Ok(r)=>{
+                        let n=r["actions"].as_array().map_or(0,Vec::len);
+                        let missing=r["unsupported"].as_array().map_or(0,Vec::len);
+                        app.ui.status=format!("已导入 {n} 个动作，{missing} 步需核对。保留现有快捷键。");
+                        if let Err(e)=std::fs::rename(pending,done){app.delivery.message=e.to_string();}
+                    }
+                    Err(e)=>app.delivery.message=e,
+                }
+            }
+        }
+    }
+    let viewport = ctx.content_rect();
+    let canvas = app.last_canvas_rect.intersect(viewport);
+    if canvas.is_positive() {
+        let center = canvas.center() - viewport.min;
+        app.delivery.proof.canvas_center = Some([center.x / viewport.width(), center.y / viewport.height()]);
+    }
     app.delivery.proof.tick(ctx);
+    if std::mem::take(&mut app.delivery.proof.rename_requested) && let Some(path)=app.delivery.receipt.clone(){
+        app.delivery.show_receipt(path.clone());
+        app.delivery.stem=path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        app.delivery.renaming=true;
+        app.delivery.rename_choice=if app.delivery.paired.is_some(){2}else{0};
+    }
     cutout::show(app, ctx);
     app.delivery.clock.tick(ctx, app.session.active().map(|st| st.doc.id.0), app.session.active().and_then(|st| st.path.as_deref()));
     chrome::windows(&mut app.delivery, ctx);
+    if app.delivery.local_open { surfaces::quality_window(app, ctx); }
     manage(app, ctx);
     migrate::show(app, ctx);
     let mut desk = std::mem::take(&mut app.delivery.desk);
     desk.tick(app, ctx);
-    if app.delivery.dealer_open { desk.dealer_window(app, ctx); } else { app.delivery.dealer_selection = Default::default(); }
+    let words_open = app.delivery.words_open;
+    ocr::warm(app, ctx, words_open);
+    if words_open { words_window(app,ctx); }
+    if app.delivery.creator_open {desk.creator_window(app,ctx);}
+    if app.delivery.dealer_open { desk.dealer_window(app, ctx); } else { app.delivery.dealer_size = None; app.delivery.dealer_selection = Default::default(); desk.dealer_accounts = false; }
     desk.preview_windows(app, ctx);
     app.delivery.desk = desk;
     let mut what = std::mem::take(&mut app.delivery.mix).then_some(4);
@@ -340,6 +597,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
         .resizable(true)
         .vscroll(true)
         .show(ctx, |ui| {
+            crate::export_dialog::studio::utility_escape(ui);
             ui.label(format!(
                 "快速导出 · {}  /  无源格式时使用 PNG",
                 app.session.active().and_then(|s| d.sources.get(&s.doc.id.0)).copied().unwrap_or("png").to_uppercase()
@@ -361,6 +619,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
             ui.weak("仅影响 F10 和 F12。手动导出保留独立的设置。");
             for (i, label) in ["成品目录", "工程归档"].iter().enumerate() {
                 ui.label(*label);
+                if i==1 {
+                    ui.weak("留空按当天归档到桌面 / 年-月 / 年.月.日");
+                    if let Ok(day)=today(){ ui.weak(archive_day(&d.dirs[i],&day).display().to_string()); }
+                }
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut d.dirs[i]).desired_width((ui.available_width()-80.).max(80.)));
                     if ui.button("选择…").clicked()
@@ -408,7 +670,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
             if ui.button("浏览今日归档").clicked() {
                 d.archives.clear();
                 if let Ok(day) = today()
-                    && let Ok(files) = std::fs::read_dir(Path::new(&d.dirs[1]).join(day))
+                    && let Ok(files) = std::fs::read_dir(archive_day(&d.dirs[1],&day))
                 {
                     d.archives = files
                         .flatten()
@@ -455,22 +717,24 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
             ctx.request_repaint_after(end.saturating_duration_since(std::time::Instant::now()));
         }
     }
+    let mut export_only=false;
     if d.receipt_until.is_some() || !d.message.is_empty() {
         let mut visible = true;
         let note = egui::Window::new("交付记录").open(&mut visible).anchor(egui::Align2::RIGHT_TOP, [-18.0, 84.0]).resizable(false).collapsible(false).show(
             ctx,
             |ui| {
+            crate::export_dialog::studio::utility_escape(ui);
                 if let Some(p) = d.receipt.clone().filter(|_| d.receipt_until.is_some()) {
                     ui.strong(p.file_name().unwrap_or_default().to_string_lossy().as_ref());
                     if let Ok(meta) = p.metadata() {
                         ui.label(format!(
-                            "{}  ·  {}  ·  无个人元数据 · sRGB",
+                            "{}  ·  {}",
                             if meta.len() >= 1_048_576 {
                                 format!("{:.2} MB", meta.len() as f64 / 1_048_576.)
                             } else {
                                 format!("{:.1} KB", meta.len() as f64 / 1024.)
                             },
-                            if d.quality == 0 { "PNG 无损".to_owned() } else { format!("JPEG {}", d.quality) }
+                            if d.quality == 0 { p.extension().unwrap_or_default().to_string_lossy().to_uppercase() } else { format!("JPEG {}", d.quality) }
                         ));
                     }
                     ui.horizontal(|ui| {
@@ -486,17 +750,26 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
                             d.message = e;
                         }
                         if ui.button("重命名").clicked() {
+                            d.rename_choice=if d.paired.is_some(){2}else{0};
                             d.renaming = true;
                             d.stem = p.file_stem().unwrap_or_default().to_string_lossy().into_owned()
                         }
                     });
                     if d.renaming {
+                        if d.paired.is_some(){
+                            ui.horizontal(|ui|{
+                                ui.selectable_value(&mut d.rename_choice,0,"只改成片");
+                                ui.selectable_value(&mut d.rename_choice,1,"只改归档");
+                                ui.selectable_value(&mut d.rename_choice,2,"同时改名");
+                            });
+                        }
                         ui.horizontal(|ui| {
                             ui.text_edit_singleline(&mut d.stem);
                             if ui.button("确定").clicked() {
-                                match rename(&p, &d.stem) {
-                                    Ok(new) => {
-                                        let _ = d.proof.floating(&new);
+                                match naming::rename_pair(&p,d.paired.as_deref(),d.rename_choice,&d.stem) {
+                                    Ok((new,archive)) => {
+                                        if let Some(a)=&archive{d.archive=Some(a.clone());}
+                                        d.paired=archive;
                                         d.show_receipt(new);
                                         d.message.clear()
                                     }
@@ -508,6 +781,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 }
                 if !d.message.is_empty() {
                     ui.label(&d.message);
+                    if d.message.contains("归档") || d.message.contains("保留原文档") {export_only=ui.button("仅导出成片，保留文档").clicked();}
                 }
             },
         );
@@ -536,6 +810,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
         .err()
         .unwrap_or_default()
     }
+    if export_only {app.delivery.message=deliver(app,false).err().unwrap_or_default();}
 }
 
 fn sample(app: &mut PhotocraftApp, example: bool) -> Result<(), String> {
@@ -633,60 +908,7 @@ impl Delivery {
         self.bills = next;
         Ok(())
     }
-    fn noise(&mut self, ui: &mut egui::Ui) {
-        use std::{
-            io::Write,
-            process::{Command, Stdio},
-        };
-        ui.strong("环境声 · 本地合成");
-        let mut change = false;
-        ui.horizontal_wrapped(|ui| {
-            for (name, mix) in [("雨夜",[0.06,0.38,0.]),("海岸",[0.,0.08,0.42]),("专注",[0.18,0.12,0.])] {
-                if ui.selectable_label(self.gains == mix, name).clicked() {
-                    self.gains = mix;
-                    change = true;
-                }
-            }
-        });
-        ui.separator();
-        for (gain, label) in self.gains.iter_mut().zip(["白噪音", "细雨", "潮声"]) {
-            ui.horizontal(|ui| {
-                ui.label(label);
-                ui.spacing_mut().slider_width = (ui.available_width() - 55.).clamp(60., 210.);
-                change |= ui.add(egui::Slider::new(gain, 0.0..=1.0).show_value(false)).changed();
-                ui.monospace(format!("{:3.0}%", *gain * 100.));
-            });
-        }
-        ui.separator();
-        let silent = self.gains == [0.; 3];
-        if ui.button(if silent { "恢复播放" } else { "全部静音" }).clicked() {
-            if silent && self.muted_mix == [0.; 3] {
-                self.muted_mix = [0.06, 0.38, 0.];
-            }
-            std::mem::swap(&mut self.gains, &mut self.muted_mix);
-            if !silent { self.gains = [0.; 3]; }
-            change = true;
-        }
-        if !change {
-            return;
-        }
-        if self.gains == [0.; 3] {
-            if let Some(mut child) = self.ambience.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            return;
-        }
-        if self.ambience.is_none() {
-            self.ambience = std::env::current_exe().and_then(|exe| Command::new(exe.with_file_name("ambience")).stdin(Stdio::piped()).spawn()).ok();
-        }
-        let [a, b, c] = self.gains;
-        if !self.ambience.as_mut().and_then(|v| v.stdin.as_mut()).is_some_and(|stream| writeln!(stream, "{a} {b} {c}").is_ok()) {
-            self.message = "未能启动本地音频".into();
-            self.gains = [0.; 3];
-            self.ambience = None;
-        }
-    }
+
 }
 
 // Studio tools are ordinary dock members. All moves go through the same
@@ -737,6 +959,7 @@ fn manage(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let mut change = None;
     let mut toggle = None;
     egui::Window::new("面板布局").collapsible(false).default_size(egui::vec2(498., 520.)).open(&mut keep).show(ctx, |ui| {
+            crate::export_dialog::studio::utility_escape(ui);
         ui.horizontal(|ui| {
             ui.label("拖动标签可以合并或分栏，拖出停靠区可独立浮动。");
             if ui.button("备份与迁移").clicked() {
@@ -813,12 +1036,13 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
             app.delivery.batch = state;
             return;
         }
-        if matches!(id, "studioPerspective" | "studioPhoto" | "studioLocal") {
+        if matches!(id, "studioPerspective" | "studioPhoto") {
             let mut state = std::mem::take(&mut app.delivery.surfaces);
             egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| state.panel(app, ui, id));
             app.delivery.surfaces = state;
             return;
         }
+        if id == "studioMusic" { app.delivery.player.show(ui); return; }
         if id == "studioStrip" {
             workspace::rail(app, ui);
             return;
@@ -829,6 +1053,22 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
         }
         if id == "studioLook" {
             workspace::compare(app, ui);
+            return;
+        }
+        if id == "studioWords" {
+            if let Some(p) = app.delivery.ocr.show(ui, app.session.active().map(|st| (st.doc.as_ref(), st.revision))) {
+                app.delivery.message = if p.is_null() {
+                    ocr::start(app)
+                } else {
+                    app.run("type.create", p).map(|_| {
+                        if let Some(st) = app.session.active() {
+                            app.delivery.ocr.accept_revision(st.doc.id.0, st.revision);
+                        }
+                    })
+                }
+                .err()
+                .unwrap_or_default();
+            }
             return;
         }
         egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
@@ -856,25 +1096,8 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
                     chrome::history(d, ui);
                     d.ledger(ui);
                 }
-                "studioMusic" => d.player.show(ui),
                 "studioFilters" => live::panel(app, ui),
                 "studioProof" => app.delivery.proof.edit(ui),
-                "studioSound" => d.noise(ui),
-                "studioWords" => {
-                    if let Some(p) = d.ocr.show(ui, app.session.active().map(|st| (st.doc.as_ref(), st.revision))) {
-                        app.delivery.message = if p.is_null() {
-                            ocr::start(app)
-                        } else {
-                            app.run("type.create", p).map(|_| {
-                                if let Some(st) = app.session.active() {
-                                    app.delivery.ocr.accept_revision(st.doc.id.0, st.revision);
-                                }
-                            })
-                        }
-                        .err()
-                        .unwrap_or_default();
-                    }
-                }
                 "studioTidy" => {
                     if let Some(p) = d.desk.review(ui, app.session.active().map(|st| (&st.doc, st.revision, st.selected_layers()))) {
                         app.delivery.message = app.run("layer.reviewNames", p).err().unwrap_or_default();
@@ -900,6 +1123,9 @@ fn bounded(pic: &image::RgbaImage) -> image::RgbaImage {
 }
 fn open_image() -> ImageInput {
     let Some(path) = rfd::FileDialog::new().add_filter("图片", &["jpg", "jpeg", "png", "webp"]).pick_file() else { return Ok(None) };
+    open_pin(path)
+}
+fn open_pin(path:PathBuf)->ImageInput{
     let (w, h) = image::image_dimensions(&path).map_err(|e| e.to_string())?;
     if u64::from(w) * u64::from(h) > 64_000_000 {
         return Err("请先缩小参考图".into());
@@ -1027,5 +1253,21 @@ fn station_ui_theme_switch() {
         ctx.set_visuals(visuals);
         h.run_steps(3);
         assert!(!h.output().shapes.is_empty());
+    }
+}
+
+#[test]
+fn station_ui_calendar_and_import() {
+    assert!(archive_day("", "2027-01-09").ends_with("Desktop/2027-01/2027.01.09"));
+    assert_eq!(archive_day("custom", "2028-02-29"),PathBuf::from("custom/2028.02.29"));
+    let mut sandbox=PhotocraftApp::new(photocraft_engine::Session::new(),crate::Services::default());
+    sandbox.run("file.new",json!({"width":320,"height":200})).unwrap();
+    sandbox.run("file.fileInfo",json!({"stationMake":"Test","stationModel":"Model X","stationLens":"35mm"})).unwrap();
+    sandbox.run("type.create",json!({"text":"ABC","stationPosition":[20,30],"runs":[{"start":0,"end":2,"size":21}]})).unwrap();
+    if let Some(path)=std::env::var_os("PCS_TEST_ATN"){
+        let mut app=PhotocraftApp::new(photocraft_engine::Session::new(),crate::Services::default());
+        let r=app.run("actions.load",json!({"path":PathBuf::from(path),"replace":false,"skipShortcuts":true})).unwrap();
+        assert!(!r["actions"].as_array().unwrap().is_empty());
+        println!("ATN imported {}, review {} steps",r["actions"].as_array().unwrap().len(),r["unsupported"].as_array().unwrap().len());
     }
 }

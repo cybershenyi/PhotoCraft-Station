@@ -68,6 +68,7 @@ fn hit_candidates(app: &PhotocraftApp) -> Option<Vec<LayerId>> {
 /// The bounds of the pixels `id` shows, grown by `slop`, in document units; `None` with nothing shown.
 fn shown_bounds(app: &PhotocraftApp, id: LayerId, slop: f32) -> Option<kurbo::Rect> {
     let r = text_layer(&app.session.active()?.doc, id)?.cache.as_ref()?.content_bounds();
+    let r=photocraft_compose::studio_surface::bounds(app.session.active()?.doc.layer(id)?,r);
     let s = f64::from(slop);
     (!r.is_empty()).then(|| kurbo::Rect::new(f64::from(r.x0) - s, f64::from(r.y0) - s, f64::from(r.x1) + s, f64::from(r.y1) + s))
 }

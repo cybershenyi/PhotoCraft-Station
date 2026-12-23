@@ -38,7 +38,9 @@ fn app(doc: bool) -> Box<PhotocraftApp> {
 fn harness(doc: bool) -> (Harness<'static, Box<PhotocraftApp>>, Synced, Events) {
     let (synced, events): (Synced, Events) = Default::default();
     let backend = Fake { synced: synced.clone(), events: events.clone() };
-    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
+    // The first headless frame has only Inter before the Station toolbar loads
+    // Chinese and emoji fallback fonts. These tests exercise native menu dispatch.
+    let mut h = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         if doc {

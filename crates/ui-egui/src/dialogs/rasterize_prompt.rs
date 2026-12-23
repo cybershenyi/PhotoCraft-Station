@@ -171,6 +171,13 @@ pub fn filter_needs(app: &PhotocraftApp, id: &str) -> Option<(photocraft_doc::La
     }
     let st = app.session.active()?;
     let layer = st.active_layer?;
+    #[cfg(any(target_os="macos",windows))]
+    if st.doc.layer(layer)?.is_group() && crate::export_dialog::studio::live::group_filter_kind(id).is_some() {
+        let locks=st.doc.effective_locks(layer);
+        return (!locks.all && !locks.pixels && st.selected_layers().len()==1 && st.doc.selection.is_none()
+            && !app.layer_mask_targeted() && st.doc.mode==photocraft_color::ColorMode::Rgb
+            && st.doc.depth==photocraft_color::SampleType::U8).then_some((layer,false));
+    }
     if !matches!(st.doc.layer(layer)?.content, photocraft_doc::LayerContent::Text(_)) {
         return None;
     }
@@ -193,6 +200,18 @@ pub fn filter_needs(app: &PhotocraftApp, id: &str) -> Option<(photocraft_doc::La
 /// A filter chosen on a type layer: open the prompt instead and return its answer to the caller.
 pub fn intercept_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     let (layer, smart) = filter_needs(app, id)?;
+    #[cfg(any(target_os="macos",windows))]
+    if app.session.active()?.doc.layer(layer)?.is_group() {
+        return crate::export_dialog::studio::live::text_filter(app,id,params);
+    }
+    if smart && crate::filter_dialog::type_smart_filter(id)
+        && params.as_object().is_none_or(|o| o.is_empty())
+        && !app.layer_mask_targeted()
+    {
+        return Some(crate::filter_dialog::open(app, id).map(|dialog| json!({"dialog":dialog.value().to_string()})));
+    }
+    #[cfg(any(target_os="macos",target_os="windows"))]
+    if let Some(result)=crate::export_dialog::studio::live::text_filter(app,id,params){return Some(result);}
     let mut prompt = StandardPrompt::custom(tl!(Kind::Type.message()).to_owned())
         .title(tl!("PhotoCraft").to_owned())
         .button(PromptChoice::Proceed, tl!("Rasterize").to_owned());

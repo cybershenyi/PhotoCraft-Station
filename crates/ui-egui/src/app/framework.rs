@@ -44,7 +44,7 @@ use serde_json::Value;
 use super::PhotocraftApp;
 use crate::i18n;
 use crate::state::Tool;
-use crate::theme::AppTheme;
+use crate::theme::{AppTheme, STATION_DUO};
 
 /// The store the dialogs that open their own window (RAW Develop, Vanishing Point) keep their size and place in:
 /// `window.json` in the settings folder `settings`. Without a settings folder (tests, the web) there is none, and those
@@ -66,6 +66,7 @@ pub(crate) fn placement_store(settings: Option<&std::path::Path>) -> Option<Arc<
 /// ([`placement_store`]), unless it is there already (`setup_window` again for the same context).
 /// Only `theme::install_runtime` calls it.
 pub(crate) fn install(ctx: &egui::Context, fonts: &UiFonts<'_>, frame: Option<Decision>, settings: Option<&std::path::Path>) {
+    ctx.add_plugin(crate::shortcuts::WakeMainWindow);
     // The wheel zooms with the canvas's own keys and scrolls sideways with Shift or Command, as
     // PhotoCraft's input always has.
     let wheel = WheelModifiers::new(egui::Modifiers::NONE, egui::Modifiers::SHIFT | egui::Modifiers::COMMAND);
@@ -221,7 +222,7 @@ impl ThemePrefs {
 
     /// The suite fields that differ between `self` and `before`.
     fn change_from(&self, before: &ThemePrefs) -> SelectionChange {
-        let id = |value: &str| ThemeId::parse(value).ok();
+        let id = |value: &str| ThemeId::parse(value).ok().filter(|id| id.as_str() != STATION_DUO);
         SelectionChange {
             theme_dark: (self.dark != before.dark).then(|| id(&self.dark)).flatten(),
             theme_light: (self.light != before.light).then(|| id(&self.light)).flatten(),
@@ -419,6 +420,8 @@ impl Framework {
         let rtl = i18n::framework_i18n().from_code(lang).is_some_and(|l| i18n::framework_i18n().rtl(l));
         let root = match theme.library() {
             Some(def) => base_root().library_theme(Arc::clone(def)),
+            // Shared widgets use Studio metrics while PCS supplies the local palette.
+            None if theme.id().as_str() == STATION_DUO => base_root().theme(AppTheme::studio().id().clone()),
             None => base_root().theme(theme.id().clone()),
         };
         let mut root = root
@@ -475,9 +478,20 @@ impl Framework {
             return false;
         }
         let mine = ThemePrefs::of(session.prefs());
-        let suite = moved.then(|| ThemePrefs::of_suite(&self.suite.shown()));
+        // Keep each app-only slot local across suite acknowledgements and restarts.
+        // The shared store rejects IDs that are absent from its theme library.
+        let suite = moved.then(|| {
+            let mut prefs = ThemePrefs::of_suite(&self.suite.shown());
+            if mine.dark == STATION_DUO {
+                prefs.dark.clone_from(&mine.dark);
+            }
+            if mine.light == STATION_DUO {
+                prefs.light.clone_from(&mine.light);
+            }
+            prefs
+        });
         let previous = self.synced.take();
-        let agreed = match &previous {
+        let mut agreed = match &previous {
             _ if !self.suite.selection_read() => mine.clone(),
             _ if !self.started => {
                 self.started = true;
@@ -486,11 +500,13 @@ impl Framework {
                 let mut start = mine.clone();
                 let mut change = SelectionChange::default();
                 match &chosen.theme_dark {
+                    _ if mine.dark == STATION_DUO => {}
                     Some(id) => start.dark = id.as_str().to_owned(),
                     None if mine.dark != blank.dark => change.theme_dark = ThemeId::parse(&mine.dark).ok(),
                     None => {}
                 }
                 match &chosen.theme_light {
+                    _ if mine.light == STATION_DUO => {}
                     Some(id) => start.light = id.as_str().to_owned(),
                     None if mine.light != blank.light => change.theme_light = ThemeId::parse(&mine.light).ok(),
                     None => {}
@@ -518,6 +534,11 @@ impl Framework {
             },
             None => mine.clone(),
         };
+        // Older releases used the same local ID for two different palettes.
+        // Migrate only the retired dark slot, retaining Moonlight in the light slot.
+        if agreed.dark == STATION_DUO {
+            agreed.dark = AppTheme::pro().id().as_str().to_owned();
+        }
         if agreed != mine {
             session.edit_prefs(|p| {
                 p.interface.appearance_mode = agreed.mode;
@@ -568,7 +589,7 @@ impl Framework {
 
     /// Whether theme `id` can show now: the suite has it as a built-in or a loaded library theme.
     pub(crate) fn theme_availability(&self, id: &ThemeId) -> Result<(), ThemeUnavailable> {
-        if self.suite.has_theme(id) {
+        if id.as_str() == STATION_DUO || self.suite.has_theme(id) {
             Ok(())
         } else if self.suite.is_loading(id) {
             Err(ThemeUnavailable::Loading)
@@ -814,6 +835,8 @@ impl PhotocraftApp {
     /// Whether a dialog is open, PhotoCraft's own or a framework one: the canvas, shortcuts, menus and tools under it
     /// take no input.
     pub fn dialog_open(&self) -> bool {
+        #[cfg(any(target_os="macos",windows))]
+        if crate::export_dialog::studio::workshop::modal(self){return true;}
         !self.framework.dialogs.stack().is_empty()
     }
 
@@ -1034,11 +1057,16 @@ mod tests {
         assert_eq!(session.prefs.settings_rev(), settings, "the panels keep their versions");
     }
 
-    /// Every theme PhotoCraft has a palette for names a framework built-in.
+    /// Only the paired Station palette is local to this app.
     #[test]
-    fn every_palette_theme_is_a_builtin() {
+    fn palettes_resolve_to_suite_or_station() {
         let builtins = craft::theme::builtins();
         for theme in crate::theme::AppTheme::all() {
+            if theme.id().as_str() == super::STATION_DUO {
+                let expected = crate::theme::AppTheme::moonlight();
+                assert!(theme == expected);
+                continue;
+            }
             assert!(builtins.iter().any(|t| t.id == *theme.id()), "{} is no built-in theme", theme.id().as_str());
         }
         assert_eq!(crate::theme::AppTheme::pro_medium().id().as_str(), "craft.artcraft");

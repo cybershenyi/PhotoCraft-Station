@@ -727,6 +727,10 @@ fn invoke_export_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> R
     let result = match id {
         "file.export.exportAs" => Some(Ok(json!({"dialog": crate::export_dialog::open(app)?.value()}))),
         #[cfg(any(target_os = "macos", windows))]
+        "layer.stationCreateComponent" => Some(crate::export_dialog::studio::workshop::create_component(app)),
+        #[cfg(any(target_os = "macos", windows))]
+        "layer.stationComponent"|"image.stationColor" =>Some(crate::export_dialog::studio::workshop::open(app,id=="image.stationColor")),
+        #[cfg(any(target_os = "macos", windows))]
         "layer.externalAiSelection" => Some(crate::export_dialog::studio::external_selection(app)),
         #[cfg(any(target_os = "macos", windows))]
         "layer.quickExportAsPng" if params.as_object().is_none_or(|o| o.is_empty()) => Some(crate::export_dialog::studio::quick_layers(app)),

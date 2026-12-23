@@ -10,7 +10,7 @@ pub(super) struct Editor {
     text: Option<Text>,
     paint: Option<Paint>,
     stroke: bool,
-    local: Option<Local>,
+    quality: u8,
     status: [String; 3],
 }
 struct Text {
@@ -27,13 +27,6 @@ struct Paint {
     texture: Option<TextureHandle>,
     pic: Option<RgbaImage>,
 }
-struct Local {
-    key: (u64, u64),
-    rect: photocraft_geom::Rect,
-    quality: u8,
-    original: RgbaImage,
-    texture: TextureHandle,
-}
 fn preview(ui: &mut Ui, t: &TextureHandle, height: f32) {
     let d = t.size_vec2();
     let k = ((ui.available_width().max(48.) - 6.) / d.x).min(height / d.y);
@@ -44,7 +37,7 @@ impl Editor {
         let (index, value) = match id {
             "studioPhoto" => (0, self.picture(app, ui)),
             "studioPerspective" => (1, self.quad(app, ui)),
-            _ => (2, self.quality(app, ui)),
+            _ => return,
         };
         if let Err(e) = value {
             self.status[index] = e
@@ -234,30 +227,78 @@ impl Editor {
         }
         Ok(())
     }
-    fn quality(&mut self, app: &mut PhotocraftApp, ui: &mut Ui) -> Result<(), String> {
-        let st = app.session.active().ok_or("请先打开文档")?;
-        let sel = st.doc.selection.as_ref().ok_or("先框选需要降低画质的区域")?;
-        let key = (st.doc.id.0, st.revision);
-        if self.local.as_ref().is_none_or(|t| t.key != key) {
-            let rect = pixels::bounds(&st.doc)?;
-            let original = pixels::snapshot(&st.doc, None, rect)?;
-            let texture = pixels::texture(ui.ctx(), "Local quality", &bounded(&compress(&bounded(&original), 52)?));
-            self.local = Some(Local { key, rect, original, texture, quality: 52 });
-            self.status[2].clear();
+    pub(super) fn reset_quality(&mut self) {
+        self.quality = 50;
+        self.status[2].clear();
+    }
+}
+
+fn apply_quality(app: &mut PhotocraftApp, quality: u8) -> Result<(), String> {
+    let st = app.session.active().ok_or("请先打开文档")?;
+    let mask = st.doc.selection.clone().ok_or("请先框选需要压缩的区域")?;
+    let rect = pixels::bounds(&st.doc)?;
+    let original = pixels::snapshot(&st.doc, None, rect)?;
+    let pic = compress(&original, quality)?;
+    pixels::place_quality(app, rect, &pic, mask)
+}
+
+pub(super) fn quality_window(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let screen = ctx.content_rect().shrink(6.);
+    let anchor=workspace::button_rect(ctx,"studioLocal")
+        .map_or(egui::pos2(screen.right()-166.,screen.top()+60.),|r|r.center_bottom());
+    let mut open = true;
+    let mut cancel = false;
+    let mut apply = false;
+    let state = &mut app.delivery.surfaces;
+    egui::Window::new("区域压缩")
+        .id(egui::Id::new("studio-local-quality"))
+        .open(&mut open)
+        .fixed_pos(anchor + vec2(-153., 6.))
+        .default_size(vec2(292., 215.))
+        .constrain_to(screen)
+        .collapsible(false).resizable(false)
+        .show(ctx, |ui| {
+            crate::export_dialog::studio::utility_escape(ui);
+            let width = 292_f32.min((screen.width() - 24.).max(160.));
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing = vec2(10., 10.);
+            ui.label("为选区添加类似图片经网络转发后的压缩质感，减少清晰度差异，让选区与周围画面更自然地融合。");
+            ui.strong("JPEG 品质    ⇧F11");
+            for row in 0..3 {
+                ui.horizontal(|ui| {
+                    for col in 1..=3 {
+                        let q = (row * 3 + col) * 10;
+                        let text = format!("{q}%");
+                        let button = if state.quality == q {
+                            chrome::primary(&text, crate::theme::Tokens::get(ctx).dark)
+                        } else { egui::Button::new(&text) };
+                        if ui.add_sized([(width - 20.) / 3., 26.], button).clicked() {
+                            state.quality = q;
+                        }
+                    }
+                });
+            }
+            let selected = app.session.active().is_some_and(|st| st.doc.selection.is_some());
+            if !selected {
+                ui.weak("请先框选需要压缩的区域");
+            } else if !state.status[2].is_empty() {
+                ui.label(&state.status[2]);
+            }
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    apply = ui.add_enabled(selected, chrome::primary("确定", crate::theme::Tokens::get(ctx).dark)).clicked();
+                    cancel = ui.button("取消").clicked();
+                });
+            });
+        });
+    let quality = state.quality;
+    if !open || cancel {
+        app.delivery.local_open = false;
+    } else if apply {
+        match apply_quality(app, quality) {
+            Ok(()) => app.delivery.local_open = false,
+            Err(e) => app.delivery.surfaces.status[2] = e,
         }
-        let local = self.local.as_mut().ok_or("读取选区失败")?;
-        ui.label(format!("选区    {} × {} px", local.rect.width(), local.rect.height()));
-        preview(ui, &local.texture, 210.);
-        if ui.add(egui::Slider::new(&mut local.quality, 1..=100).text("JPEG 品质")).changed() {
-            local.texture = pixels::texture(ui.ctx(), "Local quality", &compress(&bounded(&local.original), local.quality)?);
-        }
-        ui.weak("使用可见画面。只在选区添加压缩效果，保留原图层和选区边缘。");
-        if ui.button("生成独立图层").clicked() {
-            let pic = compress(&local.original, local.quality)?;
-            let mask = sel.clone();
-            pixels::place(app, local.rect, &pic, "区域画质", Some(mask))?;
-        }
-        Ok(())
     }
 }
 fn compress(src: &RgbaImage, q: u8) -> Result<RgbaImage, String> {
@@ -270,4 +311,39 @@ fn compress(src: &RgbaImage, q: u8) -> Result<RgbaImage, String> {
         a[3] = b[3];
     }
     Ok(out)
+}
+
+#[test]
+fn region_quality_top_and_undo() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 96, "height": 64})).unwrap();
+    let lower = app.run("layer.new.layer", json!({"name":"Lower"})).unwrap()["layer"].clone();
+    app.run("layer.new.layer", json!({"name":"Upper"})).unwrap();
+    app.run("layer.select", json!({"layer":lower})).unwrap();
+    app.run("select.rect", json!({"x": 8,"y": 8,"width": 16,"height": 16})).unwrap();
+    let before = app.session.active().unwrap().doc.layers.len();
+    apply_quality(&mut app, 50).unwrap();
+    let st = app.session.active().unwrap();
+    let top = st.doc.layers.last().unwrap();
+    assert_eq!(st.doc.layers.len(), before + 1);
+    assert_eq!(Some(top.id), st.active_layer);
+    assert_eq!(top.name, "区域画质");
+    assert!(top.mask.is_some());
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), before);
+}
+
+#[test]
+fn region_quality_top_inside_board() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 96, "height": 64})).unwrap();
+    app.run("layer.new.artboard", json!({"rect":[0,0,64,64],"name":"Page"})).unwrap();
+    let board = app.session.active().unwrap().doc.layers.iter().find(|l| l.artboard().is_some()).unwrap().id;
+    app.run("layer.new.layer", json!({"name":"Upper"})).unwrap();
+    app.run("select.rect", json!({"x": 8,"y": 8,"width": 16,"height": 16})).unwrap();
+    apply_quality(&mut app, 50).unwrap();
+    let st = app.session.active().unwrap();
+    let top = st.doc.layer(board).unwrap().children().unwrap().last().unwrap();
+    assert_eq!(Some(top.id), st.active_layer);
+    assert_eq!(top.name, "区域画质");
 }

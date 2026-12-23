@@ -19,7 +19,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// Auto-Select, its target, Show Transform Controls, then the align strip.
+/// Auto-Select, its target, Show Transform Controls, then canvas rotation and alignment.
 fn move_members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (auto_select, target, transform) = bind_tracked!(app.ui.tool_options => move_auto_select, move_target, move_show_transform);
     check(ui, tl!("Auto-Select:"), auto_select);
@@ -27,6 +27,24 @@ fn move_members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     Select::new(tl!("Auto-Select:").to_owned(), target, &targets).show(ui);
     Divider::vertical().show(ui);
     check(ui, tl!("Show Transform Controls"), transform);
+    Divider::vertical().show(ui);
+    use craft::behavior::IconId;
+    use craft::ui::buttons::IconButton;
+    use craft::ui::contract::Props as _;
+    use craft::ui::runtime::commands::CommandRef;
+
+    for (icon, label, id) in [
+        ("rotate_ccw", tl!("Rotate 90° Counter Clockwise"), "image.imageRotation.90ccw"),
+        ("rotate_cw", tl!("Rotate 90° Clockwise"), "image.imageRotation.90cw"),
+    ] {
+        let enabled = app.session.is_enabled(id) && crate::menus::allows(app, &CommandRef::new(id));
+        if IconButton::new(IconId::new(icon)).label(label).tooltip(label).enabled(enabled).show(ui).clicked()
+            && let Err(error) = crate::menus::invoke(app, ui.ctx(), id, serde_json::json!({}))
+        {
+            app.ui.status = error;
+            app.ui.status_error = true;
+        }
+    }
     Divider::vertical().show(ui);
     crate::align_bar::show(app, ui);
 }

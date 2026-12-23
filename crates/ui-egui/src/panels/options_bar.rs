@@ -110,7 +110,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     #[cfg(any(target_os = "macos", windows))]
     let mut shortcuts = crate::export_dialog::studio::workspace::Shortcuts::new(app, ui);
     let mut bar = Bar::new(tl!("Options").to_owned(), BarKind::Options);
-    if let Some(ending) = &ending {
+    if let Some(ending) = &ending && ending.end!=End::Type {
         bar = bar.commit_cancel(ending.commit.clone(), ending.cancel.clone());
     }
     // Share sits in the bar's end group, left of Search and the workspace switcher. The group never touches
@@ -282,7 +282,29 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         Tool::Crop => crate::crop_ui::bar::bar(app, ui),
         Tool::PerspectiveCrop => crate::perspective_crop_ui::options(app, ui),
         Tool::Gradient => crate::gradient_ui::bar(app, ui),
-        tool if is_type_tool(tool) => crate::type_tool::options_bar(app, ui),
+        tool if is_type_tool(tool) => {
+            crate::type_tool::options_bar(app,ui);
+            if app.ui.text_edit.is_some(){
+                ui.add_space(4.);
+                let mut action = |ok: bool| {
+                    let (rect,r)=ui.allocate_exact_size(egui::vec2(28.,24.),egui::Sense::click());
+                    let stroke=egui::Stroke::new(2.,match (ok,ui.visuals().dark_mode){
+                        (true,true)=>egui::Color32::from_rgb(69,213,139),
+                        (false,true)=>egui::Color32::from_rgb(255,101,107),
+                        (true,false)=>egui::Color32::from_rgb(0,128,72),
+                        _=>egui::Color32::from_rgb(202,40,54),
+                    });
+                    if r.hovered(){ui.painter().rect_filled(rect,4.,ui.visuals().widgets.hovered.bg_fill);}
+                    let pt=|x,y|rect.center()+egui::vec2(x,y);
+                    if ok {ui.painter().line_segment([pt(-6.,0.),pt(-2.,4.)],stroke);
+                           ui.painter().line_segment([pt(-2.,4.),pt(6.,-5.)],stroke);}
+                    else {for y in [-5.,5.] {ui.painter().line_segment([pt(-5.,y),pt(5.,-y)],stroke);}}
+                    r
+                };
+                if action(false).on_hover_text(tl!("Cancel current edits")).clicked(){crate::type_tool::cancel(app);}
+                if action(true).on_hover_text(tl!("Commit any current edits")).clicked(){crate::type_tool::commit_with(app,ui.input(|i|i.modifiers));}
+            }
+        },
         _ => {}
     }
     let _ = paint::members(app, ui, tool) || selection::members(app, ui, tool);

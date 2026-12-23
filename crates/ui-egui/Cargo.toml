@@ -44,6 +44,8 @@ craft-psd = { workspace = true }
 # `serde`: the dialog state the control channel and the saved memories read holds `egui::Id`s. Asked for
 # here so this crate builds on its own (`cargo test -p photocraft-ui-egui`) and in the browser build.
 egui = { workspace = true, features = ["serde"] }
+# Color glyphs have no monochrome outline in the language flag subset.
+epaint = { workspace = true, features = ["color_fonts"] }
 egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 eframe = { workspace = true, features = ["wgpu", "accesskit", "clipboard"] }
 rustc-hash = { workspace = true }
@@ -85,6 +87,7 @@ sysinfo = { version = "=0.39.6", default-features = false, features = ["system"]
 core-graphics = "=0.23.2"
 rfd = { workspace = true }
 security-framework = "3.7"
+arboard = "3.7"
 ureq = "3.5"
 image = { workspace = true, features = ["webp","png","jpeg"] }
 

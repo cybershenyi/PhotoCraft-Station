@@ -53,13 +53,26 @@ pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
 /// Whether each item can run now.
 pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
     let snapshot = crate::panels::selected_snapshot(app);
-    ITEMS.iter().flatten().map(|&id| (CommandRef::new(id), CommandState::new().enabled(command_state(app, resolve(id, snapshot).0)))).collect()
+    ITEMS.iter().flatten().map(|&id| {
+        let mut state = CommandState::new().enabled(command_state(app, resolve(id, snapshot).0));
+        if crate::i18n::current().code()=="zh-hans" {
+            state = state.title(match id {
+                "history.stepForward"=>"前进一步", "history.stepBackward"=>"后退一步",
+                "history.newSnapshot"=>"新建快照", "history.deleteState" if snapshot.is_some()=>"删除快照",
+                "history.deleteState"=>"删除历史状态", "history.clear"=>"清空历史记录",
+                "history.newDocument"=>"从当前状态新建文档", "history.options"=>"历史记录选项…", _=>id
+            });
+        }
+        (CommandRef::new(id), state)
+    }).collect()
 }
 
 /// What [`command_states`] reads: the rules (the Pen and Crop histories and an open Free Transform among them) and the
 /// snapshot selected in the panel.
 #[derive(craft::ui::contract::MemoProps)]
 struct StatesFacts<'a> {
+    #[memo_props(hash = "localized history command titles")]
+    language: &'static str,
     rules: crate::menus::facts::RuleFacts<'a>,
     #[memo_props(hash = "a plain model id, a snapshot id and the history spot: plain values")]
     snapshot: &'a Option<(photocraft_doc::DocId, u64, crate::panels::history::HistorySpot)>,
@@ -67,7 +80,7 @@ struct StatesFacts<'a> {
 
 /// [`command_states`], derived from [`StatesFacts`].
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<crate::app::framework::SourceStates> {
-    let facts = StatesFacts { rules: crate::menus::facts::RuleFacts::of(app), snapshot: &app.ui.history_snapshot };
+    let facts = StatesFacts { language: crate::i18n::current().code(), rules: crate::menus::facts::RuleFacts::of(app), snapshot: &app.ui.history_snapshot };
     crate::app::framework::derived_states(app, name, &facts, || command_states(app))
 }
 

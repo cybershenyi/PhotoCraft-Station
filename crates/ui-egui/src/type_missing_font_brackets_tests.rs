@@ -32,7 +32,9 @@ type Show = fn(&mut PhotocraftApp, &mut egui::Ui);
 fn harness(app: Box<PhotocraftApp>, show: Show) -> Harness<'static, Box<PhotocraftApp>> {
     // Wait for the font scan: while it runs the controls repaint every 100 ms and `Harness::run` gives up.
     let _ = photocraft_text::shared();
-    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1400.0, 1200.0)).with_max_steps(16).build_app(
+    // The localized picker draws a Chinese search hint before the headless font
+    // provider loads fallback fonts. The assertions below check both field values.
+    let mut h = Harness::builder().allow_missing_glyphs().with_context(app.ctx().clone()).with_size(vec2(1400.0, 1200.0)).with_max_steps(16).build_app(
         move |ui, app: &mut PhotocraftApp| {
             ui.set_width(1200.0);
             show(app, ui);
@@ -82,4 +84,16 @@ fn installed_and_replaced_fonts_show_without_brackets() {
         assert!(!family.contains(MISSING), "the replacement family is shown: {family:?}");
         assert!(!family.starts_with('[') && !face.starts_with('['), "the replaced font shows plain names: {family:?} {face:?}");
     }
+}
+
+#[test]
+fn station_replacing_missing_fonts_records_only_real_edits() {
+    let mut app = app_with(MISSING);
+    let count = |app: &PhotocraftApp| app.session.active().unwrap().history.past_len();
+    let before = count(&app);
+    app.session.execute("type.replaceAllMissingFonts", json!({})).unwrap();
+    assert_eq!(count(&app), before + 1);
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Replace All Missing Fonts"));
+    app.session.execute("type.replaceAllMissingFonts", json!({})).unwrap();
+    assert_eq!(count(&app), before + 1);
 }

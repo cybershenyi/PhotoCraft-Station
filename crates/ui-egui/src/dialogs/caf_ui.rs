@@ -202,6 +202,28 @@ pub(crate) struct PcFillSource {
     window: kurbo::Rect,
 }
 
+// Keep one revision stream for the preview canvas. The source and the first
+// completed fill both start at revision 1, so swapping them left stale tiles.
+impl RasterSource for PcFillSource {
+    fn size(&self) -> craft::behavior::PixelSize {
+        self.image.size()
+    }
+
+    fn revision(&self) -> craft::ui::primitives::Revision {
+        craft::ui::primitives::Revision::new(self.image.revision().get() + self.preview.revision().get())
+    }
+
+    fn damage(&self, _: craft::ui::primitives::Revision) -> Option<craft::ui::canvas::PixelRect> {
+        None
+    }
+
+    fn read(&self, region: craft::ui::canvas::PixelRect, factor: u32, out: &mut egui::ColorImage) {
+        // The fill replaces only the planned rectangle. Keep context outside it when zooming out.
+        self.image.read(region, factor, out);
+        self.preview.read(region, factor, out);
+    }
+}
+
 impl FillSource for PcFillSource {
     fn image(&self) -> &dyn RasterSource {
         &*self.image
@@ -220,7 +242,7 @@ impl FillSource for PcFillSource {
     }
 
     fn preview(&self) -> Option<&dyn RasterSource> {
-        self.preview.is_ready().then_some(&*self.preview as &dyn RasterSource)
+        Some(self)
     }
 
     fn preview_job(&self, request: &FillPreviewRequest) -> Job<PreviewDone, String> {

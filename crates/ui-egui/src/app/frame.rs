@@ -98,6 +98,7 @@ impl PhotocraftApp {
         }
         // So does selecting another layer or document by any route (#6483).
         type_tool::end_if_left(self);
+
         transform_tool::end_if_left(self);
         prefs_ui::tick(self, ctx, web_time::Instant::now());
         updates_ui::tick(self);
@@ -259,7 +260,15 @@ impl PhotocraftApp {
             // short pause, and hides it a moment after the pointer leaves.
             .edge_reveal(auto_show_hidden_panels)
             .delay_side_reveal(true)
-            .title_bar_if(menu_bar, |app| Some(panels::region_versions::title_bar(app)), |ui, _cx, app| panels::title_bar(app, ui))
+            .title_bar_if(menu_bar, |app: &PhotocraftApp| {
+                // The language popup extends beyond the cached title region. Run its
+                // controls for the entire click, including release over a menu row.
+                #[cfg(any(target_os = "macos", windows))]
+                if egui::Popup::is_id_open(app.ctx(), crate::export_dialog::studio::chrome::language_popup("title")) {
+                    return None;
+                }
+                Some(panels::region_versions::title_bar(app))
+            }, |ui, _cx, app| panels::title_bar(app, ui))
             .options_bar(options_bar && !home, |app| Some(panels::region_versions::options_bar(app)), |ui, _cx, app| panels::options_bar(app, ui))
             .options_bar_layout(|app| Some(panels::region_versions::options_bar_layout(app)))
             .status(shell_status, |app| Some(panels::region_versions::status_bar(app)), |ui, _cx, app| panels::status_bar(app, ui))

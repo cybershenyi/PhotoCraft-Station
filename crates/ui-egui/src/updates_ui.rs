@@ -4,8 +4,17 @@ use serde_json::Value;
 
 use crate::PhotocraftApp;
 
+pub(crate) fn station_version() -> &'static str {
+    include_str!("../../../STATION_VERSION").trim()
+}
+
+#[cfg(any(target_os = "macos", windows))]
+mod station;
+
 /// The update checker's state (desktop); the web build has none.
 pub(crate) struct Runtime {
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) station: station::Updates,
     /// The one checker: the startup prompt, the manual check, the installation and the last update's outcome.
     #[cfg(not(target_arch = "wasm32"))]
     updater: Option<craft::update::updater::Updater>,
@@ -25,6 +34,8 @@ fn stable_updater<T>(identity: Option<crate::os_window::LaunchIdentity>, make: i
 impl Default for Runtime {
     fn default() -> Self {
         Self {
+            #[cfg(any(target_os = "macos", windows))]
+            station: station::Updates::default(),
             #[cfg(not(target_arch = "wasm32"))]
             updater: stable_updater(if cfg!(any(target_os = "macos", windows)) { None } else { crate::os_window::selected_identity() }, || {
                 craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION)
@@ -40,6 +51,11 @@ impl Default for Runtime {
 /// Help ▸ Check for Updates: starts a check whose outcome the result window shows.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn check(app: &mut PhotocraftApp, _ctx: &egui::Context, _params: Value) -> Result<Value, String> {
+    #[cfg(any(target_os = "macos", windows))]
+    if app.updates_rt.updater.is_none() && crate::os_window::stable_services_allowed() {
+        app.updates_rt.station.manual(_ctx);
+        return Ok(serde_json::json!({"status": "checking"}));
+    }
     let updater = app.updates_rt.updater.as_mut().ok_or_else(|| {
         if crate::os_window::stable_services_allowed() { "Update checks are not available here" } else { "Nightly updates are managed by ArtCraft Launcher" }
     })?;
@@ -59,6 +75,11 @@ pub(crate) fn check(_app: &mut PhotocraftApp, _ctx: &egui::Context, _params: Val
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn tick(app: &mut PhotocraftApp) {
     use craft::update::updater::Status;
+    #[cfg(any(target_os = "macos", windows))]
+    if !cfg!(test) && app.updates_rt.updater.is_none() && crate::os_window::stable_services_allowed() {
+        let ctx = app.ctx().clone();
+        app.updates_rt.station.start(&ctx, app.session.prefs().general.automatically_check_updates);
+    }
     let Some(updater) = app.updates_rt.updater.as_mut() else { return };
     if app.session.prefs().general.automatically_check_updates {
         updater.check_at_start();
@@ -86,6 +107,13 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     use craft::update::stack_dialogs::{CheckChoice, UpdateCheckDialog};
     use craft::update::updater::{Action, Status};
 
+    #[cfg(any(target_os = "macos", windows))]
+    if app.updates_rt.updater.is_none() {
+        if let Some(url) = app.updates_rt.station.show(ctx) {
+            crate::links::open(app, ctx, &url);
+        }
+        return;
+    }
     // An update starts, and a ready one asks the app to close, only while no work is unsaved.
     let clean = !app.has_unsaved_work();
     let action = match app.updates_rt.updater.as_mut() {

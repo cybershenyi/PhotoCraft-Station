@@ -181,12 +181,10 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     if group_active {
         rows.push(command("layer.ungroupLayers"));
     }
+    #[cfg(any(target_os="macos",windows))]
+    rows.push(command("layer.externalAiSelection"));
     if !adjustment {
         rows.push(command("layer.quickExportAsPng"));
-        #[cfg(any(target_os = "macos", windows))]
-        if app.session.active().is_some_and(|s| s.doc.selection.is_some()) {
-            rows.push(command("layer.externalAiSelection"));
-        }
         rows.push(command("layer.exportAs"));
     }
     rows.push(PanelRow::Separator);

@@ -27,8 +27,8 @@ use craft::ui::style::StyleCx;
 use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
 use photocraft_color::{BlendMode, ColorMode, SampleType};
 use photocraft_compose::Buffer;
-use photocraft_doc::text::Orientation;
-use photocraft_doc::{Adjustment, Document, Effect, Fill, LabelColor, Layer, LayerContent, LayerId, TextLayer};
+
+use photocraft_doc::{Adjustment, Document, Effect, Fill, LabelColor, Layer, LayerContent, LayerId};
 use photocraft_engine::DocState;
 use photocraft_engine::display_color::CanvasDisplay;
 use photocraft_geom::Rect;
@@ -189,6 +189,8 @@ fn edit_target(app: &PhotocraftApp, st: &DocState) -> LayerPart {
 /// `Tracked`, derived from [`LayersFacts`] ([`model`]).
 #[derive(Clone, PlainData)]
 pub(crate) struct PhotoLayers {
+    #[cfg(any(target_os="macos", windows))]
+    palette: Vec<[u8;3]>,
     doc: Arc<Document>,
     active_layer: Option<LayerId>,
     selected: Vec<LayerId>,
@@ -233,6 +235,8 @@ impl PhotoLayers {
         let target = edit_target(app, st);
         Self {
             doc: Arc::clone(&st.doc),
+            #[cfg(any(target_os="macos", windows))]
+            palette: app.delivery.labels.palette.clone(),
             active_layer: st.active_layer,
             selected: st.selected_layers().to_vec(),
             isolated_layers: st.isolated_layers.clone(),
@@ -328,6 +332,12 @@ pub(crate) fn filter_index(doc: &Document, id: &LayerId, row: usize) -> Option<u
 impl LayerTree for PhotoLayers {
     type Id = LayerId;
 
+    #[cfg(any(target_os="macos", windows))]
+    fn label_palette(&self) -> Option<(&[[u8;3]], &str, &str)> {
+        let zh = crate::i18n::current().code().starts_with("zh");
+        Some((&self.palette, if zh {"＋ 添加自定义颜色…"} else {"＋ Add custom color…"}, if zh {"ChatGPT 绿"} else {"ChatGPT green"}))
+    }
+
     fn children(&self, parent: Option<&LayerId>) -> Vec<LayerId> {
         let list: &[Layer] = match parent {
             None => &self.doc().layers,
@@ -378,6 +388,7 @@ impl LayerTree for PhotoLayers {
         info.italic = doc.is_background(l.id);
         info.visible = l.visible;
         info.label = ui_label(l.label);
+        info.custom_label = photocraft_engine::layer_label_cmds::custom_rgb(l);
         let mut locks = LayerLocks::default();
         locks.transparency = l.locks.transparency;
         locks.pixels = l.locks.pixels;
@@ -592,6 +603,8 @@ impl LayerTree for PhotoLayers {
                 Entry::new("layer.newFillLayer.gradient".to_string(), tl!("Gradient…").to_string()).icon(IconSpec::svg(IconId::new("gradient"))),
                 Entry::new("layer.newFillLayer.pattern".to_string(), tl!("Pattern…").to_string()).icon(IconSpec::svg(IconId::new("grid"))),
             ]);
+            #[cfg(any(target_os = "macos", windows))]
+            adjustments.push(Entry::new("layers.createMix".to_string(),crate::i18n::station("调色大师").to_owned()).icon(IconSpec::svg(IconId::new("station-mix"))));
             let mut styles = vec![Entry::new(String::new(), tl!("Blending Options…").to_string()), Entry::separator()];
             styles.extend(crate::layer_style::KINDS.iter().map(|&(kind, label)| Entry::new(kind.to_string(), format!("{}…", tl!(label)))));
             (adjustments, styles)
@@ -618,10 +631,7 @@ impl LayerTree for PhotoLayers {
         if !mv.copy && layers.contains(&bg) {
             return false;
         }
-        if mv.parent.is_none() {
-            let siblings = self.children(None).into_iter().filter(|id| !layers.contains(id)).count();
-            return mv.to < siblings || (mv.copy && layers.contains(&bg));
-        }
+        // Drops at the bottom edge are normalized above the Background by layers_events.
         true
     }
 
@@ -796,6 +806,14 @@ pub(crate) const COLLAPSE_ALL: &str = "layersPanel:collapseAll";
 pub(crate) const GROUP_THIS: &str = "layersPanel:groupThis";
 /// The arrow menu's Close All Other Groups (Open Other Groups) (#17358).
 pub(crate) const GROUP_OTHERS: &str = "layersPanel:groupOthers";
+#[cfg(any(target_os="macos",windows))]
+pub(crate) const COPY_SVG: &str = "layersPanel:copySVG";
+#[cfg(any(target_os="macos",windows))]
+fn copy_svg_entry() -> Entry<String> {
+    let label = if crate::i18n::current().code().starts_with("zh") { "复制 SVG" } else { "Copy SVG" };
+    Entry::new(COPY_SVG.to_owned(), label.to_owned())
+}
+
 /// The group menus' Layer Cleanup, always greyed: the reference greys it on every group measured and PhotoCraft
 /// has no such command.
 pub(crate) const LAYER_CLEANUP: &str = "layersPanel:layerCleanup";
@@ -813,34 +831,6 @@ pub(crate) const MASK_REFINE: &str = "layersPanel:selectAndMask";
 pub(crate) const MASK_OPTIONS: &str = "layersPanel:maskOptions";
 /// Enhance edge: Select and Mask on the mask until the contextual task bar's own action lands (#16782, #16753).
 pub(crate) const MASK_ENHANCE: &str = "layersPanel:enhanceEdge";
-
-/// A type row uses the Type menu's choice lists with checkmarks from the clicked layer.
-fn text_formatting_rows(app: &PhotocraftApp, text: &TextLayer) -> [MenuRow<String>; 4] {
-    let submenu = |path: &[&str], title: &str, checked_id: &str| {
-        let entries = crate::menu_catalog::CATALOG
-            .iter()
-            .filter(|(group, _, _, _)| *group == path)
-            .map(|&(_, label, _, command)| {
-                if command == "---" {
-                    return Entry::separator().into();
-                }
-                Entry::new(command.to_string(), tl!(label).to_string()).enabled(crate::menus::is_enabled(app, command)).checked(command == checked_id).into()
-            })
-            .collect();
-        MenuRow::Submenu(title.to_string().into(), entries)
-    };
-    let orientation = match text.orientation {
-        Orientation::Horizontal => "type.orientation.horizontal",
-        Orientation::Vertical => "type.orientation.vertical",
-    };
-    let antialias = format!("type.antiAlias.{}", photocraft_engine::type_extra_cmds::aa_name(text.antialias));
-    [
-        Entry::separator().into(),
-        submenu(&["Type", "Orientation"], tl!("Text Orientation"), orientation),
-        Entry::separator().into(),
-        submenu(&["Type", "Anti-Alias"], tl!("Text Anti-aliasing"), &antialias),
-    ]
-}
 
 /// Use the same adjustment kinds and labels as the New Adjustment Layer menu.
 fn replace_adjustment_row(app: &PhotocraftApp, current: &Adjustment) -> MenuRow<String> {
@@ -909,11 +899,6 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                         tl!(label).to_string()
                     };
                     out.push(Entry::new(id.to_string(), label).enabled(enabled));
-                    #[cfg(any(target_os = "macos", windows))]
-                    if id == "layer.quickExportAsPng" && has_selection {
-                        let key = "layer.externalAiSelection";
-                        out.push(Entry::new(key.to_string(), crate::shortcuts::command_label(app, "导出选区供外部AI编辑", key)));
-                    }
                 }
             }
         }
@@ -963,6 +948,13 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                 out.push(Entry::new(format!("{LOAD_PIXELS}{op}"), label.to_string()).enabled(mask_rows_live));
             }
             out.push(Entry::separator());
+            #[cfg(any(target_os="macos",windows))]
+            out.push(copy_svg_entry());
+            #[cfg(any(target_os="macos",windows))]
+            out.push(Entry::new("layer.stationCreateComponent".to_owned(),"创建组件    ⌥⌘K".to_owned()));
+            #[cfg(any(target_os="macos",windows))]
+            out.push(Entry::new("layer.stationComponent".to_owned(),crate::i18n::station("创建与管理组件…").to_owned()));
+            out.push(Entry::new("layer.externalAiSelection".to_owned(),"导出选区供外部 AI 编辑".to_owned()));
             thumbnail_items(&mut out);
             out
         }
@@ -1046,6 +1038,17 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                 target.on_selection,
                 name_layer.then_some(l),
             );
+            #[cfg(any(target_os="macos",windows))]
+            {
+                let export = out.iter().position(|row| row.value().is_some_and(|v| v == "layer.exportAs")).map_or(out.len(), |i| i+1);
+                out.insert(export,copy_svg_entry());
+                let at = out.iter().position(|row| row.value().is_some_and(|v| matches!(v.as_str(), "layer.frame.convert" | "layer.new.frameFromLayers"))).unwrap_or(out.len());
+                out.retain(|row| !row.value().is_some_and(|v| matches!(v.as_str(), "layer.frame.convert" | "layer.new.frameFromLayers")));
+                if photocraft_engine::components::link(l).is_none() || target.on_selection {
+                    out.insert(at, Entry::new("layer.stationCreateComponent".to_owned(), "创建组件".to_owned()));
+                }
+                out.push(Entry::new("layer.stationComponent".to_owned(),crate::i18n::station("创建与管理组件…").to_owned()));
+            }
             // Every entry shows its command's key, as the Layer menu does (#18478).
             if crate::layer_menu_ui::group_row_menu(l, target.on_selection, with_group) {
                 // The group menus carry Rename in their own place.
@@ -1058,16 +1061,9 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                     out.iter().position(|entry| entry.value().is_some_and(|value| value == "layer.selectLinkedLayers")).map_or(out.len(), |index| index + 1);
                 out.insert(at, Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
             }
-            let clipping_mask =
-                out.iter().position(|entry| matches!(entry.value().map(String::as_str), Some("layer.createClippingMask" | "layer.releaseClippingMask")));
+            out.push(Entry::new("layer.externalAiSelection".to_owned(),"导出选区供外部 AI 编辑".to_owned()));
             let blending = out.iter().position(|entry| entry.value().is_some_and(|id| id == "layer.layerStyle.blendingOptions"));
             let mut rows: Vec<_> = out.into_iter().map(|entry| shortcut_row(app, entry)).collect();
-            if !target.on_selection
-                && let LayerContent::Text(text) = &l.content
-                && let Some(clipping_mask) = clipping_mask
-            {
-                rows.splice(clipping_mask + 1..clipping_mask + 1, text_formatting_rows(app, text));
-            }
             if !target.on_selection
                 && let LayerContent::Adjustment(adjustment) = &l.content
                 && let Some(blending) = blending

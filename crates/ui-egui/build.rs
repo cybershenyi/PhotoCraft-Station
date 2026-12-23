@@ -52,7 +52,9 @@ const APP_CATALOG: &str = "photocraft.tsv";
 fn craft_i18n() -> String {
     println!("cargo::rerun-if-env-changed=CRAFT_I18N_DIR");
     println!("cargo::rerun-if-env-changed=CRAFT_I18N_REQUIRED");
-    let required = std::env::var("CRAFT_I18N_REQUIRED").is_ok_and(|v| v.trim() == "1");
+    // A dated Station package must never silently fall back to English-only.
+    let station = std::env::var("PC_LAB_DATE").is_ok_and(|s| !s.trim().is_empty());
+    let required = station || std::env::var("CRAFT_I18N_REQUIRED").is_ok_and(|v| v.trim() == "1");
     let entries = match std::env::var_os("CRAFT_I18N_DIR").filter(|d| !d.is_empty()) {
         // Not canonicalized: on Windows that gives `\\?\C:\…`, which `include_str!` can't read.
         Some(dir) => match locales(&std::path::PathBuf::from(dir).join("locales")) {
@@ -65,11 +67,14 @@ fn craft_i18n() -> String {
         },
         None => {
             if required {
-                println!("cargo::error=CRAFT_I18N_REQUIRED=1 but CRAFT_I18N_DIR is unset: a release must embed the translations");
+                println!("cargo::error=CRAFT_I18N_DIR is unset: Station packages and releases must embed translations");
             }
             Vec::new()
         }
     };
+    if station && !entries.iter().any(|(code, _, app)| code == "zh-hans" && std::fs::metadata(app).is_ok_and(|m| m.len() > 0)) {
+        println!("cargo::error=PhotoCraft Station requires locales/zh-hans/photocraft.tsv in CRAFT_I18N_DIR");
+    }
     let mut o = String::from("/// (locale, shared catalog, PhotoCraft's catalog), one entry per locale; `\"\"` for a missing file.\n");
     o.push_str("pub static CRAFT_I18N: &craft_i18n::Embedded = &[\n");
     for (code, shared, app) in entries {
@@ -90,6 +95,10 @@ fn craft_i18n() -> String {
                     let _ = write!(extra, "\n{prefix}{label}");
                 }
             }
+        }
+        if code == "zh-hans" {
+            extra.push('\n');
+            extra.push_str(include_str!("station-zh.tsv"));
         }
         let _ = writeln!(o, "    ({code:?}, {shared}, concat!(include_str!({app:?}), {extra:?})),");
     }

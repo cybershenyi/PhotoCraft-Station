@@ -147,9 +147,11 @@ pub(super) fn stored_chars(text: &str) -> usize {
 /// Replace and style the inserted characters atomically, including paste and a composition's marked text.
 pub(super) fn replace(app: &mut PhotocraftApp, start: usize, end: usize, text: &str, kind: EditKind) -> bool {
     let Some(ed) = app.ui.text_edit.clone() else { return false };
-    let pending = pending(app).cloned().or_else(|| pending_across_deletion(app, start, end, kind));
+    let rich=if matches!(kind,EditKind::Pasted){super::rich_clipboard::pasted(app,text)}else{None};
+    let pending = pending(app).cloned().or_else(|| pending_across_deletion(app, start, end, kind)).filter(|_|rich.is_none());
     let caret = start.saturating_add(stored_chars(text));
     let mut params = json!({"layer": ed.layer, "replace": {"start": start, "end": end, "text": text}, "coalesce": ed.session});
+    if let Some(styles)=rich{params["replace"]["styles"]=styles;}
     if let Some(p) = &pending
         && !text.is_empty()
     {
@@ -175,11 +177,39 @@ pub(super) fn replace(app: &mut PhotocraftApp, start: usize, end: usize, text: &
         }
         params["runs"] = json!([run]);
     }
+    // Plain input inherits the preceding character (or first selected character).
+    // Keep the asterisk itself searchable and stop its baseline at the next letter.
+    if !text.is_empty() && params["replace"].get("styles").is_none() {
+        let inherited_star = app.session.active().and_then(|st| text_layer(&st.doc, LayerId(ed.layer)))
+            .is_some_and(|layer| {
+                let index = if start < end { start } else { start.saturating_sub(1) };
+                layer.text.chars().nth(index) == Some('*')
+            });
+        let mut runs = Vec::new();
+        if inherited_star && text != "*" {
+            runs.push(json!({"start":start,"end":caret,"baseline":"normal"}));
+        }
+        if text.contains('*') {
+            let normalized = text.replace("\r\n", "\n");
+            let mut chars = normalized.chars().enumerate().peekable();
+            while let Some((i, c)) = chars.next() {
+                if c != '*' { continue; }
+                while chars.next_if(|(_, next)| *next == '*').is_some() {}
+                let stop = chars.peek().map_or(caret, |(j, _)| start + j);
+                runs.push(json!({"start":start+i,"end":stop,"baseline":"superscript"}));
+            }
+        }
+        if !runs.is_empty() {
+            params.as_object_mut().unwrap().entry("runs").or_insert_with(|| json!([])).as_array_mut().unwrap().extend(runs);
+        }
+    }
+    let before=super::local_history::snapshot(app);
     if let Err(e) = app.run("type.edit", params) {
         app.ui.status = e;
         app.ui.status_error = true;
         return false;
     }
+    super::local_history::record(app,before,kind);
     if let Some(ed) = app.ui.text_edit.as_mut() {
         ed.caret = caret;
         ed.anchor = caret;

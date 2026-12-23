@@ -27,7 +27,9 @@ impl egui::DroppedFile for DroppedPath {
 
 /// A real app window with `docs` documents, the pointer at a position the test sets.
 fn harness(docs: usize) -> H {
-    let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
+    // Test OS drop routing even when the headless font set cannot render
+    // Station's Chinese status clock. CJK rendering has its own strict tests.
+    let mut h = Harness::builder().allow_missing_glyphs().with_size(vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let services = crate::Services {
             import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
@@ -214,4 +216,18 @@ fn a_file_dropped_where_the_canvas_was_during_a_batch_preview_opens() {
     assert_eq!(layers(&h, 0), before, "nothing is placed in the document the preview hides");
     assert_eq!(doc_names(&h), vec!["doc-1.png".to_string(), "photo.png".to_string()], "the file opens");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn station_shortcuts_drop_on_canvas_without_a_dialog_or_a_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("shortcuts.kys");
+    std::fs::write(&file, r#"<photoshop-keyboard-shortcuts version="4"><command kind="static" name="Last Filter" id="1019"><shortcut>Cmd+F</shortcut></command></photoshop-keyboard-shortcuts>"#).unwrap();
+    let mut h = harness(1);
+    let canvas = h.state().drop_canvas_rect.unwrap();
+    let layers = h.state().session.active().unwrap().doc.layers.len();
+    drop_at(&mut h, &file, canvas.center());
+    assert!(!crate::prefs_ui::shortcuts_open(h.state()));
+    assert_eq!(h.state().session.active().unwrap().doc.layers.len(), layers);
+    assert_eq!(crate::shortcuts::effective_shortcut(h.state(), "filter.lastFilter", Some("Cmd+Alt+F")).as_deref(), Some("Cmd+F"));
 }

@@ -682,13 +682,20 @@ pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
     if let Some(u) = get("copyrightUrl").as_str().filter(|u| !u.is_empty()) {
         body.push_str(&format!("   <xmpRights:WebStatement>{}</xmpRights:WebStatement>\n", xml_escape(u)));
     }
+    for (key,prop) in [("stationMake","tiff:Make"),("stationModel","tiff:Model"),("stationLens","aux:Lens")]{
+        if let Some(value)=info.get(key).and_then(Value::as_str){
+            while let Some((a,b,_))=find_element(&x,prop){x.replace_range(a..b,"");}
+            while let Some((a,b,_))=find_attr(&x,prop){x.replace_range(a..b,"");}
+            if !value.is_empty(){body.push_str(&format!("   <{prop}>{}</{prop}>\n",xml_escape(value)));}
+        }
+    }
     if !body.is_empty() {
         let (at, bound) = rdf_end_scan(&x).map_or((x.len(), false), |(a, _, bound)| (a, bound));
         // The inserted description uses the `rdf:` prefix, so it must bind that prefix itself
         // unless the elements open at the insertion point already bind it (#11116).
         let bind = if bound { String::new() } else { format!(" xmlns:rdf=\"{RDF_NS}\"") };
         let desc = format!(
-            "  <rdf:Description rdf:about=\"\"{bind} xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\" xmlns:xmpRights=\"http://ns.adobe.com/xap/1.0/rights/\">\n{body}  </rdf:Description>\n "
+            "  <rdf:Description rdf:about=\"\"{bind} xmlns:tiff=\"http://ns.adobe.com/tiff/1.0/\" xmlns:aux=\"http://ns.adobe.com/exif/1.0/aux/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\" xmlns:xmpRights=\"http://ns.adobe.com/xap/1.0/rights/\">\n{body}  </rdf:Description>\n "
         );
         x.insert_str(at, &desc);
     }
@@ -696,7 +703,7 @@ pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
 }
 
 pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
-    let keys = ["title", "author", "authorTitle", "description", "keywords", "copyright", "copyrightStatus", "copyrightUrl"];
+    let keys = ["stationMake","stationModel","stationLens","title", "author", "authorTitle", "description", "keywords", "copyright", "copyrightStatus", "copyrightUrl"];
     let edits = p.as_object().is_some_and(|m| m.keys().any(|k| keys.contains(&k.as_str())));
     if edits {
         let xmp = s.active().ok_or(EngineError::NoDocument)?.doc.metadata.xmp.clone();

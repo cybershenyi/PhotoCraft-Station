@@ -459,6 +459,10 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
     // The trusted Launcher protocol and direct nightly self-isolation are decided before
     // logger/crash/update/font/prefs access.
     let argv: Vec<_> = std::env::args_os().skip(1).collect();
+    if build_flavor::COMPILED != build_flavor::BuildFlavor::NightlyV1 && build_flavor::version_query(&argv) {
+        println!("PhotoCraft Station {} (PhotoCraft {})", env!("PHOTOCRAFT_BUILT_VERSION"), photocraft_engine::build_info::long_version());
+        return None;
+    }
     if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && build_flavor::version_query(&argv) {
         use std::io::Write as _;
         let _ = writeln!(std::io::stdout(), "PhotoCraft {}", build_flavor::version(build_flavor::COMPILED, env!("PHOTOCRAFT_BUILT_VERSION")));
@@ -866,6 +870,8 @@ fn main() -> eframe::Result {
             }
             // Where file drags and drops are (winit 0.30 doesn't say).
             app.services.cursor_pos = cursor::service(cc);
+            #[cfg(target_os = "macos")]
+            cc.egui_ctx.add_plugin(cursor::InstantZoom::default());
             // The physical primary button: it ends a floating document window's OS move by its title bar (#16415).
             app.services.primary_down = cursor::primary_down_service();
             // The custom title bar's undecorated window must stay borderless, or its caption and
@@ -881,7 +887,11 @@ fn main() -> eframe::Result {
             // application only exists once winit created it (#759). The poll keeps the readers until the app drops.
             let wintab = app.session.prefs().tools.tablet_input == photocraft_engine::prefs::TabletInput::WinTab;
             let mut pen = tablet::start(cc, &app.stylus.feed, wintab);
-            app.services.tablet_poll = Some(Box::new(move |ctx, raw_input| pen.raw_input_hook(ctx, raw_input)));
+            app.services.tablet_poll = Some(Box::new(move |ctx, raw_input| {
+                #[cfg(target_os = "macos")]
+                mac_window::filter_receipt_drop(raw_input);
+                pen.raw_input_hook(ctx, raw_input);
+            }));
             app.services.right_button_down = tablet::right_button_service();
             app.services.pen_end = tablet::pen_end_service();
             // Paths on the command line (Linux/Windows file associations, `photocraft a.psd`).

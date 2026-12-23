@@ -145,7 +145,7 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             if studio_width > 420. {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let _ = MemoView::new("status-bar-trailing", props, trailing_view).show(ui);
-                    if document.is_some() && studio_width>800. { crate::export_dialog::studio::chrome::status(app, ui, studio_width); }
+                    if studio_width>800. || document.is_none() { crate::export_dialog::studio::chrome::status(app, ui, studio_width); }
                     crate::export_dialog::studio::chrome::metrics(app,ui);
                 });
                 return;
