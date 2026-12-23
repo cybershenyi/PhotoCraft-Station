@@ -148,7 +148,7 @@ impl Player {
         self.catalog_only = !autoplay;
         self.playing = autoplay;
         self.message = "载入中…".into();
-        self.send(json!({"radio": self.radio, "file":path,"title":self.title(),"track":i,"gain":self.store.gain as f32/100.,"play":autoplay}));
+        self.send(json!({"radio": self.radio,"order":self.store.order, "file":path,"title":self.title(),"track":i,"gain":self.store.gain as f32/100.,"play":autoplay}));
     }
     pub(super) fn tick(&mut self, ctx: &egui::Context) {
         if let Some(events) = &self.events {
@@ -338,10 +338,6 @@ impl Player {
         ui.horizontal(|ui| {
             ui.strong("曲目");
             ui.weak(format!("共 {n} 首"));
-            if !self.radio && n > 0 && ui.small_button(["顺序播放", "单曲循环", "随机播放"][self.store.order]).clicked() {
-                self.store.order = (self.store.order + 1) % 3;
-                self.save();
-            }
         });
         ui.separator();
         if n == 0 {
@@ -438,7 +434,8 @@ impl Player {
                     if primary { if res.hovered() { egui::Color32::from_rgb(0, 120, 216) } else { egui::Color32::from_rgb(0, 101, 184) } } else { v.bg_fill };
                 let p = ui.painter();
                 p.rect_filled(r, 6., bg);
-                let c = r.left_center() + egui::vec2(15., 0.);
+                let caption = p.layout_no_wrap(label.to_owned(), egui::FontId::proportional(13.), color);
+                let c = r.center() - egui::vec2((caption.size().x + 6.) * 0.5, 0.);
                 let point = |x, y| c + egui::vec2(x, y);
                 let bar = |x| p.rect_filled(egui::Rect::from_center_size(point(x, 0.), egui::vec2(2.7, 12.)), 0.6, color);
                 if action == 2 {
@@ -453,7 +450,7 @@ impl Player {
                         bar(5. * d);
                     }
                 }
-                p.text(point(12., 0.), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.), color);
+                p.galley(point(12., -caption.size().y * 0.5), caption, color);
                 if ready && res.clicked() {
                     match action {
                         0 => self.playing(!self.playing),
@@ -475,7 +472,7 @@ impl Player {
     }
     fn volume(&mut self, ui: &mut egui::Ui) {
         ui.label("音量");
-        ui.spacing_mut().slider_width = (ui.available_width() - 55.).clamp(28., 185.);
+        ui.spacing_mut().slider_width = (ui.available_width() - 85.).clamp(28., 185.);
         let v = ui.scope(|ui| {
             let dark = ui.visuals().dark_mode;
             ui.visuals_mut().widgets.inactive.bg_fill = egui::Color32::from_gray(if dark { 94 } else { 184 });
@@ -483,6 +480,35 @@ impl Player {
             ui.add(egui::Slider::new(&mut self.store.gain, 0..=100).trailing_fill(true).show_value(false))
         }).inner;
         ui.monospace(format!("{}%", self.store.gain));
+        let order = self.store.order;
+        let name = crate::i18n::station(["列表循环", "单曲循环", "随机播放"][order]);
+        let (rect, button) = ui.allocate_exact_size(egui::vec2(30.,30.), egui::Sense::click());
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+        let style = ui.style().interact(&button);
+        let painter = ui.painter();
+        if button.hovered() || button.has_focus() {
+            painter.rect_filled(rect, 5., style.bg_fill);
+        }
+        let stroke = egui::Stroke::new(1.6, style.text_color());
+        let pt = |x,y| rect.center() + egui::vec2(x,y);
+        for d in [-1_f32,1.] {
+            if order == 2 {
+                let line = vec![pt(-9.,-5.*d),pt(-5.,-5.*d),pt(4.,5.*d),pt(9.,5.*d)];
+                painter.add(egui::Shape::line(line, stroke));
+                painter.add(egui::Shape::line(vec![pt(6.,2.*d),pt(9.,5.*d),pt(6.,8.*d)],stroke));
+            } else {
+                painter.add(egui::Shape::line(vec![pt(-8.*d,2.*d),pt(-8.*d,-4.*d),pt(-6.*d,-6.*d),pt(7.*d,-6.*d)],stroke));
+                painter.add(egui::Shape::line(vec![pt(4.*d,-9.*d),pt(7.*d,-6.*d),pt(4.*d,-3.*d)],stroke));
+            }
+        }
+        if order == 1 {
+            painter.text(rect.center(),egui::Align2::CENTER_CENTER,"1",egui::FontId::proportional(10.),stroke.color);
+        }
+        if button.on_hover_text(name).clicked() {
+            self.store.order = (order + 1) % 3;
+            if self.radio && self.child.is_some() { self.send(json!({"order":self.store.order})); }
+            self.save();
+        }
         if v.changed() && self.child.is_some() {
             self.send(json!({"gain":self.store.gain as f32/100.}));
         }

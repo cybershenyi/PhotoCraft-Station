@@ -11,9 +11,10 @@ use super::{PhotocraftApp, brand};
 /// The framework `TitleBar` follows the window's frame: with the app's own frame (Windows and Linux) it is also the
 /// window's title bar and the caption buttons take its ends; with the system's frame it shows the content and no title.
 pub fn title_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    #[cfg(not(any(target_os = "macos", windows)))]
     let title = title_text(app);
     #[cfg(any(target_os = "macos", windows))]
-    let title = if app.session.active().is_none() { format!("PhotoCraft Station  ·  {}", crate::updates_ui::station_version()) } else { title };
+    let title = format!("PhotoCraft Station {}", crate::updates_ui::station_version());
     #[cfg(any(target_os = "macos", windows))]
     let (scale, theme, preferred, mut action) =
         (app.session.prefs().interface.ui_scale.name(), app.ui.theme.clone(), app.session.prefs().interface.language.clone(), crate::export_dialog::studio::chrome::Appearance::default());

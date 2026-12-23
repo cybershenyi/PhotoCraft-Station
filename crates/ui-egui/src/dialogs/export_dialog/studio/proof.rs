@@ -154,7 +154,7 @@ impl Proof {
             return;
         }
         self.ready = true;
-        self.enabled=true;
+        self.enabled = false;
         self.templates = std::fs::read(config().join("proof.json")).ok().and_then(|v| serde_json::from_slice(&v).ok()).unwrap_or_default();
         self.templates.truncate(30);
         for s in &mut self.templates {

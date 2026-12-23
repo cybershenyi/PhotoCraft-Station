@@ -131,6 +131,39 @@ final class FilePreview: NSImageView, NSDraggingSource {
         if paths.isEmpty {return file.map{[$0]} ?? []}
         return paths.filter{ FileManager.default.fileExists(atPath:$0) }.map{URL(fileURLWithPath:$0)}
     }
+    // Cache at most two small back cards. Dragging still uses the complete file list.
+    private lazy var backs:[NSImage] = files.dropLast().suffix(2).compactMap { url in
+        guard let src = CGImageSourceCreateWithURL(url as CFURL,nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(src,0,[
+                kCGImageSourceCreateThumbnailFromImageAlways:true,
+                kCGImageSourceThumbnailMaxPixelSize:640,
+                kCGImageSourceCreateThumbnailWithTransform:true] as CFDictionary) else { return nil }
+        return NSImage(cgImage:cg,size:.zero)
+    }
+    override func draw(_ dirtyRect:NSRect) {
+        guard let image, !backs.isEmpty else { super.draw(dirtyRect); return }
+        let offset:CGFloat = backs.count == 1 ? 14 : 10
+        let margin = offset * CGFloat(backs.count)
+        let room = bounds.insetBy(dx:margin/2+4,dy:margin/2+4)
+        let front = AVMakeRect(aspectRatio:image.size,insideRect:room)
+        for (i,card) in (backs+[image]).enumerated() {
+            let shift = margin/2 - CGFloat(i)*offset
+            let rect = front.offsetBy(dx:shift,dy:isFlipped ? -shift : shift)
+            NSGraphicsContext.saveGraphicsState()
+            let shadow=NSShadow()
+            shadow.shadowBlurRadius=4
+            shadow.shadowOffset=NSSize(width:0,height:-1)
+            shadow.shadowColor=NSColor.black.withAlphaComponent(0.38)
+            shadow.set()
+            NSColor.windowBackgroundColor.setFill()
+            NSBezierPath(roundedRect:rect.insetBy(dx:-2,dy:-2),xRadius:4,yRadius:4).fill()
+            NSGraphicsContext.restoreGraphicsState()
+            let fit=AVMakeRect(aspectRatio:card.size,insideRect:rect)
+            card.draw(in:fit,from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
+            NSColor.labelColor.withAlphaComponent(0.24).setStroke()
+            NSBezierPath(rect:rect).stroke()
+        }
+    }
     var tracking=false
     override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
     override var needsPanelToBecomeKey:Bool{false}

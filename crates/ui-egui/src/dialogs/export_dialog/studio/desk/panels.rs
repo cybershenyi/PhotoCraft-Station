@@ -377,7 +377,19 @@ impl Desk {
             _ => "想了解这张图片的哪些细节？",
         };
         if self.mode != 0 {
-            prompt_field(ui, &mut self.prompt, 3, hint);
+            // Dock layout can replay the same input in multiple sizing passes.
+            // Only the live editor may mutate the draft, once per input frame.
+            let frame = ui.ctx().cumulative_frame_nr();
+            if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx())
+                || self.prompt_edit_frame == Some(frame)
+            {
+                let mut preview = self.prompt.clone();
+                ui.add(egui::TextEdit::multiline(&mut preview).interactive(false)
+                    .desired_rows(5).desired_width(f32::INFINITY).hint_text(hint));
+            } else {
+                self.prompt_edit_frame = Some(frame);
+                prompt_field(ui, &mut self.prompt, 3, hint);
+            }
         }
         if self.mode != 2 && app.session.active().is_some() {
             self.range(app, ui, true);
@@ -524,10 +536,18 @@ impl Desk {
     pub(in super::super) fn creator_window(&mut self,app:&mut PhotocraftApp,ctx:&egui::Context){
         let id=egui::ViewportId::from_hash_of("station-creator");
         let builder=egui::ViewportBuilder::default().with_title(crate::i18n::station("AI 创作台")).with_inner_size(vec2(980.,680.)).with_resizable(true);
-        let builder=at_tool(ctx,"studioCreate",builder,vec2(980.,680.));
+        let position = &app.delivery.creator_position;
+        let builder = if position.initial.is_none() && let Some(pos) = position.moved {
+            builder.with_position(pos)
+        } else if position.moved.is_some() {
+            builder
+        } else {
+            at_tool(ctx,"studioCreate",builder,vec2(980.,680.))
+        };
         let mut embedded=false;
         let shown=ctx.try_show_viewport_immediate(id,builder,|ui,class|{
             if class==egui::ViewportClass::EmbeddedWindow{embedded=true;return;}
+            app.delivery.creator_position.observe(ui);
             if close_requested(ui) {
                 app.delivery.creator_open = false;
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
@@ -800,7 +820,14 @@ impl Desk {
             .with_resizable(true)
             .with_min_inner_size(size.min(vec2(640., 420.)))
             .with_inner_size(size);
-        let builder=at_tool(ctx,"studioDeal",builder,size);
+        let position = &app.delivery.dealer_position;
+        let builder = if position.initial.is_none() && let Some(pos) = position.moved {
+            builder.with_position(pos)
+        } else if position.moved.is_some() {
+            builder
+        } else {
+            at_tool(ctx,"studioDeal",builder,size)
+        };
         let selection = app.session.active().map(|st| (st.doc.id.0, st.doc.selection.as_ref().map(|mask| mask.generation())));
         let drawing = ctx.input(|i| i.pointer.any_down()) || crate::canvas::tools::in_gesture(app);
         let focus = app.delivery.dealer_selection.update(selection, drawing) && !app.dialog_open();
@@ -808,6 +835,7 @@ impl Desk {
         let mut embedded=false;
         let shown=ctx.try_show_viewport_immediate(id,builder,|ui,class| {
             if class==egui::ViewportClass::EmbeddedWindow { embedded=true; return; }
+            app.delivery.dealer_position.observe(ui);
             if resize {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
             }
@@ -1640,7 +1668,18 @@ fn prompt_sized(ui: &mut Ui, text: &mut String, rows: usize, hint: &str, paste: 
     use egui::text::{CCursor, CCursorRange, CharIndex};
     use egui::TextBuffer;
     let mut field = egui::ScrollArea::vertical().max_height(height.unwrap_or(180.)).auto_shrink([false,height.is_none()]).show(ui,|ui| {
-        let id = ui.scope_id().with(("session-prompt", rows));
+        // The dock may rebuild the flyout under a different parent scope.
+        let id = if rows == 3 {
+            egui::Id::unique("station.image-tools.prompt")
+        } else {
+            ui.scope_id().with(("session-prompt", rows))
+        };
+        if rows == 3 {
+            let active = id.with("active");
+            if ui.data(|d| d.get_temp::<bool>(active).unwrap_or(false)) {
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+        }
         if let Some(value) = paste {
             ui.memory_mut(|m| m.request_focus(id));
             ui.input_mut(|i| i.events.push(egui::Event::Paste(value)));
@@ -1660,6 +1699,23 @@ fn prompt_sized(ui: &mut Ui, text: &mut String, rows: usize, hint: &str, paste: 
         let mut edit = egui::TextEdit::multiline(text).id(id).desired_rows(rows.max(5)).desired_width(f32::INFINITY).hint_text(hint);
         if let Some(h) = height { edit = edit.min_size(vec2(0., h)); }
         edit.show(ui) }).inner;
+    if rows == 3 {
+        let response = &field.response;
+        let id = response.id;
+        let active = id.with("active");
+        let rect = response.rect.intersect(ui.clip_rect());
+        let clicked = ui.input(|i| i.pointer.any_pressed() || i.pointer.any_click());
+        let inside = response.contains_pointer() && ui.input(|i| i.pointer.interact_pos().is_some_and(|p| rect.contains(p)));
+        if clicked && inside {
+            response.request_focus();
+            ui.data_mut(|d| d.insert_temp(active, true));
+        } else if clicked || ui.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Tab)) {
+            ui.data_mut(|d| d.remove::<bool>(active));
+            response.surrender_focus();
+        }
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.data_mut(|d| d.insert_temp(id.with("pass"), pass));
+    }
     let manager = field.response.id.with("manage-prompts");
     manage_prompts(ui.ctx(), manager);
     field.response.context_menu(|ui| {

@@ -110,7 +110,7 @@
     const rows = tracks(), now = current(rows), mode = window.patchyMode;
     if (now < 0 || !rows.length) return;
     event.stopImmediatePropagation();
-    if (mode === 'one') {
+    if (mode === 'one' || rows.length === 1) {
       event.target.currentTime = 0;
       event.target.play().catch(() => selectTrack(now + 1));
     } else if (mode === 'shuffle' && rows.length > 1) {

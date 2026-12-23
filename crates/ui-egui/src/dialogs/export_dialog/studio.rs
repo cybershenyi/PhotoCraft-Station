@@ -38,6 +38,8 @@ pub(crate) struct Delivery {
     pub(crate) labels: labels::Labels,
     dealer_open: bool,
     dealer_size: Option<egui::Vec2>,
+    dealer_position: ToolPosition,
+    creator_position: ToolPosition,
     local_open: bool,
     dealer_selection: DealerSelection,
     mix: bool,
@@ -423,12 +425,46 @@ pub(crate) fn set_special(app: &mut PhotocraftApp, id: &str, open: bool) {
     }
     app.ctx().request_repaint();
 }
+// Never serialized. Keep separate positions for the two native windows.
+#[derive(Default)]
+struct ToolPosition {
+    initial: Option<egui::Pos2>,
+    moved: Option<egui::Pos2>,
+}
+
+impl ToolPosition {
+    fn observe(&mut self, ui: &egui::Ui) {
+        // Native title-bar drags can complete without a content input event.
+        if ui.input(|i| i.focused) {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        let Some(pos) = ui.input(|i| {
+            let v = i.viewport();
+            if v.minimized == Some(true) || v.maximized == Some(true) || v.fullscreen == Some(true) {
+                return None;
+            }
+            v.outer_rect.filter(|r| r.is_finite() && r.is_positive()).map(|r| r.min)
+        }) else { return };
+        if self.initial.is_none() {
+            self.initial = Some(pos);
+            if let Some(saved) = self.moved {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::OuterPosition(saved));
+                ui.ctx().request_repaint();
+            }
+        } else if self.initial != Some(pos) || self.moved.is_some() {
+            self.moved = Some(pos);
+        }
+    }
+}
+
 fn at_tool(ctx:&egui::Context, tool:&str, builder:egui::ViewportBuilder,size:egui::Vec2)->egui::ViewportBuilder {
     let key=egui::Id::unique(("pcs-tool-opening",tool));
     let frame=ctx.cumulative_frame_nr();
     let last=ctx.data_mut(|d|{let last=d.get_temp::<u64>(key);d.insert_temp(key,frame);last});
-    if last.is_none_or(|n|n+1<frame)
-        && let Some(button)=crate::export_dialog::studio::workspace::button_rect(ctx,tool)
+    if last.is_some_and(|n| n + 1 >= frame) {
+        return builder;
+    }
+    if let Some(button)=crate::export_dialog::studio::workspace::button_rect(ctx,tool)
         && let Some(inner)=ctx.input(|i|i.viewport().inner_rect) {
         let rect=crate::panel_docking::near_button(button,ctx.content_rect(),size+egui::vec2(0.,30.));
         return builder.with_position(inner.min+rect.min.to_vec2());
@@ -572,8 +608,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let words_open = app.delivery.words_open;
     ocr::warm(app, ctx, words_open);
     if words_open { words_window(app,ctx); }
-    if app.delivery.creator_open {desk.creator_window(app,ctx);}
-    if app.delivery.dealer_open { desk.dealer_window(app, ctx); } else { app.delivery.dealer_size = None; app.delivery.dealer_selection = Default::default(); desk.dealer_accounts = false; }
+    if app.delivery.creator_open {desk.creator_window(app,ctx);} else { app.delivery.creator_position.initial = None; }
+    if app.delivery.dealer_open { desk.dealer_window(app, ctx); } else { app.delivery.dealer_position.initial = None; app.delivery.dealer_size = None; app.delivery.dealer_selection = Default::default(); desk.dealer_accounts = false; }
     desk.preview_windows(app, ctx);
     app.delivery.desk = desk;
     let mut what = std::mem::take(&mut app.delivery.mix).then_some(4);

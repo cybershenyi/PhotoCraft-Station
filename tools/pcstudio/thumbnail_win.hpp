@@ -1,7 +1,8 @@
 #include <shlobj.h>
+#include <vector>
 // A no-activate thumbnail keeps the receiving application in the foreground.
 static Gdiplus::Image* thumbnail;
-static fs::path drag_path;
+static std::vector<fs::path> drag_paths;
 static LRESULT CALLBACK thumbnail_proc(HWND window,UINT msg,WPARAM wp,LPARAM lp) {
     switch(msg){
     case WM_MOUSEACTIVATE:return MA_NOACTIVATE;
@@ -14,8 +15,19 @@ static LRESULT CALLBACK thumbnail_proc(HWND window,UINT msg,WPARAM wp,LPARAM lp)
             graphics.Clear(Gdiplus::Color(255,44,44,44));
             RECT r;GetClientRect(window,&r);
             float w=float(thumbnail->GetWidth()),h=float(thumbnail->GetHeight());
-            float s=std::min((r.right-10)/w,(r.bottom-10)/h);
-            graphics.DrawImage(thumbnail,(r.right-w*s)/2,(r.bottom-h*s)/2,w*s,h*s);
+            int depth=int(std::min<size_t>(2,drag_paths.size()-1));
+            float step=depth==1 ? 12.f : 9.f;
+            float pad=depth*step;
+            float s=std::min((r.right-10-pad)/w,(r.bottom-10-pad)/h);
+            float x=(r.right-w*s-pad)/2,y=(r.bottom-h*s-pad)/2;
+            for(int i=depth;i>=0;--i) {
+                Gdiplus::RectF card(x+i*step,y+pad-i*step,w*s,h*s);
+                Gdiplus::SolidBrush paper(Gdiplus::Color(255,240-i*34,244-i*28,250-i*16));
+                graphics.FillRectangle(&paper,card);
+                if(!i) graphics.DrawImage(thumbnail,card);
+                Gdiplus::Pen border(Gdiplus::Color(255,95,103,121),1.f);
+                graphics.DrawRectangle(&border,card);
+            }
         }
         EndPaint(window,&ps);return 0;
     }
@@ -23,18 +35,19 @@ static LRESULT CALLBACK thumbnail_proc(HWND window,UINT msg,WPARAM wp,LPARAM lp)
         POINT pt;GetCursorPos(&pt);
         if(DragDetect(window,pt)){
             KillTimer(window,1);
-            auto pidl=ILCreateFromPathW(drag_path.c_str());
-            if(pidl){
-                com_ptr<IShellFolder> folder;PCUITEMID_CHILD item{};
-                if(SUCCEEDED(SHBindToParent(pidl,IID_PPV_ARGS(folder.put()),&item))){
-                    com_ptr<IDataObject> data;
-                    if(SUCCEEDED(folder->GetUIObjectOf(window,1,&item,IID_IDataObject,nullptr,data.put_void()))){
-                        DWORD result{};
-                        SHDoDragDrop(window,data.get(),nullptr,DROPEFFECT_COPY,&result);
-                    }
+            std::vector<PCIDLIST_ABSOLUTE> items; std::vector<PIDLIST_ABSOLUTE> owned;
+            for(const auto& path:drag_paths)
+                if(auto id=ILCreateFromPathW(path.c_str())) { items.push_back(id); owned.push_back(id); }
+            if(!items.empty()){
+                com_ptr<IShellItemArray> selection;
+                com_ptr<IDataObject> data;
+                if(SUCCEEDED(SHCreateShellItemArrayFromIDLists(UINT(items.size()),items.data(),selection.put())) &&
+                   SUCCEEDED(selection->BindToHandler(nullptr,BHID_DataObject,IID_PPV_ARGS(data.put())))){
+                    DWORD result{};
+                    SHDoDragDrop(window,data.get(),nullptr,DROPEFFECT_COPY,&result);
                 }
-                ILFree(pidl);
             }
+            for(auto item:owned) ILFree(item);
             DestroyWindow(window);
         }
         return 0;
@@ -45,7 +58,20 @@ static LRESULT CALLBACK thumbnail_proc(HWND window,UINT msg,WPARAM wp,LPARAM lp)
 static int show_thumbnail(const wchar_t* path){
     Gdiplus::Image image(path);
     if(image.GetLastStatus()!=Gdiplus::Ok||!image.GetWidth()||!image.GetHeight())return 2;
-    drag_path=path;thumbnail=&image;
+    thumbnail=&image;
+    std::vector<wchar_t> raw(GetEnvironmentVariableW(L"PCS_FILES",nullptr,0));
+    if(!raw.empty() && GetEnvironmentVariableW(L"PCS_FILES",raw.data(),DWORD(raw.size()))){
+        JsonArray files{nullptr};
+        if(JsonArray::TryParse(raw.data(),files)){
+            for(auto entry:files){
+                if(entry.ValueType()!=JsonValueType::String) continue;
+                fs::path file(entry.GetString().c_str());
+                std::error_code ec;
+                if(fs::is_regular_file(file,ec)) drag_paths.push_back(file);
+            }
+        }
+    }
+    if(drag_paths.empty()) drag_paths.emplace_back(path);
     WNDCLASSW wc{};wc.hInstance=GetModuleHandleW(nullptr);wc.lpfnWndProc=thumbnail_proc;
     wc.lpszClassName=L"PCSExport";wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32649));
     if(!RegisterClassW(&wc))return 2;

@@ -323,6 +323,22 @@ impl eframe::App for PhotocraftApp {
     /// Drain the platform's tablet reader (WinTab, Wayland) before the frame's input is processed.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let frame_start = gpu_canvas::now_ms();
+        // The dock restores its own focus at the end of a pass. Give the live
+        // prompt keyboard ownership before the canvas shortcuts are routed.
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            let id = egui::Id::unique("station.image-tools.prompt");
+            let pass = ctx.cumulative_pass_nr();
+            let active = ctx.data_mut(|d| {
+                if d.get_temp::<u64>(id.with("pass")).is_none_or(|last| last + 1 < pass) {
+                    d.remove::<bool>(id.with("active"));
+                }
+                d.get_temp::<bool>(id.with("active")).unwrap_or(false)
+            });
+            if active && !self.dialog_open() && !ctx.any_popup_open() {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+        }
         #[cfg(any(target_os = "macos", windows))]
         if let Some(input) = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique("station.font-search.focus")))
             && ctx.memory(|m| m.has_focus(input))

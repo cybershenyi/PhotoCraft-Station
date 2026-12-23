@@ -54,6 +54,11 @@ final class Radio: NSObject, WKNavigationDelegate {
     var pending = true
     var firstTrack:Int?
     var preferred:String?
+    private var mode = "repeat"
+    func setOrder(_ order:Int) {
+        mode = order == 1 ? "one" : (order == 2 ? "shuffle" : "repeat")
+        if ready { run("window.patchyMode='\(mode)'") }
+    }
     var ready=false
     var attempts = 0
     var names = [String]()
@@ -66,7 +71,7 @@ final class Radio: NSObject, WKNavigationDelegate {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.mediaTypesRequiringUserActionForPlayback = []
-        config.userContentController.addUserScript(WKUserScript(source:"window.patchyGain=\(gain);window.patchyMode='sequence';"+script,injectionTime:.atDocumentStart,forMainFrameOnly:true))
+        config.userContentController.addUserScript(WKUserScript(source:"window.patchyGain=\(gain);window.patchyMode='repeat';"+script,injectionTime:.atDocumentStart,forMainFrameOnly:true))
         let rect = NSRect(x:0,y:0,width:440,height:430)
         view = WKWebView(frame:rect, configuration:config)
         host = NSWindow(contentRect:rect,styleMask:.borderless,backing:.buffered,defer:false)
@@ -94,6 +99,7 @@ final class Radio: NSObject, WKNavigationDelegate {
             self.attempts=0
             if !self.ready {
                 self.ready = true
+                self.run("window.patchyMode='\(self.mode)'")
                 if self.pending {
                     let target = self.preferred.flatMap { tracks.firstIndex(of:$0) } ?? self.firstTrack ?? 0
                     let index = tracks.indices.contains(target) ? target : 0
@@ -113,6 +119,7 @@ final class Radio: NSObject, WKNavigationDelegate {
     }
     func run(_ code:String) {view.evaluateJavaScript(code,completionHandler:nil)}
     func command(_ value:[String:Any]){
+        if let order=value["order"] as? Int { setOrder(order) }
         if !ready {
             if let n=value["track"] as? Int { firstTrack=n; preferred=nil; pending=true }
             if let play=value["play"] as? Bool { pending=play }
@@ -153,6 +160,7 @@ DispatchQueue.global(qos:.userInitiated).async {
         DispatchQueue.main.async {
             if value["radio"] as? Bool == true {
                 radio = Radio(gain:value["gain"] as? Double ?? 0.38)
+                radio?.setOrder(value["order"] as? Int ?? 0)
                 radio?.pending = value["play"] as? Bool ?? true
                 radio?.firstTrack = value["track"] as? Int
                 radio?.preferred = value["title"] as? String

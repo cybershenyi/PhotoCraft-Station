@@ -165,6 +165,9 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// ([`families_key`](crate::type_tool::families_key)). Every other panel shows only what every version holds.
 pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
     match id {
+        // A raw egui editor in the dock flyout needs live keyboard and IME passes.
+        "studioImage" if app.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique("station.image-tools.prompt").with("active")).unwrap_or(false)) =>
+            version(app, app.ctx().cumulative_pass_nr()),
         "navigator" => version(app, (view(app), adjustment_preview(app))),
         "layers" => {
             let filter_pick = app.session.active().and_then(|st| app.smart_filter_picks.get(&st.doc.id).copied());

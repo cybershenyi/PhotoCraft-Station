@@ -614,6 +614,10 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
                         let (mut list,mut thumb)=ui.ctx().data(|d|d.get_temp::<(bool,f32)>(key)).unwrap_or((false,110.));
                         ui.horizontal_wrapped(|ui|{
                             ui.heading(if folder {"文件夹"}else{crate::i18n::station("最近项目")});
+                            if !folder && ui.add_enabled(!recent.is_empty(), Button::new(crate::i18n::station("清空")))
+                                .on_hover_text(crate::i18n::station("仅清空最近项目，不删除文件")).clicked() {
+                                recent_action = Some(craft::ui::shell::StartAction::ClearRecent);
+                            }
                             ui.selectable_value(&mut list,false,crate::i18n::station("网格"));
                             ui.selectable_value(&mut list,true,crate::i18n::station("列表"));
                             if !list {ui.menu_button("视图设置",|ui|{ui.add(egui::Slider::new(&mut thumb,60.0..=200.0).text(crate::i18n::station("缩略图")));});}

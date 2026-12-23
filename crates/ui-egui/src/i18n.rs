@@ -573,6 +573,11 @@ pub(crate) fn station(text:&str)->&str{
     let key=lang.code();
     if key=="zh-hans" {return text;}
     match text {
+        "单曲循环"=>"Repeat one",
+        "清空"=>"Clear",
+        "仅清空最近项目，不删除文件"=>"Clear recent items without deleting files",
+        "列表循环"=>"Repeat all",
+        "随机播放"=>"Shuffle",
         "火山方舟 Agent Plan"=>"Volcengine Ark Agent Plan",
         "百炼 Token Plan"=>"Model Studio Token Plan",
         "请用套餐专属密钥，仅限套餐允许的交互使用"=>"Use your plan’s dedicated API key only for interactions covered by the plan.",

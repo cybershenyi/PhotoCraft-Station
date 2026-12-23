@@ -177,6 +177,7 @@ pub(super) struct Desk {
     zoom: Option<PreviewImage>,
     mode: usize,
     prompt: String,
+    prompt_edit_frame: Option<u64>,
     studio_prompt: String,
     studio_models: [Vec<String>; 8],
     studio_quantity: u8,
