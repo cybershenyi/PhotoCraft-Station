@@ -1,6 +1,6 @@
 # PhotoCraft Station 更新日志
 
-## 0.24.6.4 · macOS
+## 0.24.6.4 · macOS 和 Windows
 
 ### 从排字到交付，少点几次鼠标
 
