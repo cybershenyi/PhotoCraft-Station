@@ -1,29 +1,54 @@
-<img src="assets/app-icon/studio-fox.png" width="96" alt="蓝底白狐">
+<p align="center"><img src="assets/app-icon/studio-fox.png" width="104" alt="PhotoCraft Station 白狐图标"></p>
+<h1 align="center">PhotoCraft Station</h1>
+<p align="center">PhotoCraft Station 是我基于 ArtCraft 的 <a href="https://github.com/storytold/photocraft">PhotoCraft</a> 改进的开源图像编辑器。<br>由我独立维护，支持 <strong>Windows 和 macOS</strong>。</p>
+<p align="center"><a href="https://github.com/cybershenyi/PhotoCraft-Station/releases/download/studio-v0.24.6.4/PhotoCraft-Station-0.24.6.4-macOS-arm64.dmg"><strong>下载 Mac 版（Apple 芯片）</strong></a>　 · 　<a href="https://github.com/cybershenyi/PhotoCraft-Station/releases/download/studio-v0.24.6.4/PhotoCraft-Station-0.24.6.4-windows-x64.zip"><strong>下载 Windows 版（x64）</strong></a>　 · 　<a href="https://github.com/cybershenyi/PhotoCraft-Station/releases">更新日志</a></p>
 
-# PhotoCraft Station
+我在 PhotoCraft 原版基础上做了 **数十项改进**，解决了不少修图时反复碰到的痛点，也加了不少我自己用着特别爽的功能。很多优化藏在操作细节里，有些功能则有了它的名字，比如「AI发牌手」「大爆炸」和 一步（OneStep）（大量灵感来源于 SmartisanOS）。
 
-我把 AI 发牌手、一步（OneStep）、快速导出等常用功能移植到以 Rust 开发的 PhotoCraft 上，让大家在不同的技术底座上沿用熟悉的 PSD 修图工作流。
+## 工作区与图层
 
-[下载最新版](https://github.com/cybershenyi/PhotoCraft-Station/releases/latest) · [更新日志](RELEASE-HISTORY.md) · [StationBench](https://github.com/cybershenyi/StationBench)
+- **一步（OneStep）**　缩略图切换文档、跨文档复制图层，支持左侧、右侧或底部停靠。
+- **图钉**　置顶参考图，支持粘贴、拖入和独立旋转。
+- **图层管理**　跨组移动图层，批量调整不透明度、删除图层或复制为 SVG。
 
-## 从一张 PSD 到交付
+## 文字与排版
 
-我经常需要在同一张照片上试几种修法，再把选好的版本交付出去。PhotoCraft Station 把选区、模型对比、分层修改和导出放在同一个工作区里。
+- **字体搜索与预览**　优先显示中文字体名，支持自定义联想关键词。鼠标划过候选字体，即可在画布上预览字形和字重。
+- **局部文字编辑**　在画布上拖选部分文字，单独修改字体、字号和颜色。跨文字图层复制时保留分段样式。
+- **字符样式**　支持上标、下标和文字抗锯齿设置，输入或粘贴星号时自动转为上标。
+- **字距与行距**　可调节字距和中西文间距，行距可设为自动或固定值。
+- **段落对齐**　支持左对齐、居中和右对齐。
+- **文本框尺寸**　支持自动宽度、自动高度和固定尺寸。自动高度模式下，文字按固定宽度换行，文本框随内容增高。
 
-1. **找图和切图**　从欢迎页打开最近项目，把常用目录固定在文件夹栏。打开多份文档时，点左侧「一步」里的缩略图就能切换。最近保存的 PSD 在左侧工具栏底部。
-2. **圈出要改的地方**　滚轮缩放，中键拖动画布。比如要清理背景杂物，可以先框住杂物，再打开「AI发牌手」，选好模型，输入“去掉选区内的杂物，保留墙面的纹理和光影”。
-3. **对比不同模型的结果**　多个模型共用提示词和参考图，结果分别放在独立图层。切换图层可见性，挑出合适的版本。想换个范围时，直接回画布重画选区，完成后已打开的发牌手会回到前台。
-4. **保存和交付**　先在「交付设置」里选好导出和归档目录。想继续修图就按 **F12** 快速导出，确认完成后按 **F10** 保存、导出并关闭。只想交付某个图层时，点图层筛选行右侧的导出按钮。
+## AI 修图与文字识别
 
-> 使用在线 AI 前，请在 API 配置里确认服务商和模型。提交时，输入图像、参考图和提示词会发送给所选服务商。选区扩展和周围像素设置会影响发送范围。涉及客户照片时，请先核对预览和授权。各服务商可能单独计费。
+- **AI 发牌手**　多个模型共用提示词和参考图，生成结果分别放入独立图层。
+- **AI 创作台**　多模型生成、候选图管理和批量置入。
+- **局部修图**　支持多模型局部编辑，可设置选区扩展和周围像素的参考范围，调节边缘融合与深度融合。
+- **大爆炸**　识别并复制图片中的文字，支持原位重绘。
+
+## 导出与交付
+
+- **快速导出**　按 F12 导出成片，可直接从浮窗拖出。
+- **多画板导出**　支持逐页批量导出和按画板边界单页裁切。
+- **审稿水印**　自定义水印颜色，支持导入和导出水印样式。
+- **自动归档**　F10 保存、导出并关闭文档，支持按月份和日期归档 PSD。
+
+## 快捷键与自动化
+
+- **Photoshop 快捷键与动作**　导入 .kys 快捷键和 .atn 动作文件，播放前可检查不支持的步骤。
+- **批量命名**　根据 OCR 识别结果批量命名文档，支持修改前预览。
+
+## 使用前的小提醒
+
+- **处理重要 PSD**　建议保留原件，用副本检查字体、智能对象和滤镜效果。
+- **使用在线 AI**　在「API 配置」中选择服务商和模型。提交前请核对图像范围，输入图像、参考图和提示词会发送给所选服务商。处理客户照片前请确认授权，服务商可能另行计费。
 
 ## 致谢与许可
 
-感谢 [PhotoCraft](https://github.com/storytold/photocraft) 和 [Patchy](https://github.com/SethRobinson/Patchy) 的作者与贡献者。两个 Station 项目有各自的底层实现，PSD 兼容性和部分工具的表现也会有差异。处理重要文件时，建议保留原件，用副本检查文字、智能对象和滤镜效果。
+感谢上游作者和所有贡献者。
 
-[上游项目介绍与构建说明](README.upstream.md)
-
-本项目基于 ArtCraft 的 PhotoCraft 开发，保留上游作者署名和 [MIT](LICENSE-MIT) / [Apache-2.0](LICENSE-APACHE) 许可。图标及第三方素材遵循各自许可。
+[MIT](LICENSE-MIT) · [Apache-2.0](LICENSE-APACHE)　图标及第三方素材遵循各自许可。
 
 ## 另一个项目
 
