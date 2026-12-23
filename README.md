@@ -25,6 +25,6 @@
 
 本项目基于 ArtCraft 的 PhotoCraft 开发，保留上游作者署名和 [MIT](LICENSE-MIT) / [Apache-2.0](LICENSE-APACHE) 许可。图标及第三方素材遵循各自许可。
 
-## 相同的常用功能，不同的技术底座
+## 另一个项目
 
 我还维护着另一款开源修图工具 [Patchy Station](https://github.com/cybershenyi/Patchy-Station)，基于 Patchy（C++ / Qt） 开发。两边都有「一步」「大爆炸」「AI 发牌手」和快速导出，常用的修图流程可以沿用。两个项目由我同步维护，感兴趣的话，欢迎[下载体验](https://github.com/cybershenyi/Patchy-Station/releases/latest)。
