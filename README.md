@@ -17,35 +17,6 @@ PhotoCraft Station 是 Patchy Station 的姊妹项目。我把 AI 发牌手、�
 
 > 使用在线 AI 前，请在 API 配置里确认服务商和模型。提交时，输入图像、参考图和提示词会发送给所选服务商。选区扩展和周围像素设置会影响发送范围。涉及客户照片时，请先核对预览和授权。各服务商可能单独计费。
 
-## 0.24.6.4 · macOS 和 Windows
-
-[查看本版完整更新日志](docs/releases/studio-v0.24.6.4-zh-CN.md)
-
-支持复制所选图层为 SVG、跨组调整图层顺序和批量拖出近期导出的图片。优化裁切框、中文字体和 AI 发牌手。 [Windows x64 下载](https://github.com/cybershenyi/PhotoCraft-Station/releases/tag/studio-v0.24.6.4)
-
-## 0.3.0 · 蓝底白狐
-
-PhotoCraft Studio 从这一版起更名为 **PhotoCraft Station**，启用蓝底白狐图标。
-
-- **工作区**　欢迎页保留文档标签，右上角可以调整缩放、主题和语言，查看暂存盘可用空间。右键点击顶部常用工具可切换为「仅显示图标」。
-- **文字**　编辑文字时切换对齐方式，再输入数字仍会写进文本。要给文档改名，点标签内的铅笔。
-- **审稿**　画布右上角可以切换对比视图。发送预览前，可从顶部工具栏调整审稿水印或压缩局部画质。
-
-## 安装与平台差异
-
-| 平台 | 安装方式 | API 密钥 |
-| --- | --- | --- |
-| macOS 15 及以上 · Apple Silicon | 打开 DMG，将应用拖到“应用程序” | 可选择保存到系统钥匙串 |
-| Windows x64 | 完整解压 ZIP，保留同级辅助程序，运行 `photocraft.exe` | 仅当前会话有效 |
-
-若提示缺少 VCRUNTIME140.dll，请安装 [Microsoft Visual C++ x64 运行库](https://aka.ms/vs/17/release/vc_redist.x64.exe)。
-
-文字识别使用系统服务。Windows 需要安装对应语言的 OCR 组件，识别结果暂不匹配字体。内嵌网易云电台仅在 macOS 提供，Windows 支持本地音乐与 HTTPS 音频直链。
-
-## 从源码构建
-
-构建需要仓库指定的 Rust 工具链。将 [craft-i18n](https://github.com/storytold/craft-i18n) 检出到 craft-i18n.rev 指定的提交，把 CRAFT_I18N_DIR 指向检出目录。在 macOS 上使用 Xcode 和 tools/pcstudio/build-mac.sh，在 Windows 上使用带 Windows SDK 的 x64 Native Tools 命令提示符运行 tools\pcstudio\build-windows.cmd。
-
 ## 致谢与许可
 
 感谢 [PhotoCraft](https://github.com/storytold/photocraft) 和 [Patchy](https://github.com/SethRobinson/Patchy) 的作者与贡献者。两个 Station 项目有各自的底层实现，PSD 兼容性和部分工具的表现也会有差异。处理重要文件时，建议保留原件，用副本检查文字、智能对象和滤镜效果。
