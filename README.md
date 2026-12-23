@@ -5,6 +5,8 @@
 
 我在 PhotoCraft 原版基础上做了 **数十项改进**，解决了不少修图时反复碰到的痛点，也加了不少我自己用着特别爽的功能。很多优化藏在操作细节里，有些功能则有了它的名字，比如「AI发牌手」「大爆炸」和 一步（OneStep）（大量灵感来源于 SmartisanOS）。
 
+![PhotoCraft Station 工作区、AI 图像工具与 AI 发牌手](docs/images/station-workspace.png)
+
 ## 工作区与图层
 
 - **一步（OneStep）**　缩略图切换文档、跨文档复制图层，支持左侧、右侧或底部停靠。
