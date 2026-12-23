@@ -2,9 +2,9 @@
 
 # PhotoCraft Station
 
-PhotoCraft Station 是 Patchy Station 的姊妹项目。我把 AI 发牌手、一步（OneStep）、快速导出等常用功能移植到以 Rust 开发的 PhotoCraft 上，让大家在不同的技术底座上沿用熟悉的 PSD 修图工作流。
+我把 AI 发牌手、一步（OneStep）、快速导出等常用功能移植到以 Rust 开发的 PhotoCraft 上，让大家在不同的技术底座上沿用熟悉的 PSD 修图工作流。
 
-[下载最新版](https://github.com/cybershenyi/PhotoCraft-Station/releases/latest) · [更新日志](RELEASE-HISTORY.md) · [Patchy Station](https://github.com/cybershenyi/Patchy-Station) · [StationBench](https://github.com/cybershenyi/StationBench)
+[下载最新版](https://github.com/cybershenyi/PhotoCraft-Station/releases/latest) · [更新日志](RELEASE-HISTORY.md) · [StationBench](https://github.com/cybershenyi/StationBench)
 
 ## 从一张 PSD 到交付
 
@@ -24,3 +24,7 @@ PhotoCraft Station 是 Patchy Station 的姊妹项目。我把 AI 发牌手、�
 [上游项目介绍与构建说明](README.upstream.md)
 
 本项目基于 ArtCraft 的 PhotoCraft 开发，保留上游作者署名和 [MIT](LICENSE-MIT) / [Apache-2.0](LICENSE-APACHE) 许可。图标及第三方素材遵循各自许可。
+
+## 相同的常用功能，不同的技术底座
+
+我还维护着另一款开源修图工具 [Patchy Station](https://github.com/cybershenyi/Patchy-Station)，基于 Patchy（C++ / Qt） 开发。两边都有「一步」「大爆炸」「AI 发牌手」和快速导出，常用的修图流程可以沿用。
