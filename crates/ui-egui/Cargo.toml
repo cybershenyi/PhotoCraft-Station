@@ -68,6 +68,7 @@ craft = { workspace = true, features = ["dialogs", "update", "automation-agents"
 rayon = { workspace = true }
 # Safe native UI-language APIs (Windows/macOS); no subprocess or web dependency.
 sys-locale = "=0.3.2"
+arboard = "3.7"
 
 # Installed RAM for the GPU memory budget (`gpu_canvas::physical_memory`) and the user's decimal
 # symbol (`i18n::decimal_separator`, a registry read): the safe binding the desktop app already
@@ -87,7 +88,6 @@ sysinfo = { version = "=0.39.6", default-features = false, features = ["system"]
 core-graphics = "=0.23.2"
 rfd = { workspace = true }
 security-framework = "3.7"
-arboard = "3.7"
 ureq = "3.5"
 image = { workspace = true, features = ["webp","png","jpeg"] }
 
