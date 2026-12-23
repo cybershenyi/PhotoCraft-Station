@@ -19,6 +19,8 @@ PhotoCraft Station 是 Patchy Station 的姊妹项目。我把 AI 发牌手、�
 
 ## 0.24.6.4 · macOS 和 Windows
 
+[查看本版完整更新日志](docs/releases/studio-v0.24.6.4-zh-CN.md)
+
 支持复制所选图层为 SVG、跨组调整图层顺序和批量拖出近期导出的图片。优化裁切框、中文字体和 AI 发牌手。 [Windows x64 下载](https://github.com/cybershenyi/PhotoCraft-Station/releases/tag/studio-v0.24.6.4)
 
 ## 0.3.0 · 蓝底白狐
