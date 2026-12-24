@@ -415,12 +415,14 @@ pub(crate) fn set_special(app: &mut PhotocraftApp, id: &str, open: bool) {
             }
         }
     } else if id=="studioCreate" || id=="studioAccounts" {
+        app.delivery.creator_position.closing = !open && app.delivery.creator_open;
         app.delivery.creator_open=open;
         app.delivery.accounts_open=open && id=="studioAccounts";
     } else if id == "studioLocal" {
         app.delivery.local_open = open;
         app.delivery.surfaces.reset_quality();
     } else if id=="studioDeal" {
+        app.delivery.dealer_position.closing = !open && app.delivery.dealer_open;
         app.delivery.dealer_open = open;
     }
     app.ctx().request_repaint();
@@ -428,6 +430,9 @@ pub(crate) fn set_special(app: &mut PhotocraftApp, id: &str, open: bool) {
 // Never serialized. Keep separate positions for the two native windows.
 #[derive(Default)]
 struct ToolPosition {
+    // A toolbar toggle runs in the root viewport. Give the child one last
+    // frame to read its native position, just like a title-bar close.
+    closing: bool,
     initial: Option<egui::Pos2>,
     moved: Option<egui::Pos2>,
 }
@@ -608,8 +613,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let words_open = app.delivery.words_open;
     ocr::warm(app, ctx, words_open);
     if words_open { words_window(app,ctx); }
-    if app.delivery.creator_open {desk.creator_window(app,ctx);} else { app.delivery.creator_position.initial = None; }
-    if app.delivery.dealer_open { desk.dealer_window(app, ctx); } else { app.delivery.dealer_position.initial = None; app.delivery.dealer_size = None; app.delivery.dealer_selection = Default::default(); desk.dealer_accounts = false; }
+    if app.delivery.creator_open || std::mem::take(&mut app.delivery.creator_position.closing) {desk.creator_window(app,ctx);} else { app.delivery.creator_position.initial = None; }
+    if app.delivery.dealer_open || std::mem::take(&mut app.delivery.dealer_position.closing) { desk.dealer_window(app, ctx); } else { app.delivery.dealer_position.initial = None; app.delivery.dealer_size = None; app.delivery.dealer_selection = Default::default(); desk.dealer_accounts = false; }
     desk.preview_windows(app, ctx);
     app.delivery.desk = desk;
     let mut what = std::mem::take(&mut app.delivery.mix).then_some(4);

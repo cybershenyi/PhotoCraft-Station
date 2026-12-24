@@ -558,6 +558,12 @@ impl Desk {
         let shown=ctx.try_show_viewport_immediate(id,builder,|ui,class|{
             if class==egui::ViewportClass::EmbeddedWindow{embedded=true;return;}
             app.delivery.creator_position.observe(ui);
+            if !app.delivery.creator_open {
+                self.hide_secret();
+                app.delivery.creator_position.initial = None;
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+                return;
+            }
             if close_requested(ui) {
                 self.hide_secret();
                 app.delivery.creator_open = false;
@@ -844,6 +850,12 @@ impl Desk {
         let shown=ctx.try_show_viewport_immediate(id,builder,|ui,class| {
             if class==egui::ViewportClass::EmbeddedWindow { embedded=true; return; }
             app.delivery.dealer_position.observe(ui);
+            if !app.delivery.dealer_open {
+                self.hide_secret();
+                app.delivery.dealer_position.initial = None;
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+                return;
+            }
             if resize {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
             }
