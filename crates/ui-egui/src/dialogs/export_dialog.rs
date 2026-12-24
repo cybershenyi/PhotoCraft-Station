@@ -29,6 +29,10 @@ use crate::{ExportSettings, PhotocraftApp};
 
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) mod studio;
+#[cfg(any(target_os = "macos", windows))]
+mod pdf_pages;
+#[cfg(any(target_os = "macos", windows))]
+use pdf_pages::{PdfPages, page_document, visible_pages};
 const FORMATS: [(&str, &str); 7] = [("png", "PNG"), ("jpg", "JPG"), ("webp", "WebP"), ("tif", "TIFF"), ("tga", "TGA"), ("ico", "ICO"), ("jxl", "JPEG XL")];
 
 /// The command id Export As records its automation step under (#7207) and replays from.
@@ -199,6 +203,8 @@ pub(crate) struct ExportOpen {
     pub(crate) dialog: DialogId,
     /// The layers Layer › Export As exports; empty for the whole document, several for one file each.
     pub(crate) layers: Vec<LayerId>,
+    #[cfg(any(target_os = "macos", windows))]
+    pdf: Option<PdfPages>,
     /// The size of the source the dialog fits its size to: the document, or the first layer.
     source: PixelSize,
     /// The preview's texture; the dialog's state holds only its id, so it lives as long as the dialog.
@@ -267,6 +273,25 @@ fn stem_of(name: &str) -> String {
 pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let st = app.session.active().ok_or("no document")?;
     let (stem, size) = (stem_of(&st.doc.name), st.doc.size);
+    #[cfg(any(target_os = "macos", windows))]
+    if (st.doc.name.to_ascii_lowercase().ends_with(".pdf")
+        || st.path.as_deref().is_some_and(|path| path.to_ascii_lowercase().ends_with(".pdf")))
+        && let Some(boards) = visible_pages(&st.doc)?
+    {
+        let &(number, id) = boards.iter().find(|(_, id)| Some(*id) == st.active_layer).unwrap_or(&boards[0]);
+        let preview = page_document(&st.doc, id)?;
+        let size = PixelSize::new(preview.size.width, preview.size.height);
+        let count = boards.len();
+        let title = if crate::i18n::current().code().starts_with("zh") {
+            format!("逐页导出 · 共 {count} 页 · 预览第 {number} 页")
+        } else {
+            format!("Export {count} pages separately · Preview page {number}")
+        };
+        let batch = PdfPages { source: st.doc.clone(), boards, preview };
+        let dialog = open_sized(app, export_name(&stem), Some(title), size, Vec::new())?;
+        if let Some(open) = &mut app.export_open { open.pdf = Some(batch); }
+        return Ok(dialog);
+    }
     open_sized(app, stem, None, PixelSize::new(size.width, size.height), Vec::new())
 }
 
@@ -313,6 +338,8 @@ fn open_sized(app: &mut PhotocraftApp, stem: String, title: Option<String>, sour
         #[cfg(test)]
         dialog: id,
         layers,
+        #[cfg(any(target_os = "macos", windows))]
+        pdf: None,
         source,
         texture: None,
         picking: false,
@@ -328,8 +355,11 @@ pub fn open_layer(app: &mut PhotocraftApp, layer: LayerId) -> Result<DialogId, S
     let ldoc = photocraft_engine::layer_menu_cmds::layer_document(&st.doc, layer).map_err(|e| e.to_string())?;
     // The size fields follow the layer's trimmed size, so the dialog shows and edits the size
     // the layer exports at.
-    let template = "Export As: {name}";
-    let title = crate::i18n::fmt(tl!(template), &[("name", &ldoc.name)]);
+    let title = if crate::i18n::current().code().starts_with("zh") {
+        format!("导出为 · {}", ldoc.name)
+    } else {
+        crate::i18n::fmt(tl!("Export As: {name}"), &[("name", &ldoc.name)])
+    };
     open_sized(app, stem_of(&ldoc.name), Some(title), PixelSize::new(ldoc.size.width, ldoc.size.height), vec![layer])
 }
 
@@ -943,7 +973,8 @@ fn drive(app: &mut PhotocraftApp, ctx: &egui::Context, open: &mut ExportOpen) ->
             let name=match name.rsplit_once('.') {Some((n,e)) if e.eq_ignore_ascii_case(ext)=>n,_=>name};
             if let Some(dlg)=app.framework.dialogs.get_mut::<HostedExportAs>(){
                 if folder.is_absolute() && folder.is_dir() && !name.is_empty() && !name.contains(['/',':','\\']) && !matches!(name,"."|".."){
-                    let path=unused_export_path(folder,name,ext,|_|false);
+                    let path = if open.pdf.is_some() { folder.join(format!("{name}.{ext}")) }
+                        else { unused_export_path(folder,name,ext,|_|false) };
                     dlg.answer_path(request.key,path);
                 }else{
                     dlg.cancel_requests();
@@ -1038,6 +1069,8 @@ fn store_preset(app: &mut PhotocraftApp, source: PixelSize, event: NamedPresetEv
 fn start_preview(app: &PhotocraftApp, open: &ExportOpen, request: PreviewRequest<ExportOptions>) -> Option<PreviewWork> {
     let st = app.session.active()?;
     let doc = st.doc.clone();
+    #[cfg(any(target_os = "macos", windows))]
+    let doc = open.pdf.as_ref().map_or(doc, |batch| batch.preview.clone());
     let mut settings = settings_from(&request.options, open.source);
     // The preview of several layers shows the first.
     if let Some(layer) = open.layers.first() {
@@ -1047,6 +1080,8 @@ fn start_preview(app: &PhotocraftApp, open: &ExportOpen, request: PreviewRequest
     let signature = format!("{}:{}", Value::Object(settings.clone()), profile.content_hash());
     let layer = open.layers.first().map(|layer| layer.0);
     let key = egui::Id::unique(("export-preview", doc.id.0, st.revision, layer, crate::scratch_reads::generation()));
+    #[cfg(any(target_os = "macos", windows))]
+    let key = if open.pdf.is_some() { key.with(("pdf-page", &doc.name, doc.size.width, doc.size.height)) } else { key };
     Some(PreviewWork { revision: request.revision, settings, signature, key, doc, profile, answered: None })
 }
 
@@ -1132,7 +1167,13 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, open: &ExportOpen, resul
     let path = result.path.to_string_lossy().into_owned();
     let mut f = settings_from(&result.options, open.source);
     let rows = result.options.scale_rows();
-    let exported = if open.layers.len() > 1 {
+    #[cfg(any(target_os = "macos", windows))]
+    let pages = open.pdf.as_ref().map(|batch| batch.write(app, &f, &rows, &result.path)).transpose()?;
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let pages: Option<Value> = None;
+    let exported = if let Some(files) = pages {
+        files
+    } else if open.layers.len() > 1 {
         export_layers(app, &f, &open.layers, &path)?
     } else {
         if let Some(layer) = open.layers.first() {

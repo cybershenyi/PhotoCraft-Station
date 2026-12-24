@@ -9,7 +9,7 @@ use crate::PhotocraftApp;
 use crate::state::Tool;
 
 pub(crate) fn harness() -> Harness<'static, Box<PhotocraftApp>> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
+    let mut h = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 200, "height": 200})).unwrap();

@@ -263,8 +263,6 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     #[cfg(any(target_os = "macos", windows))]
     floating("studioAccounts", || crate::i18n::station("API 控制台").into(), "adjustments", [788., 545.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioAccounts")),
     #[cfg(any(target_os = "macos", windows))]
-    floating("studioUltimate", || crate::i18n::station("究极大爆炸").into(), "text_cursor", [280., 120.], |_, _| {}),
-    #[cfg(any(target_os = "macos", windows))]
     floating("studioWords", || crate::i18n::station("大爆炸").into(), "text_cursor", [480., 550.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioWords")),
     #[cfg(any(target_os = "macos", windows))]
     floating("studioTidy", || "整理图层".into(), "layers", [416., 510.], |app, ui| crate::export_dialog::studio::panel(app, ui, "studioTidy")),

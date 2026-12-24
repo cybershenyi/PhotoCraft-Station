@@ -6,63 +6,175 @@ import NaturalLanguage
 import CoreText
 import CryptoKit
 
-// Only the original file's fingerprint selects a profile. No OCR text is stored in the index.
+// Exact matches use the file fingerprint. Layout matches are labelled as guesses. No OCR text is stored in the index.
 struct TrainedField: Decodable {
     let x, y, w, h: CGFloat
     let font, color, defaultAlign: String?
+    let kind: String?
     var rect: CGRect { CGRect(x:x,y:y,width:w,height:h) }
 }
-func localFields(_ image: CGImage?) -> [TrainedField] {
-    guard let image=image, let path=ProcessInfo.processInfo.environment["PCS_OCR_ORIGINAL"] else {return []}
-    let url=URL(fileURLWithPath:path)
-    guard let attrs=try? url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey]),
-          attrs.isRegularFile==true, let size=attrs.fileSize, size<64*1024*1024,
-          let source=CGImageSourceCreateWithURL(url as CFURL,nil),
-          let info=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
-          info[kCGImagePropertyPixelWidth] as? Int == image.width,
-          info[kCGImagePropertyPixelHeight] as? Int == image.height,
-          let raw=try? Data(contentsOf:url,options:.mappedIfSafe) else {return []}
-    let key=SHA256.hash(data:raw).map{String(format:"%02x",$0)}.joined()
-    let index=URL(fileURLWithPath:CommandLine.arguments[0]).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/bigbang-fields.json")
-    guard let bytes=try? Data(contentsOf:index),let table=try? JSONSerialization.jsonObject(with:bytes) as? [String:Any],let row=table[key] as? [[String:Any]] else {return []}
-    return row.compactMap { dict in
-        guard let data=try? JSONSerialization.data(withJSONObject:dict) else{return nil}
-        return try? JSONDecoder().decode(TrainedField.self,from:data)
-    }
-}
-func trainedMatch(_ base: Match?, _ fields:[TrainedField], _ image: CGImage?, _ box:CGRect) -> Match? {
-    guard let image=image,!fields.isEmpty else{return base}
+let geometry = (ProcessInfo.processInfo.environment["PCS_OCR_GEOMETRY"] ?? "").split(separator:",").compactMap {Int($0)}
+let ox = CGFloat(geometry.count == 4 ? geometry[0] : 0)
+let oy = CGFloat(geometry.count == 4 ? geometry[1] : 0)
+var sourceLabel = "本机拟合"
+func inputBox(_ image:CGImage,_ box:CGRect)->CGRect {
     let iw=CGFloat(image.width),ih=CGFloat(image.height)
-    let b=CGRect(x:box.minX*iw,y:(1-box.maxY)*ih,width:box.width*iw,height:box.height*ih)
+    return CGRect(x:ox+box.minX*iw,y:oy+(1-box.maxY)*ih,width:box.width*iw,height:box.height*ih)
+}
+// Same pixel centres as readPsdTrainingKey in Pitu. Downsampling the entire
+// image with an interpolating filter changes the fingerprint at every edge.
+func pixelProfile(_ image:CGImage, _ regions:[String:[TrainedField]]) -> [TrainedField] {
+    let w=image.width, h=image.height, prefix="\(image.width)x\(image.height):"
+    guard regions.keys.contains(where:{$0.hasPrefix(prefix)}), w>0, h>0, w<=20_000_000/h,
+          let space=CGColorSpace(name:CGColorSpace.sRGB),
+          let ctx=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,space:space,
+                            bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+          let pixels=ctx.data?.assumingMemoryBound(to:UInt8.self) else{return []}
+    ctx.setBlendMode(.copy)
+    ctx.draw(image,in:CGRect(x:0,y:0,width:w,height:h))
+    var samples=[UInt8]()
+    samples.reserveCapacity(96*96*4)
+    for y in 0..<96 {
+        let row=((2*y+1)*h/192)*w
+        for x in 0..<96 {
+            let offset=(row+(2*x+1)*w/192)*4
+            let alpha=Int(pixels[offset+3])
+            for c in 0..<3 {
+                let n=Int(pixels[offset+c])
+                samples.append(UInt8(clamping:alpha==0 ? 0 : (n*255+alpha/2)/alpha))
+            }
+            samples.append(UInt8(alpha))
+        }
+    }
+    let key=prefix+SHA256.hash(data:Data(samples)).map{String(format:"%02x",$0)}.joined()
+    return regions[key] ?? []
+}
+
+func textKind(_ text:String) -> String {
+    let t=text.precomposedStringWithCompatibilityMapping
+    let han=t.range(of:#"\p{Han}"#,options:.regularExpression) != nil
+    let latin=t.range(of:"[a-zA-Z]",options:.regularExpression) != nil
+    let digits=t.contains(where:{$0.isNumber})
+    if han{return latin || digits ? "mixed" : "han"}
+    if digits && t.range(of:#"^[\d()\s/,.:%*+¥$−–—-]+$"#,options:.regularExpression) != nil{return "number"}
+    return latin ? "latin" : ""
+}
+
+func localFields(_ image: CGImage?,_ observations:[VNRecognizedTextObservation]) -> [TrainedField] {
+    guard let image=image else{return []}
+    let index=URL(fileURLWithPath:CommandLine.arguments[0]).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/bigbang-fields.json")
+    func read(_ url:URL)->[String:[TrainedField]] {
+        guard let bytes=try? Data(contentsOf:url) else{return [:]}
+        return (try? JSONDecoder().decode([String:[TrainedField]].self,from:bytes)) ?? [:]
+    }
+    let table=read(index)
+    let regions=read(index.deletingLastPathComponent().appendingPathComponent("bigbang-regions.json"))
+    let width=geometry.count==4 ? geometry[2] : image.width
+    let height=geometry.count==4 ? geometry[3] : image.height
+    var hints=[TrainedField]()
+    if width==image.width && height==image.height {hints=pixelProfile(image,regions)}
+    if !hints.isEmpty {sourceLabel="像素样本命中"}
+    if let path=ProcessInfo.processInfo.environment["PCS_OCR_ORIGINAL"] {
+        let url=URL(fileURLWithPath:path)
+        if let attrs=try? url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey]),
+           attrs.isRegularFile==true, let size=attrs.fileSize,size<64*1024*1024,
+           let source=CGImageSourceCreateWithURL(url as CFURL,nil),
+           let info=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
+           info[kCGImagePropertyPixelWidth] as? Int == (geometry.count==4 ? geometry[2]:image.width),
+           info[kCGImagePropertyPixelHeight] as? Int == (geometry.count==4 ? geometry[3]:image.height),
+           let raw=try? Data(contentsOf:url,options:.mappedIfSafe) {
+            let key=SHA256.hash(data:raw).map{String(format:"%02x",$0)}.joined()
+            if hints.isEmpty && height>0 && width<=20_000_000/height &&
+                regions.keys.contains(where:{$0.hasPrefix("\(width)x\(height):")}),
+               let full=CGImageSourceCreateImageAtIndex(source,0,nil) {
+                hints=pixelProfile(full,regions)
+            }
+            if let row=table[key]{sourceLabel="训练样本命中";return row+hints}
+        }
+    }
+    if !hints.isEmpty {sourceLabel="像素样本命中";return hints}
+    // Different file encoding or revised content: require multiple distinct
+    // field locations and a clear lead. Never import a template's text.
+    let boxes=observations.prefix(80).map{inputBox(image,$0.boundingBox)}
+    guard boxes.count>=6 else{return []}
+    var scores=[(Int,String)]()
+    for (key,row) in table {
+        var hits=Set<Int>()
+        for b in boxes {
+            for (i,f) in row.enumerated() where abs(f.rect.midY-b.midY)<0.42*b.height &&
+                min(abs(f.x-b.minX),abs(f.rect.maxX-b.maxX))<0.6*b.height &&
+                f.w>b.width*0.65 && f.w<b.width*1.55 && f.h>b.height*0.55 && f.h<b.height*1.55 {
+                hits.insert(i);break
+            }
+        }
+        scores.append((hits.count,key))
+    }
+    scores.sort{$0.0>$1.0}
+    guard let top=scores.first,top.0>=5,top.0*2>=boxes.count,top.0>=(scores.dropFirst().first?.0 ?? 0)+2 else{return []}
+    sourceLabel="版式推测 · 请核对"
+    return table[top.1] ?? []
+}
+func trainedMatch(_ base: Match?, _ fields:[TrainedField], _ image: CGImage?, _ box:CGRect,_ text:String) -> Match? {
+    guard let image=image,!fields.isEmpty else{return base}
+    let b=inputBox(image,box)
+    let kind=textKind(text)
     var best:CGFloat=0.35, selected:TrainedField?
     for f in fields {
         let intersection=b.intersection(f.rect)
         if intersection.isNull {continue}
-        let score=intersection.width*intersection.height/max(1,b.width*b.height,f.w*f.h)
+        let area=intersection.width*intersection.height
+        if let trained=f.kind {
+            guard kind==trained,area/max(1,b.width*b.height+f.w*f.h-area)>=0.5 else{continue}
+        }
+        let score=area/max(1,b.width*b.height,f.w*f.h)
         if score>best {best=score;selected=f}
     }
     guard let field=selected else{return base}
     let alias=field.font?.lowercased() ?? ""
-    let families=[("pf","PingFang SC"),("sf","SF Pro Text"),("wc","WeChat Sans"),("packmi","MiSans"),("packharmony","HarmonyOS Sans SC"),("packhy50","Hanyi-vivo 50S"),("oppo","OPPO Sans 4.0"),("taxroboto","Roboto"),("taxsourcehan","Source Han Sans SC")]
-    var font=base?.font ?? "PingFang SC"
-    if let family=families.first(where:{alias.hasPrefix($0.0)})?.1,
-       (CTFontCopyFamilyName(CTFontCreateWithName(family as CFString,14,nil)) as String).caseInsensitiveCompare(family) == .orderedSame {font=family}
-    var ink=base?.rgb ?? [0,0,0]
-    if let c=field.color,c.count==7,c.first=="#",let n=UInt32(c.dropFirst(),radix:16) {
+    let families=[("sfdisplay","SF Pro Display"),("sf","SF Pro Text"),("pf","PingFang SC"),("modpfdisplay","mod的苹方+display"),("modpftext","mod的苹方+text"),("modpf","PingFang SC"),("wc","WeChat Sans Std"),("packmi","MiSans"),("packharmony","HarmonyOS Sans SC"),("packhy50","Hanyi-vivo 50S"),("packvivo","vivo Sans SC VF"),("packhonor","HONOR Sans VF CN"),("helv","Helvetica"),("hntext","Helvetica Neue"),("tbbd","Alibaba Sans 102 v1 TaoBao"),("oppo","OPPO Sans 4.0"),("taxroboto","Roboto"),("taxsourcehan","Source Han Sans SC"),("taxinter","Inter"),("binancenova","Binance Nova"),("alibill","AlibabaSans102 V2 Num_Alipay"),("campdin","DIN Alternate")]
+    let weight:Int
+    if alias.contains("semi")||alias.hasSuffix("600"){weight=600}
+    else if alias=="tbbd"||alias.contains("bold")||alias.hasSuffix("700"){weight=700}
+    else if alias=="alibill"||alias.contains("medium")||alias.hasSuffix("500"){weight=500}
+    else if alias.contains("light"){weight=300}
+    else if alias.hasSuffix("350"){weight=350}
+    else {weight=400}
+    guard let preferred=families.first(where:{alias.hasPrefix($0.0)})?.1 else{return base}
+    let alternatives=["Hanyi-vivo 50S":["Hanyi-vivo"],"WeChat Sans Std":["WeChat Sans"],"vivo Sans SC VF":["vivo Sans"],"HONOR Sans VF CN":["HONOR Sans"],"AlibabaSans102 V2 Num_Alipay":["AlibabaSans102 V2 Num_Alipay Md"]]
+    let family=([preferred]+(alternatives[preferred] ?? [])).first(where:{available.contains($0)}) ?? preferred
+    guard available.contains(family) else{
+        var result=base;result?.source="缺少 "+family+" · 本机拟合";return result
+    }
+    let traits=[kCTFontWeightTrait:weight>=700 ? 0.4 : weight>=600 ? 0.3 : weight>=500 ? 0.23 : weight<400 ? -0.4 : 0.0]
+    let descriptor=CTFontDescriptorCreateWithAttributes([kCTFontFamilyNameAttribute:family,kCTFontTraitsAttribute:traits] as CFDictionary)
+    let selectedFont:CTFont
+    if alias.hasPrefix("packhy50") && postScriptNames.contains("Hanyi-vivo-50S") {
+        selectedFont=CTFontCreateWithName("Hanyi-vivo-50S" as CFString,48,nil)
+    } else {
+        selectedFont=CTFontCreateWithFontDescriptor(descriptor,48,nil)
+    }
+    guard var result=match(image,text,box,preferred:(CTFontCopyPostScriptName(selectedFont) as String,family,weight)) else{return base}
+    result.source=field.kind == nil ? sourceLabel : "像素样本命中"
+    var ink=result.rgb
+    if sourceLabel=="训练样本命中",let c=field.color,c.count==7,c.first=="#",let n=UInt32(c.dropFirst(),radix:16) {
         ink=[UInt8(n>>16),UInt8((n>>8)&255),UInt8(n&255)]
     }
-    return Match(font:font,weight:base?.weight ?? 400,rgb:ink,px:base?.px ?? b.height,scale:100,x:base?.x ?? b.minX,baseline:base?.baseline ?? b.maxY)
+    result.rgb=ink
+    return result
 }
 
+let postScriptNames=Set(CTFontManagerCopyAvailablePostScriptNames() as? [String] ?? [])
+let available=Set(CTFontManagerCopyAvailableFontFamilyNames() as? [String] ?? [])
 struct Match: Encodable {
     let font: String
     let weight: Int
-    let rgb: [UInt8]
+    var rgb: [UInt8]
+    var source="本机拟合"
     let px, scale, x, baseline: CGFloat
 }
 // Compare the visible strokes with Core Text's rasterization on this Mac.
 // No bitmap or prediction leaves the recognizer process.
-func match(_ image: CGImage, _ text: String, _ box: CGRect) -> Match? {
+func match(_ image: CGImage, _ text: String, _ box: CGRect, preferred:(String,String,Int)?=nil, gaps: ((CGFloat)->Void)? = nil) -> Match? {
     let iw = CGFloat(image.width), ih = CGFloat(image.height)
     let crop = CGRect(x: box.minX*iw, y:(1-box.maxY)*ih, width:box.width*iw, height:box.height*ih).integral
     guard text.count <= 90, crop.width > 4, crop.height > 5, let part = image.cropping(to:crop) else { return nil }
@@ -96,13 +208,36 @@ func match(_ image: CGImage, _ text: String, _ box: CGRect) -> Match? {
         }
     }
     guard x1>x0,y1>y0,count>0 else{return nil}
+    // A wide gutter in the ink, not whitespace alone, separates a label and its value.
+    if let gaps, text.contains(where: { $0.isWhitespace }) {
+        var start = x0, longest = 0, center = 0
+        let unit = CGFloat(y1-y0+1)*CGFloat(part.height)/CGFloat(h)
+        for x in x0...x1 {
+            if (y0...y1).contains(where: { delta[$0*w+x] > peak/4 }) {
+                if x-start > longest && CGFloat(min(start-x0,x1-x))*CGFloat(part.width)/CGFloat(w) > 1.5*unit {
+                    longest=x-start; center=(start+x)/2
+                }
+                start=x+1
+            }
+        }
+        if CGFloat(longest)*CGFloat(part.width)/CGFloat(w) > 0.76*unit {
+            gaps(CGFloat(center)/CGFloat(w))
+        }
+    }
     let rgb=sums.map {UInt8($0/count)}
     let sx=CGFloat(part.width)/CGFloat(w), sy=CGFloat(part.height)/CGFloat(h)
     let tw=CGFloat(x1-x0+1), th=CGFloat(y1-y0+1)
     let chinese=text.unicodeScalars.contains {$0.value>=0x3000}
-    let fonts:[(String,String,Int)] = chinese ?
+    var fonts:[(String,String,Int)] = chinese ?
       [("PingFangSC-Regular","PingFang SC",400),("PingFangSC-Medium","PingFang SC",500),("PingFangSC-Semibold","PingFang SC",600),("SongtiSC-Regular","Songti SC",400),("STHeitiSC-Light","Heiti SC",300)] :
       [("HelveticaNeue","Helvetica Neue",400),("HelveticaNeue-Medium","Helvetica Neue",500),("HelveticaNeue-Bold","Helvetica Neue",700),("ArialMT","Arial",400),("TimesNewRomanPSMT","Times New Roman",400)]
+    if let preferred {fonts=[preferred]}
+    else{
+        for family in (chinese ? ["MiSans","HarmonyOS Sans SC","Source Han Sans SC","Hiragino Sans GB","Microsoft YaHei"] : ["SF Pro Display","SF Pro Text","Roboto","Inter","DIN Alternate","WeChat Sans","AlibabaSans102 V2 Num_Alipay"]) where available.contains(family) {
+            let face=CTFontCreateWithName(family as CFString,48,nil)
+            fonts.append((CTFontCopyPostScriptName(face) as String,family,400))
+        }
+    }
     var best:Match?, score=Double.infinity
     for (ps,family,weight) in fonts {
         let font=CTFontCreateWithName(ps as CFString,48,nil)
@@ -115,14 +250,18 @@ func match(_ image: CGImage, _ text: String, _ box: CGRect) -> Match? {
         guard scale>0.35,scale<2.5 else{continue}
         // Fit one font size in document pixels. sx and sy only compensate
         // for the different sampling rates of the recognition thumbnail.
-        let fit = min(tw * sx / b.width, th * sy / b.height)
+        // Vision often collapses spaces in dates. Fit their measured ink width
+        // without changing the baseline or expanding ordinary words.
+        let numeric = text.filter { $0.isNumber }.count >= 3 && text.contains(where: {":：年月/-.".contains($0)})
+        let stretch: CGFloat = numeric && scale >= 0.8 && scale <= 1.25 ? scale : 1
+        let fit = min(tw * sx / (b.width * stretch), th * sy / b.height)
         let left = CGFloat(x0) * sx
         let bottom = CGFloat(y1 + 1) * sy - (th * sy - b.height * fit) / 2
         var mask=[UInt8](repeating:0,count:w*h)
         let ok=mask.withUnsafeMutableBytes { storage -> Bool in
             guard let ctx=CGContext(data:storage.baseAddress,width:w,height:h,bitsPerComponent:8,bytesPerRow:w,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGImageAlphaInfo.none.rawValue) else{return false}
             ctx.translateBy(x: left / sx, y: CGFloat(h) - bottom / sy)
-            ctx.scaleBy(x: fit / sx, y: fit / sy)
+            ctx.scaleBy(x: fit * stretch / sx, y: fit / sy)
             ctx.textPosition=CGPoint(x:-b.minX,y:-b.minY)
             CTLineDraw(line,ctx)
             return true
@@ -133,11 +272,12 @@ func match(_ image: CGImage, _ text: String, _ box: CGRect) -> Match? {
         let distance=Double(error)/Double(w*h*255)+0.15*abs(log(Double(scale)))
         if distance<score {
             score=distance
-            best=Match(font:family,weight:weight,rgb:rgb,px:48*fit,scale:100,
-                        x:crop.minX + left - b.minX * fit,
+            best=Match(font:family,weight:weight,rgb:rgb,px:48*fit,scale:100*stretch,
+                        x:crop.minX + left - b.minX * fit * stretch,
                         baseline:crop.minY + bottom + b.minY * fit)
         }
     }
+    if score>0.19{best?.source="拟合误差较大 · 请核对"}
     return best
 }
 
@@ -170,9 +310,9 @@ do {
     request.recognitionLevel = .accurate
     request.recognitionLanguages = ["zh-Hans", "en-US"]
     try handler.perform([request])
-    let fields = localFields(image)
-    let lines = (request.results ?? []).enumerated().compactMap { index, observation -> Line? in
-        guard let hit = observation.topCandidates(1).first else { return nil }
+    let fields = localFields(image,request.results ?? [])
+    let lines = (request.results ?? []).enumerated().flatMap { index, observation -> [Line] in
+        guard let hit = observation.topCandidates(1).first else { return [] }
         let box = observation.boundingBox
         let tokenizer = NLTokenizer(unit: .word)
         let text = hit.string
@@ -186,8 +326,31 @@ do {
             return true
         }
         if offset < text.endIndex { words.append(String(text[offset...])) }
-        let style=index<100 ? image.flatMap {match($0,text,box)} : nil
-        return Line(style:trainedMatch(style, fields, image, box),text: text, words: words, confidence: hit.confidence, x: box.minX, y: 1-box.minY, width: box.width, height: box.height)
+        var gap: CGFloat?
+        let style=index<200 ? image.flatMap {match($0,text,box) { gap=$0 }} : nil
+        func line(_ str:String, _ b:CGRect, _ fit:Match?, _ tokens:[String]) -> Line {
+            return Line(style:trainedMatch(fit,fields,image,b,str),text:str,words:tokens,confidence:hit.confidence,x:b.minX,y:1-b.minY,width:b.width,height:b.height)
+        }
+        let timestamp=text.range(of:#"\d{4}[-年/.]\d{1,2}[-月/.]\d{1,2}日?\s+\d{1,2}[:：]\d{2}"#,options:.regularExpression) != nil
+        if let gap,let image,!timestamp {
+            func units(_ chars: Substring) -> CGFloat {
+                chars.reduce(CGFloat(0)) { $0 + ($1.isWhitespace ? 0.3 : ($1.isASCII ? 0.56 : 1)) }
+            }
+            var best = CGFloat(0.105), cut:String.Index?
+            let all=units(text[...])
+            for i in text.indices where text[i].isWhitespace {
+                let error=abs(units(text[..<i])/max(1,all)-gap)
+                if error<best {best=error; cut=i}
+            }
+            if let i=cut {
+                let a=text[..<i].trimmingCharacters(in:.whitespaces), b=text[i...].trimmingCharacters(in:.whitespaces)
+                let (l,r)=box.divided(atDistance:box.width*gap,from:.minXEdge)
+                if !(a.hasSuffix("日") && (b.hasPrefix("星期") || b.hasPrefix("周"))), a.count>=2, b.count>=2, let first=match(image,a,l), let second=match(image,b,r) {
+                    return [line(a,l,first,[a]),line(b,r,second,[b])]
+                }
+            }
+        }
+        return [line(text,box,style,words)]
     }
     FileHandle.standardOutput.write(try JSONEncoder().encode(lines))
 } catch {

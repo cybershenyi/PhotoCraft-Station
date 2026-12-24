@@ -14,7 +14,7 @@ pub(super) struct Style {
 }
 impl Default for Style {
     fn default() -> Self {
-        Self { mode: 1, size: 16, grain: 22, scale: 85, color: [255, 203, 82], ink: [45, 32, 58] }
+        Self { mode: 0, size: 16, grain: 22, scale: 85, color: [255, 203, 82], ink: [45, 32, 58] }
     }
 }
 impl Style {
@@ -105,19 +105,20 @@ pub(super) fn apply(app: &mut PhotocraftApp, s: &Style) -> Result<(), String> {
 }
 
 pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let Some(mut s) = app.delivery.workspace.redact_draft.take() else { return };
+    if app.delivery.workspace.redact_open { settings(app, ctx, &config()); }
+}
+
+fn settings(app: &mut PhotocraftApp, ctx: &egui::Context, dir: &Path) {
+    let mut s = app.delivery.workspace.redact_style.clone();
     let mut open = true;
-    let mut save = false;
     let mut run = false;
-    let mut window=egui::Window::new("一键打码设置").pivot(egui::Align2::CENTER_TOP);
-    let was_open=egui::Id::unique("redact-position-frame");
-    let frame=ctx.cumulative_frame_nr();
-    let last=ctx.data_mut(|d|{let last=d.get_temp::<u64>(was_open);d.insert_temp(was_open,frame);last});
-    if last.is_none_or(|n|n+1<frame) && let Some(r)=workspace::button_rect(ctx,"redact") {
-        window=window.current_pos(r.center_bottom()+egui::vec2(0.,6.));
+    let mut window = egui::Window::new("一键打码设置").id(egui::Id::unique("station-redact-settings"));
+    if let Some(button) = app.delivery.workspace.redact_anchor.or_else(|| workspace::button_rect(ctx, "redact")) {
+        let rect = crate::panel_docking::near_button(button, ctx.content_rect(), egui::vec2(298., 334.));
+        window = window.default_pos(rect.min);
     }
     window.open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
-            crate::export_dialog::studio::utility_escape(ui);
+        super::utility_escape(ui);
         egui::Grid::new("privacy-styles").num_columns(3).show(ui, |ui| {
             for (i, label) in STYLES.iter().enumerate() {
                 ui.selectable_value(&mut s.mode, i, *label);
@@ -152,7 +153,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 }
             });
         }
-        let key = egui::Id::new("station.redact.sample");
+        let key = egui::Id::unique("station.redact.sample");
         let prev = ctx.data(|d| d.get_temp::<(Style, egui::TextureHandle)>(key));
         let texture = if let Some((old, tex)) = prev
             && old == s
@@ -170,24 +171,27 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
             if ui.button("重置").clicked() {
                 s = Style::default();
             }
-            save = ui.button("仅保存").clicked();
             run = ui.button("应用到选区").clicked();
         });
     });
-    if save || run {
-        let write = std::fs::create_dir_all(config()).and_then(|_| std::fs::write(config().join("redaction.json"), serde_json::to_vec(&s)?));
-        if let Err(e) = write {
-            app.delivery.message = e.to_string();
-        } else {
-            app.delivery.workspace.redact_style = s.clone();
-            if run {
-                app.delivery.message = apply(app, &s).err().unwrap_or_default();
-            }
+    app.delivery.workspace.redact_open = open;
+    if s != app.delivery.workspace.redact_style {
+        let write = std::fs::create_dir_all(dir)
+            .and_then(|_| std::fs::write(dir.join("redaction.json"), serde_json::to_vec(&s)?));
+        if let Err(error) = write {
+            app.delivery.message = format!("打码设置保存失败 · {error}");
             return;
         }
+        app.delivery.workspace.redact_style = s.clone();
     }
-    if open {
-        app.delivery.workspace.redact_draft = Some(s);
+    if run {
+        match apply(app, &s) {
+            Ok(()) => {
+                app.delivery.message.clear();
+                app.delivery.workspace.redact_open = false;
+            }
+            Err(error) => app.delivery.message = error,
+        }
     }
 }
 
@@ -206,4 +210,39 @@ mod tests {
             }
         }
     }
+}
+
+#[test]
+fn right_click_opens_and_persists_without_applying() {
+    use egui_kittest::kittest::Queryable;
+    let dir = std::env::temp_dir().join(format!("pcs-redact-{}", std::process::id()));
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 120, "height": 120})).unwrap();
+    let revision = app.session.active().unwrap().revision;
+    let ctx = app.ctx().clone();
+    let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().with_context(ctx.clone())
+        .with_size(egui::vec2(1500.,680.)).build_ui_state(|ui, app: &mut Box<PhotocraftApp>| {
+            let mut bar = workspace::Shortcuts::new(app,ui);
+            ui.horizontal(|ui| bar.draw(ui));
+            bar.finish(app,ui);
+            if app.delivery.workspace.redact_open { settings(app, ui.ctx(), &dir); }
+        },app);
+    h.run_steps(3);
+    h.get_by_label(crate::i18n::station("一键打码")).click_button(egui::PointerButton::Secondary);
+    h.run_steps(5);
+    assert!(h.state().delivery.workspace.redact_open);
+    for visuals in [egui::Visuals::light(), egui::Visuals::dark()] {
+        ctx.set_visuals(visuals);
+        h.run_steps(3);
+        h.get_by_label("波点").click();
+        h.run_steps(3);
+        let saved: Style = serde_json::from_slice(&std::fs::read(dir.join("redaction.json")).unwrap()).unwrap();
+        assert_eq!(STYLES[saved.mode], "波点");
+        h.get_by_label("重置").click();
+        h.run_steps(3);
+        let saved: Style = serde_json::from_slice(&std::fs::read(dir.join("redaction.json")).unwrap()).unwrap();
+        assert_eq!(STYLES[saved.mode], "高斯模糊");
+        assert_eq!(h.state().session.active().unwrap().revision, revision);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

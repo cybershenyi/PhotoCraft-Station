@@ -23,8 +23,15 @@ cp "$doc/recognize" "$app/Contents/MacOS/recognize"
 cp "$doc/proof" "$app/Contents/MacOS/proof"
 cp "$doc/player" "$app/Contents/MacOS/player"
 mkdir -p "$app/Contents/Resources"
+# Clear retired components when reusing an older build directory.
+rm -rf -- "$app/Contents/Helpers/Pitu.app"
+rm -f -- "$app/Contents/Resources/"bigbang-{fields,regions}.json
 fields="${PCS_TRAINING_FIELDS:-../Patchy Pro/工作区/patchy-14971-build/generated/bigbang-fields.json}"
-if [[ -s "$fields" ]]; then cp "$fields" "$app/Contents/Resources/bigbang-fields.json"; fi
+if [[ -s "$fields" ]]; then install -m 644 "$fields" "$app/Contents/Resources/bigbang-fields.json"; fi
+regions="${PCS_FONT_REGIONS:-../P图不求人/pitu-v2/v2/psd-font-training.json}"
+if [[ -s "$regions" ]]; then
+    python3 tools/pcstudio/pack-font-regions.py "$regions" "$app/Contents/Resources/bigbang-regions.json"
+fi
 cp tools/pcstudio/focus_radio_player.js "$app/Contents/Resources/"
 cp crates/ui-egui/src/dialogs/export_dialog/studio/icons/LICENSE-Patchy LICENSE-APACHE LICENSE-MIT NOTICE assets/app-icon/{studio-fox.icns,LICENSE.txt} "$app/Contents/Resources/"
 cp crates/ui-egui/src/dialogs/export_dialog/studio/roles/NOTICE.txt "$app/Contents/Resources/Model-Artwork-Notice.txt"
@@ -33,7 +40,7 @@ cp assets/app-icon/studio-fox.icns "$app/Contents/Resources/station-cyan-grid.ic
 python3 - <<'PY'
 import plistlib,os,pathlib
 a=pathlib.Path(os.environ["app"])/"Contents"
-(a/"Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable="photocraft",CFBundleName="PhotoCraft Station",CFBundleDisplayName="PhotoCraft Station",CFBundleIdentifier="local.photocraft.studio",CFBundlePackageType="APPL",CFBundleIconFile="station-cyan-grid.icns",CFBundleVersion=os.environ["PCS_BUNDLE_VERSION"],CFBundleShortVersionString=os.environ["PCS_BUNDLE_VERSION"],NSHighResolutionCapable=True,LSMinimumSystemVersion="15.0")))
+(a/"Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable="photocraft",CFBundleName="PhotoCraft Station",CFBundleDisplayName="PhotoCraft Station",CFBundleIdentifier="local.photocraft.studio",CFBundlePackageType="APPL",CFBundleIconFile="station-cyan-grid.icns",CFBundleVersion=os.environ.get("PCS_BUILD_NUMBER",os.environ["PCS_BUNDLE_VERSION"]),CFBundleShortVersionString=os.environ["PCS_BUNDLE_VERSION"],NSHighResolutionCapable=True,LSMinimumSystemVersion="15.0")))
 PY
 identity="${PC_STUDIO_SIGN_IDENTITY:-Developer ID Application: JINGQIU LAN (H958H878D2)}"
 codesign --force --options runtime --timestamp --sign "$identity" "$app/Contents/MacOS/proof"

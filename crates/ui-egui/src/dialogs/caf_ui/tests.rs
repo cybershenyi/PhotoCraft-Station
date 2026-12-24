@@ -613,3 +613,63 @@ fn keys_wait_while_the_overlay_colour_picker_is_open() {
     let settings = h.state().framework.dialogs.get_by_id::<Hosted>(c.id).unwrap().workspace().settings().clone();
     assert_eq!(settings.color, [0, 0, 255]);
 }
+
+#[test]
+fn station_fill_navigation() {
+    use egui::{Event, Modifiers, PointerButton, pos2, vec2};
+    for (theme, name) in [(egui::Theme::Light, "light"), (egui::Theme::Dark, "dark")] {
+        let app = app_with_selection();
+        let context = ctx(&app);
+        let context_clone = context.clone();
+        let mut h = egui_kittest::Harness::builder().allow_missing_glyphs()
+            .with_size(vec2(1040., 680.)).with_context(context).with_theme(theme)
+            .build_eframe(move |_| app);
+        h.run_steps(4);
+        open(h.state_mut()).unwrap();
+        h.run_steps(10);
+        let palette = if name == "light" { crate::theme::AppTheme::pro_light() } else { crate::theme::AppTheme::pro() };
+        h.state_mut().set_theme(&context_clone, palette);
+        h.run_steps(4);
+        let views = |h: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>| hosted(h.state_mut()).workspace_mut().canvas_views();
+        let save = |h: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>, stage: &str| {
+            if let Some(dir) = std::env::var_os("PCS_SCREENSHOTS") {
+                eprintln!("{name}-{stage} {:?}", views(h));
+                h.render().unwrap().save(std::path::Path::new(&dir).join(format!("{name}-{stage}.png"))).unwrap();
+            }
+        };
+        save(&mut h, "open");
+        for (stage, button) in [("source", PointerButton::Middle), ("preview", PointerButton::Middle), ("split", PointerButton::Primary)] {
+            let start = views(&mut h);
+            assert!(start.iter().all(|v| v.rect.is_finite() && v.rect.width() > 150. && v.rect.height() > 200.), "{start:?}");
+            let index = usize::from(stage == "preview");
+            let pos = if button == PointerButton::Middle { start[index].rect.center() } else { pos2(start[1].rect.left() - 5.,340.) };
+            h.hover_at(pos);
+            h.run_steps(2);
+            if button == PointerButton::Middle {
+                for _ in 0..3 {
+                    h.event(Event::MouseWheel { source: egui::MouseWheelSource::Unknown, unit: egui::MouseWheelUnit::Line,
+                        delta: vec2(0.,2.), phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE });
+                    h.run_steps(4);
+                }
+                h.run_steps(16);
+                save(&mut h, &format!("{stage}-zoom"));
+            }
+            let zoomed = views(&mut h);
+            h.event(Event::PointerButton {pos, button, pressed:true, modifiers:Modifiers::NONE});
+            h.run_steps(2);
+            let end = pos - vec2(62.,0.);
+            h.event(Event::PointerMoved(end));
+            h.run_steps(2);
+            h.event(Event::PointerButton {pos:end, button, pressed:false, modifiers:Modifiers::NONE});
+            h.run_steps(4);
+            save(&mut h, stage);
+            let end_view = views(&mut h);
+            if button == PointerButton::Middle {
+                assert!(zoomed[index].zoom > start[index].zoom, "{stage} wheel {start:?} -> {zoomed:?}");
+                assert_ne!(end_view[index].center, zoomed[index].center, "{stage} middle drag");
+            } else {
+                assert!(end_view[1].rect.width() > start[1].rect.width());
+            }
+        }
+    }
+}

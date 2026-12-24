@@ -128,7 +128,7 @@ pub(super) fn place_quality(app: &mut PhotocraftApp, r: Rect, pic: &RgbaImage, m
     insert(app, name, layer, anchor)
 }
 
-fn masked_raster(app: &PhotocraftApp, r: Rect, pic: &RgbaImage, name: &str, mask: Option<Surface>) -> Result<Layer, String> {
+pub(super) fn masked_raster(app: &PhotocraftApp, r: Rect, pic: &RgbaImage, name: &str, mask: Option<Surface>) -> Result<Layer, String> {
     if r.is_empty() || pic.dimensions() != (r.width(), r.height()) {
         return Err("图层尺寸不匹配".into());
     }

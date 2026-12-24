@@ -1,5 +1,5 @@
 //! The foreground and background Color Pickers share one remembered place: the next of them opens where the last was
-//! closed with OK or Cancel, pulled back inside a smaller window; pickers for other colours keep their placement
+//! closed with OK or Cancel, pulled back inside a smaller window; other targets share that placement
 //! (#19689).
 
 use egui::accesskit::Role;
@@ -14,7 +14,7 @@ use crate::color_picker_ui::title_for;
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 fn harness() -> H {
-    let mut h = Harness::builder().with_size(vec2(1400.0, 1000.0)).with_max_steps(64).build_eframe(|cc| {
+    let mut h = Harness::builder().allow_missing_glyphs().with_size(vec2(1400.0, 1000.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
         app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
@@ -78,18 +78,17 @@ fn the_foreground_and_background_pickers_open_where_the_last_one_was_closed() {
 }
 
 #[test]
-fn a_picker_for_another_colour_keeps_its_own_placement() {
+fn a_picker_for_another_colour_shares_placement() {
     let mut h = harness();
     let title = open(&mut h, "foreground");
-    let first = picker(&h, &title);
-    drag(&mut h, &title, vec2(150.0, 100.0));
+    let first = drag(&mut h, &title, vec2(150.0, 100.0));
     close(&mut h, "OK");
 
     let stop = "Color Picker (Preset Stop)";
     crate::color_picker_ui::open_for_command(h.state_mut(), stop, [0.0; 3], "gradient.presets.stop", json!({"layer": 1}));
     h.run_steps(8);
     let other = picker(&h, stop);
-    assert!(near(other.center(), first.center()), "a gradient stop picker opens where it always did: {other:?}, first {first:?}");
+    assert!(near(other.min, first.min), "a gradient stop picker reuses the last position: {other:?}, first {first:?}");
 }
 
 #[test]

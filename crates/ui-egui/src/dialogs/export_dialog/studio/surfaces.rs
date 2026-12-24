@@ -227,10 +227,34 @@ impl Editor {
         }
         Ok(())
     }
+    pub(super) fn quality_key(&mut self, event: &egui::Event) -> bool {
+        use egui::Key::*;
+        match event {
+            egui::Event::Key { key, modifiers, pressed, .. } if modifiers.is_none() => {
+                let Some(i) = [Num1,Num2,Num3,Num4,Num5,Num6,Num7,Num8,Num9].iter().position(|k| k == key) else { return false };
+                if *pressed { self.quality = (i as u8 + 1) * 10; }
+                true
+            }
+            egui::Event::Text(text) => matches!(text.as_bytes(), [b'1'..=b'9']),
+            _ => false,
+        }
+    }
     pub(super) fn reset_quality(&mut self) {
         self.quality = 50;
         self.status[2].clear();
     }
+}
+
+// Commands may arrive after raw_input_hook (e.g. via the control surface).
+// Read one digit at a time so fast presses cannot form a two-digit opacity.
+pub(crate) fn quality_shortcut(app: &mut PhotocraftApp, f: &craft::ui::runtime::commands::Fired) -> bool {
+    if !app.delivery.local_open { return false; }
+    let Some(entry) = craft::ui::canvas::OpacityDigit::entry(&mut Default::default(), f) else { return false };
+    if entry.second || !(10.0..=90.0).contains(&entry.percent) { return false; }
+    app.opacity_keys = Default::default();
+    app.delivery.surfaces.quality = entry.percent as u8;
+    app.ctx().request_repaint();
+    true
 }
 
 fn apply_quality(app: &mut PhotocraftApp, quality: u8) -> Result<(), String> {
@@ -263,7 +287,7 @@ pub(super) fn quality_window(app: &mut PhotocraftApp, ctx: &egui::Context) {
             ui.set_width(width);
             ui.spacing_mut().item_spacing = vec2(10., 10.);
             ui.label("为选区添加类似图片经网络转发后的压缩质感，减少清晰度差异，让选区与周围画面更自然地融合。");
-            ui.strong("JPEG 品质    ⇧F11");
+            ui.strong("JPEG 品质    1–9");
             for row in 0..3 {
                 ui.horizontal(|ui| {
                     for col in 1..=3 {
@@ -346,4 +370,32 @@ fn region_quality_top_inside_board() {
     let top = st.doc.layer(board).unwrap().children().unwrap().last().unwrap();
     assert_eq!(Some(top.id), st.active_layer);
     assert_eq!(top.name, "区域画质");
+}
+
+#[test]
+fn quality_digits_win_only_inside_the_popup() {
+    let mut app=PhotocraftApp::new(photocraft_engine::Session::new(),crate::Services::default());
+    let ctx=app.ctx().clone();
+    let mut raw=egui::RawInput{focused:true,..Default::default()};
+    use egui::Key::*;
+    app.delivery.local_open = true;
+    for (i,key) in [Num1,Num2,Num3,Num4,Num5,Num6,Num7,Num8,Num9].into_iter().enumerate() {
+        raw.events.push(egui::Event::Key{key,physical_key:None,modifiers:egui::Modifiers::NONE,pressed:true,repeat:false});
+        raw.events.push(egui::Event::Text((i+1).to_string()));
+        super::keys(&mut app,&ctx,&mut raw);
+        assert!(raw.events.is_empty());
+        assert_eq!(app.delivery.surfaces.quality, (i as u8+1)*10);
+    }
+    app.delivery.local_open=false;
+    raw.events.push(egui::Event::Key{key:Num2,physical_key:None,modifiers:egui::Modifiers::NONE,pressed:true,repeat:false});
+    super::keys(&mut app,&ctx,&mut raw);
+    assert_eq!(raw.events.len(),1);
+    assert_eq!(app.delivery.surfaces.quality,90);
+    app.delivery.local_open = true;
+    use craft::ui::canvas::OpacityDigit::{OpacityTwo, OpacityEight};
+    for (digit, quality) in [(OpacityTwo, 20), (OpacityEight, 80)] {
+        let fired = crate::blend_keys::test_fired(digit.into());
+        assert!(crate::opacity_keys::fired(&mut app, &fired));
+        assert_eq!(app.delivery.surfaces.quality, quality);
+    }
 }

@@ -324,11 +324,9 @@ fn close_dialogs(app: &mut PhotocraftApp) {
     }
 }
 
-/// Photoshop's "Could not use the move tool because the layer is locked." when a Move-tool drag
-/// (the Move tool, or ⌘ with a marquee) starts on a layer it can't move: the Background with no
-/// selection, a position-locked layer; a plain click says nothing, and the drag never starts.
+/// PCS ignores accidental drags of the locked Background only.
 #[test]
-fn move_on_the_background_without_a_selection_shows_photoshops_lock_message() {
+fn move_on_the_background_without_a_selection_is_silent() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 80, "height": 60})).unwrap();
     app.sync_views();
@@ -340,16 +338,17 @@ fn move_on_the_background_without_a_selection_shows_photoshops_lock_message() {
     tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
     tool_event(&mut app, ToolEvent::Up { x: 20.0, y: 20.0 }, Modifiers::NONE);
     assert!(error_dialogs(&app).is_empty());
-    // A drag: the message once, nothing moved, nothing floating.
+    // A drag: no alert, no edit, nothing floating.
     tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
     tool_event(&mut app, ToolEvent::Move { x: 30.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
     tool_event(&mut app, ToolEvent::Move { x: 40.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
     tool_event(&mut app, ToolEvent::Up { x: 40.0, y: 20.0 }, Modifiers::NONE);
-    assert_eq!(error_dialogs(&app), [crate::move_lock::MESSAGE]);
+    assert!(error_dialogs(&app).is_empty());
+    assert!(app.session.active().unwrap().doc.background().is_some());
     assert!(photocraft_engine::float_cmds::floating(app.session.active().unwrap()).is_none(), "nothing floats");
     assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history step");
     close_dialogs(&mut app);
-    // ⌘-drag with a marquee (the Move tool for the drag, #896): the same.
+    // ⌘-drag with a marquee (the Move tool for the drag, #896): retain its warning.
     app.ui.tool = Tool::RectMarquee;
     drag(&mut app, [20.0, 20.0], [40.0, 20.0], Modifiers::COMMAND);
     assert_eq!(error_dialogs(&app), [crate::move_lock::MESSAGE]);

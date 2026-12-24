@@ -88,8 +88,9 @@ fn tabs(app: &mut PhotocraftApp, ui: &mut egui::Ui, ctx: &egui::Context) -> (Res
 fn rename_path(app: &PhotocraftApp, key: DocTab) -> Option<&str> {
     let DocTab::Doc(id) = key else { return None };
     let path = app.session.documents()[document_index(app, id)?].path.as_deref()?;
-    let ext = std::path::Path::new(path).extension()?;
-    (ext.eq_ignore_ascii_case("psd") || ext.eq_ignore_ascii_case("psb")).then_some(path)
+    // Every file-backed tab, including imported JPEG and PNG documents.
+    // No filesystem probes while painting. Unsaved tabs have no source path.
+    std::path::Path::new(path).file_name().map(|_| path)
 }
 
 // Use the framework's laid-out rectangles so hidden overflow tabs never have a button
@@ -150,7 +151,7 @@ fn editable_strip(
             continue;
         }
         let enabled = crate::jobs_ui::save_progress(app, id).is_none();
-        let r = ui.interact(hit, ui.scope_id().with(("rename-psd", id.0)), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+        let r = ui.interact(hit, ui.scope_id().with(("rename-file", id.0)), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
         let title = if crate::i18n::current().code() == "en" { "Rename file" } else { "重命名文件" };
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, title));
         let c = hit.center();

@@ -115,6 +115,7 @@ pub(crate) fn prepare_within(
                         t.sync_summary();
                     }
                     photocraft_text::psd::refine_legacy_point_origin(t, dpi, eng, txt2);
+                    recover_missing_tracking(t, eng, dpi, format, *budget);
                     if t.cache.is_none() && !render_bounded(eng, t, dpi, format, budget) {
                         *skipped += 1;
                     }
@@ -131,4 +132,78 @@ pub(crate) fn prepare_within(
     let mut skipped = 0;
     visit(&mut doc.layers, &mut eng, dpi, format, txt2, budget, ctl, &mut skipped)?;
     Ok(skipped)
+}
+
+/// Some legacy exporters keep the painted line but omit Tracking and encode the
+/// TySh rectangle as signed integers. Use the original pixels as a ruler only
+/// for that recovery case, with one exact installed face and no explicit spacing.
+fn recover_missing_tracking(t: &mut TextLayer, eng: &mut photocraft_text::TextEngine, dpi: f32, format: photocraft_color::PixelFormat, budget: u64) {
+    use photocraft_doc::text::{Orientation, TextShape};
+    let (Some(raw), Some(cache), [run]) = (&t.psd_raw, &t.cache, t.runs.as_slice()) else { return };
+    if raw.len() < 68
+        || raw.len() > 262144
+        || t.warp.is_some()
+        || t.orientation != Orientation::Horizontal
+        || !matches!(t.shape, TextShape::Point)
+        || run.style.tracking != 0.0
+    {
+        return;
+    }
+    let rect = &raw[raw.len() - 16..];
+    if !rect[..8].chunks_exact(4).any(|b| {
+        let v = i32::from_be_bytes(b.try_into().unwrap());
+        (-300000..0).contains(&v)
+    }) || raw.windows(9).any(|v| v == b"/Tracking")
+    {
+        return;
+    }
+    let [a, b, c, d, _, _] = t.transform.m;
+    let line = t.text.trim_end_matches(['\r', '\n']);
+    if b != 0.0 || c != 0.0 || a <= 0.0 || d <= 0.0 || !(5..=128).contains(&line.len()) || !line.is_ascii() || line.bytes().any(|v| v.is_ascii_control()) {
+        return;
+    }
+    let Some(ps) = &run.style.postscript_name else { return };
+    if !eng.fonts.faces(&run.style.font_family).iter().any(|f| f.postscript_name.as_ref() == Some(ps)) {
+        return;
+    }
+    let target = cache.content_bounds();
+    if target.width() < 60 || target.width() > 4096 || target.height() > 512 {
+        return;
+    }
+    let measure = |eng: &mut photocraft_text::TextEngine, layer: &TextLayer| {
+        let layout = eng.layout(layer, dpi);
+        let ink = photocraft_text::render::ink_rect_warped(&layout, &layer.transform, None);
+        if ink.is_empty()
+            || ink.width() > 4608
+            || ink.height() > 600
+            || cache_bytes(ink, photocraft_color::PixelFormat { alpha: true, ..format }.bytes_per_pixel()) > budget.min(16 * 1024 * 1024)
+        {
+            return None;
+        }
+        Some(photocraft_text::render::rasterize_warped(&layout, &layer.transform, format, layer.antialias, None).surface.content_bounds())
+    };
+    let Some(before) = measure(eng, t) else { return };
+    let diff = target.width() as f64 - before.width() as f64;
+    if diff.abs() < 4.0
+        || diff.abs() > 0.10 * f64::from(target.width())
+        || before.height().abs_diff(target.height()) > 3
+        || before.x0.abs_diff(target.x0) > 4
+        || before.y1.abs_diff(target.y1) > 4
+    {
+        return;
+    }
+    let em = f64::from(run.style.size_pt) * f64::from(dpi) / 72.0 * a;
+    let tracking = (1000.0 * diff / ((line.len() - 1) as f64 * em)).round();
+    if !tracking.is_finite() || tracking.abs() > 80.0 {
+        return;
+    }
+    let mut trial = t.clone();
+    trial.runs[0].style.tracking = tracking as f32;
+    if let Some(after) = measure(eng, &trial)
+        && after.width().abs_diff(target.width()) <= 2
+        && after.x0.abs_diff(target.x0) <= 3
+        && after.height().abs_diff(target.height()) <= 3
+    {
+        t.runs[0].style.tracking = trial.runs[0].style.tracking;
+    }
 }

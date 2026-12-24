@@ -77,6 +77,10 @@ pub(crate) fn fired(app: &mut PhotocraftApp, f: &Fired) -> bool {
         app.opacity_keys = DigitKeys::default();
         return false;
     }
+    #[cfg(any(target_os = "macos", windows))]
+    if crate::export_dialog::studio::quality_shortcut(app, f) {
+        return true;
+    }
     if let Some(d) = smoothing_digit(&f.command) {
         if f.phase != FirePhase::Press || !has_smoothing(app.ui.tool) {
             return false;

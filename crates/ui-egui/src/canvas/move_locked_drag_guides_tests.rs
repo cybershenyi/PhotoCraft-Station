@@ -185,7 +185,7 @@ fn a_locked_layer_with_a_mask_keeps_the_alert_at_the_first_move() {
 }
 
 #[test]
-fn the_background_drag_draws_no_guides_and_alerts_on_release() {
+fn the_background_drag_draws_no_guides_or_alerts() {
     let (mut app, _) = test_document();
     let background = app.session.active().unwrap().doc.background().unwrap().id;
     app.run("layer.select", json!({"layer": background.0, "mode": "replace"})).unwrap();
@@ -194,7 +194,8 @@ fn the_background_drag_draws_no_guides_and_alerts_on_release() {
     assert!(response.snapped.is_empty(), "no lines for the Background: {:?}", response.snapped);
     assert!(open.is_empty(), "no alert while dragging: {open:?}");
     tool_event(&mut app, ToolEvent::Up { x: 104.0, y: 700.0 }, Modifiers::NONE);
-    assert_eq!(alerts(&app), [crate::move_lock::MESSAGE]);
+    assert!(alerts(&app).is_empty());
+    assert!(app.session.active().unwrap().doc.is_background(background));
     assert_eq!(history(&app), steps, "no history step");
 }
 

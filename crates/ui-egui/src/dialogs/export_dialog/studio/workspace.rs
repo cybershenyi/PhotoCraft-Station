@@ -13,11 +13,14 @@ struct Pin {
     name: String,
     image: TextureHandle,
     zoom: f32,
+    source: image::RgbaImage,
+    closing:Option<f64>,
 }
 #[derive(Default)]
 pub(super) struct Workspace {
     pub(super) redact_style: redaction::Style,
-    pub(super) redact_draft: Option<redaction::Style>,
+    pub(super) redact_open: bool,
+    pub(super) redact_anchor: Option<egui::Rect>,
     pub(super) rail: bool,
     icons_only: bool,
     current: usize,
@@ -90,7 +93,7 @@ impl Workspace {
             include_bytes!("icons/ai-studio.png"),
             include_bytes!("icons/poker-dealer.png"),
             include_bytes!("icons/ai-image-generation.png"),
-            include_bytes!("icons/ultimate-bigbang.png"),
+            include_bytes!("icons/bigbang.png"),
             include_bytes!("icons/channel-cutout.png"),
             include_bytes!("icons/stamp-off.png"),
             include_bytes!("icons/stamp-on.png"),
@@ -114,8 +117,6 @@ impl Workspace {
             &Default::default(),
         ).expect("bundled settings icon");
         self.icons.push(ui.ctx().load_texture("watermark-settings", gear, Default::default()));
-        let bang = disc_texture(image::load_from_memory(include_bytes!("icons/bigbang.png")).expect("Big Bang icon").to_rgba8());
-        self.icons.push(pixels::texture(ui.ctx(), "bigbang", &bang));
         let mosaic = disc_texture(image::load_from_memory(include_bytes!("icons/redact.png")).expect("Redaction icon").to_rgba8());
         self.icons.push(pixels::texture(ui.ctx(), "redact", &mosaic));
     }
@@ -125,8 +126,11 @@ impl Workspace {
             match rx.try_recv() {
                 Ok(img) => {
                     self.serial += 1;
-                    self.pins.push(Pin { turns: 0, key: self.serial, name: name.clone(), image: ctx.load_texture("reference", img, Default::default()), zoom: 1. });
-                    self.current = self.pins.len() - 1;
+                    let bytes:Vec<u8>=img.pixels.iter().flat_map(|c|c.to_srgba_unmultiplied()).collect();
+                    if let Some(source)=image::RgbaImage::from_raw(img.size[0] as u32,img.size[1] as u32,bytes){
+                        self.pins.push(Pin { turns:0,key:self.serial,name:name.clone(),image:ctx.load_texture("reference",img,Default::default()),zoom:0.,source,closing:None });
+                    }
+                    self.current = self.pins.len().saturating_sub(1);
                     self.waiting = None;
                 }
                 Err(TryRecvError::Disconnected) => self.waiting = None,
@@ -240,8 +244,8 @@ pub(super) fn hint(id: &str) -> &'static str {
 "studioCreate"=>if lang=="ja"{"プロンプトと参照画像から画像を生成します。"}else{"Generate and preview images from prompts and references."},
 "studioDeal"=>if lang=="ja"{"複数のモデルで同じ画像を編集して結果を比較します。"}else{"Compare edits from multiple AI models using the same prompt."},
 "studioImage"=>if lang=="ja"{"AI で選択範囲を編集し、不要な部分を削除したり画像を拡張します。"}else{"Edit a selection, remove objects or extend the image with AI."},
-"studioWords"=>if lang=="ja"{"画像内の文字を認識してコピーします。"}else{"Recognize and copy text in an image."},
-"studioUltimate"=>if lang=="ja"{"認識した文字を編集可能なテキストレイヤーにします。"}else{"Turn recognized text into editable layers."},
+"studioWords"=>if lang=="ja"{"画像内の文字を認識してコピー、またはキャンバス上で編集します。"}else{"Copy recognized text or edit it directly on the canvas."},
+
 "proof"=>if lang=="ja"{"プレビューとクイック書き出しの透かしを切り替えます。"}else{"Toggle the review watermark for the canvas and quick export."},
 "studioProof"=>if lang=="ja"{"透かしの位置、文字、不透明度を調整します。"}else{"Set watermark style, position and opacity."},
 "cut"=>if lang=="ja"{"チャンネルの明暗差で被写体を選択します。"}else{"Select a subject using channel contrast."},
@@ -257,8 +261,8 @@ _=>""};}
         "studioCreate" => "输入提示词或添加参考图，用 AI 生成图片并预览结果。",
         "studioDeal" => DEALER_HINT,
         "studioImage" => "用 AI 编辑选区、移除内容、扩图或生成新图。",
-        "studioWords" => "识别选区或整张图中的文字，按行、词或单字选取并复制。",
-        "studioUltimate" => "识别画面中的文字，点击画布上的文字框，在原位置创建可编辑文字层。",
+        "studioWords" => "识别选区或整张图中的文字，按行、词或单字复制，或在画布上原位快改。",
+
         "proof" => "显示或隐藏画布和快速导出成品上的审稿水印。",
         "studioProof" => "选择审稿水印样式，调整文字、位置和透明度。",
         "cut" => "利用通道明暗差异提取主体，生成选区。",
@@ -270,12 +274,11 @@ _=>""};}
         _ => "",
     }
 }
-const TOOLS: [(&str, &str); 11] = [
+const TOOLS: [(&str, &str); 10] = [
     ("studioStrip", "OneStep"),
     ("studioNotes", "图钉"),
     ("studioCreate", "AI 创作台"),
     ("studioDeal", "AI发牌手"),
-    ("studioUltimate", "究极大爆炸"),
     ("studioWords", "大爆炸"),
     ("cut", "通道抠图"),
     ("studioLocal", "区域画质压缩"),
@@ -292,6 +295,7 @@ pub(crate) struct Shortcuts {
     selected: [bool; TOOLS.len()],
     action: Option<&'static str>,
     enabled: bool,
+    document: bool,
     level: u8,
     compact_count: usize,
     icons_only: bool,
@@ -316,7 +320,8 @@ impl Shortcuts {
             icons_only: app.delivery.workspace.icons_only,
             changed: false,
             action: None,
-            enabled: app.session.active().is_some() && !app.dialog_open() && app.ui.text_edit.is_none(),
+            document: app.session.active().is_some(),
+            enabled: !app.dialog_open() && app.ui.text_edit.is_none(),
             level,
             compact_count: if width >= 922. {
                 6
@@ -344,20 +349,19 @@ impl Shortcuts {
             for (i, &(id, label)) in TOOLS.iter().take(count).enumerate() {
                 let label = if id == "studioStrip" { strip_name() } else { crate::i18n::station(label) };
                 let icon = match id {
-                    "studioUltimate" => self.icons.get(5),
-                    "studioWords" => self.icons.get(11),
+                    "studioWords" => self.icons.get(5),
                     "proof" => self.icons.get(if self.selected[i] { 8 } else { 7 }),
                     "studioProof" => self.icons.get(10),
                     "cut" => self.icons.get(6),
                     "studioLocal" => self.icons.get(9),
-                    "redact" => self.icons.get(12),
+                    "redact" => self.icons.get(11),
                     _ => self.icons.get(i),
                 };
                 // Explicit icon-only mode still wins over the default creator label.
                 let show_label = !self.icons_only && match id {
                     "studioCreate" => true,
                     "studioStrip" | "studioDeal" => self.level >= 2,
-                    "studioNotes" | "studioProof" | "studioLocal" | "cut" | "studioUltimate" | "redact" => false,
+                    "studioNotes" | "studioProof" | "studioLocal" | "cut" | "redact" => false,
                     _ => self.level == 3,
                 };
                 let text = show_label.then(|| label.into());
@@ -370,7 +374,7 @@ impl Shortcuts {
                     let width = [34., 40., 56., 72.][self.level as usize];
                     button = button.min_size(vec2(width, 24.));
                 }
-                let response = ui.add(button);
+                let response = ui.add_enabled(self.document || id == "studioCreate",button);
                 if response.clicked() || (!ui.is_sizing_pass() && ui.is_rect_visible(response.rect)) {
                     let ctx = ui.ctx();
                     let mut rect = ctx.layer_transform_to_global(ui.layer_id()).map_or(response.rect, |tr| tr * response.rect);
@@ -389,20 +393,18 @@ impl Shortcuts {
                     ).intersect(ui.ctx().content_rect());
                     ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("station-pin-drop"),(drop_zone,frame)));
                 }
-                response.context_menu(|ui| {
-                    if id=="studioNotes" && ui.button(crate::i18n::station("粘贴参考图")).clicked(){self.action=Some("paste-pin");ui.close();}
-                    if id=="redact"{
-                        if ui.button(crate::i18n::station("一键打码设置…")).clicked() {
-                            self.action=Some("redact-settings");
+                if id == "redact" {
+                    if response.secondary_clicked() { self.action = Some("redact-settings"); }
+                } else {
+                    response.context_menu(|ui| {
+                        if id=="studioNotes" && ui.button("固定当前画面").clicked(){self.action=Some("capture-pin");ui.close();}
+                        if id=="studioNotes" && ui.button(crate::i18n::station("粘贴参考图")).clicked(){self.action=Some("paste-pin");ui.close();}
+                        if ui.checkbox(&mut self.icons_only, crate::i18n::station("仅显示图标")).changed() {
+                            self.changed = true;
                             ui.close();
                         }
-                        ui.separator();
-                    }
-                    if ui.checkbox(&mut self.icons_only, crate::i18n::station("仅显示图标")).changed() {
-                        self.changed = true;
-                        ui.close();
-                    }
-                });
+                    });
+                }
                 let shortcut = if id == "studioLocal" { "  Shift+F11" } else { "" };
                 let response = response.on_hover_text(format!("{label}{shortcut}\n{}", hint(id)));
                 if id == "studioNotes" {
@@ -414,6 +416,10 @@ impl Shortcuts {
                 if response.clicked() {
                     self.action = Some(id)
                 }
+            }
+            if !self.document {
+                if count<=2 && ui.button(crate::i18n::station("AI 创作台")).clicked(){self.action=Some("studioCreate");}
+                return;
             }
             let en = crate::i18n::current().code() == "en";
             if self.level >= 1 {
@@ -457,7 +463,17 @@ impl Shortcuts {
             ui.ctx().request_repaint();
         }
         match self.action {
-            Some("redact-settings") => app.delivery.workspace.redact_draft = Some(app.delivery.workspace.redact_style.clone()),
+            Some("redact-settings") => {
+                let ctx = ui.ctx();
+                let anchor = button_rect(ctx, "redact");
+                let workspace = &mut app.delivery.workspace;
+                workspace.redact_anchor = ctx.pointer_interact_pos().map(|pos| {
+                    anchor.filter(|rect| rect.contains(pos))
+                        .unwrap_or_else(|| egui::Rect::from_center_size(pos, vec2(26., 24.)))
+                }).or(anchor);
+                workspace.redact_open = true;
+                ctx.request_repaint();
+            }
             Some("redact") => {
                 let style = app.delivery.workspace.redact_style.clone();
                 app.delivery.message=redaction::apply(app,&style).err().unwrap_or_default();
@@ -471,11 +487,12 @@ impl Shortcuts {
             Some("archive" | "quick") => app.delivery.message = deliver(app, self.action == Some("archive")).err().unwrap_or_default(),
             Some("export") => app.delivery.message = super::super::open(app).err().unwrap_or_default(),
             Some("studioProof") => app.delivery.proof.open = !app.delivery.proof.open,
-            Some(id @ "studioNotes") => {
-                let rect=button_rect(ui.ctx(),id).or_else(||ui.ctx().pointer_interact_pos().map(|p|egui::Rect::from_center_size(p,vec2(22.,22.))));
-                if let Some(button)=rect {
-                    if let Err(e)=crate::panel_docking::toggle_at_status(app,id,button,ui.ctx().content_rect()){app.delivery.message=e;}
-                } else { toggle(app,id); }
+            Some("studioNotes") => pin_result(app,ui.ctx(),super::open_image()),
+            Some("capture-pin") => {
+                let w=&mut app.delivery.workspace;
+                if w.waiting.is_none() && w.pins.len()<8 && let Some(st)=app.session.active(){
+                    w.waiting=Some((st.doc.name.clone(),snapshot(st.doc.clone(),1600,ui.ctx())));
+                }
             }
             Some(id) => toggle(app, id),
             None => {}
@@ -585,7 +602,7 @@ pub(crate) fn fixed_canvas(app:&mut PhotocraftApp, ui:&mut Ui) {
         else {strip.set_width(width);canvas.min.x=strip.max.x+1.;}
         egui::Rect::from_center_size(if w.right {strip.left_center()} else {strip.right_center()},vec2(7.,strip.height()))
     };
-    let grip=ui.interact(edge,ui.id().with("rail-grip"),egui::Sense::drag())
+    let grip=ui.interact(edge,ui.scope_id().with("rail-grip"),egui::Sense::drag())
         .on_hover_cursor(if bottom {egui::CursorIcon::ResizeVertical} else {egui::CursorIcon::ResizeHorizontal});
     if bottom || !w.right {
         ui.painter().rect_filled(edge.shrink(2.5),1.,ui.style().interact(&grip).bg_stroke.color);
@@ -615,7 +632,7 @@ pub(super) fn rail(app: &mut PhotocraftApp, ui: &mut Ui) {
     let active = app.session.active_index();
     let pointer = crate::panels::layer_transfer::pointer_if_armed(app, ui.ctx());
     let w = &mut app.delivery.workspace;
-    let mut pin = false;
+
     let mut switch = None;
     let mut close_id = None;
     let mut to = None;
@@ -640,7 +657,6 @@ pub(super) fn rail(app: &mut PhotocraftApp, ui: &mut Ui) {
                 "小图  ···"
             },
             |ui| {
-                if ui.button(crate::i18n::station("批量 OCR 命名…")).clicked(){ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("station-ocr-batch"),true));ui.close();}
                 rail_menu(w, ui, bottom, &mut placement, arrange, &mut resize);
             },
         )
@@ -774,7 +790,7 @@ pub(super) fn rail(app: &mut PhotocraftApp, ui: &mut Ui) {
                 }
                 if ui.add_enabled(w.waiting.is_none() && w.pins.len() < 8, Button::new("固定为参考图")).clicked() {
                     w.waiting = Some((st.doc.name.clone(), snapshot(st.doc.clone(), 1280, ui.ctx())));
-                    pin = true;
+
                     ui.close();
                 }
                 if let Some(path) = st.path.as_deref()
@@ -813,9 +829,7 @@ pub(super) fn rail(app: &mut PhotocraftApp, ui: &mut Ui) {
             w.drag = None;
         }
     }
-    if pin {
-        let _ = crate::panel_docking::show_panel(app, "studioNotes", Some(true));
-    }
+
     if let Some(zone) = placement {
         super::position(app, "studioStrip", "canvas", zone);
     } else if resize && let Err(e) = fit_strip(app) {
@@ -861,67 +875,49 @@ pub(super) fn reference(app: &mut PhotocraftApp, ui: &mut Ui) {
         match result {
             Ok(Some((name, img))) => {
                 w.serial += 1;
-                w.pins.push(Pin { turns: 0, key: w.serial, name, image: pixels::texture(ui.ctx(), "Pin", &img), zoom: 1. });
+                w.pins.push(Pin { turns: 0, key: w.serial, name, image: pixels::texture(ui.ctx(), "Pin", &img), source:img, zoom: 0.,closing:None });
                 w.current = w.pins.len() - 1;
             }
             Ok(None) => {}
             Err(e) => app.delivery.message = e,
         }
     }
-    if w.pins.is_empty() {
-        ui.separator();
-        ui.weak("固定一张快照后可切换文档对照。拖动面板标签即可浮动。");
-        if w.waiting.is_some() {
-            ui.spinner();
-        }
-        return;
-    }
-    w.current = w.current.min(w.pins.len() - 1);
-    ui.horizontal_wrapped(|ui| {
-        for (i, p) in w.pins.iter().enumerate() {
-            let size = p.image.size_vec2();
-            let image = egui::Image::new((p.image.id(), size * (36. / size.max_elem()))).alt_text(p.name.clone());
-            if ui.add(Button::image(image).selected(i == w.current)).on_hover_text(&p.name).clicked() {
-                w.current = i;
+}
+
+// Each pin owns its viewport. Closing a pin never changes a document.
+pub(super) fn float_pins(app:&mut PhotocraftApp,ctx:&egui::Context){
+    let w=&mut app.delivery.workspace;
+    if w.pins.is_empty(){return;}
+    let icon=w.icons.get(1).map(|t|t.id());
+    let mut open=None;
+    let screen=ctx.input(|i|i.viewport().monitor_size).unwrap_or(ctx.content_rect().size());
+    w.pins.retain_mut(|pin|{
+        let original=pin.image.size_vec2();
+        let size=if pin.turns%2==0{original}else{vec2(original.y,original.x)};
+        let fit=|area:egui::Vec2|(area.x/size.x).min(area.y/size.y);
+        let max=fit(screen-vec2(32.,82.)).max(0.01);
+        let min=(86./size.x.max(size.y)).min(max);
+        if pin.zoom==0.{pin.zoom=fit((screen*0.5).min(vec2(400.,440.)));}
+        pin.zoom=pin.zoom.clamp(min,max);
+        let bounds=size*pin.zoom+vec2(16.,30.);
+        let mut remove=false;
+        let builder=egui::ViewportBuilder::default().with_title(&pin.name)
+            .with_decorations(false).with_transparent(true).with_resizable(false)
+            .with_inner_size(bounds).with_window_level(egui::WindowLevel::AlwaysOnTop);
+        let id=egui::ViewportId::from_hash_of(("pcs-floating-pin",pin.key));
+        let _=ctx.try_show_viewport_immediate(id,builder,|ui,class|{
+            if class==egui::ViewportClass::EmbeddedWindow{return;}
+            remove=ui.input(|i|i.viewport().close_requested());
+            let origin=ui.ctx().content_rect().min+vec2(8.,21.);
+            let now=ui.input(|i|i.time);
+            let mut rect=egui::Rect::from_min_size(origin,size*pin.zoom);
+            if let Some(t)=pin.closing{
+                let k=(1.-(now-t) as f32/0.14).clamp(0.,1.);
+                if k<=0.{remove=true;return;}
+                rect=egui::Rect::from_center_size(rect.center(),rect.size()*k);
+                ui.ctx().request_repaint();
             }
-        }
-    });
-    let pin = &mut w.pins[w.current];
-    let mut remove = false;
-    ui.horizontal_wrapped(|ui| {
-        // Draw the turn arrow ourselves. The default CJK font may lack U+21BB.
-        let rotate = ui.add(egui::Button::new("").min_size(vec2(28., 21.))).on_hover_text("顺时针旋转 90°");
-        let center = rotate.rect.center();
-        let stroke = egui::Stroke::new(1.5, ui.style().interact(&rotate).fg_stroke.color);
-        let arc = (0..=24).map(|n| {
-            let t = (45.0 + n as f32 * 11.25).to_radians();
-            center + vec2(t.cos(), t.sin()) * 5.5
-        }).collect();
-        ui.painter().add(egui::Shape::line(arc, stroke));
-        ui.painter().add(egui::Shape::line(vec![
-            center + vec2(4., -7.), center + vec2(4., -3.), center + vec2(0., -3.)
-        ], stroke));
-        if rotate.clicked() {
-            pin.turns = (pin.turns + 1) % 4;
-        }
-        if ui.button("−").clicked() {
-            pin.zoom = (pin.zoom / 1.25).max(0.1);
-        }
-        if ui.button("适应").clicked() {
-            pin.zoom = 1.;
-        }
-        if ui.button("＋").clicked() {
-            pin.zoom = (pin.zoom * 1.25).min(32.);
-        }
-        remove = ui.button(crate::i18n::station("移除")).clicked();
-        ui.add(egui::Label::new(&pin.name).truncate());
-    });
-    let original = pin.image.size_vec2();
-    let size = if pin.turns % 2 == 0 { original } else { vec2(original.y, original.x) };
-    let avail = ui.available_size().max(vec2(58., 58.));
-    let scale = (avail.x / size.x).min(avail.y / size.y) * pin.zoom;
-    egui::ScrollArea::both().id_salt(pin.key).auto_shrink([false, false]).show(ui, |ui| {
-        let (rect, _) = ui.allocate_exact_size(size * scale, egui::Sense::hover());
+            for i in 1..7{ui.painter().rect_filled(rect.translate(vec2(0.,2.)).expand(i as f32),2.,egui::Color32::from_black_alpha(17));}
         let mut mesh = egui::Mesh::with_texture(pin.image.id());
         let corners = [egui::pos2(0.,0.),egui::pos2(1.,0.),egui::pos2(1.,1.),egui::pos2(0.,1.)];
         for (i, point) in [rect.left_top(),rect.right_top(),rect.right_bottom(),rect.left_bottom()].into_iter().enumerate() {
@@ -931,9 +927,43 @@ pub(super) fn reference(app: &mut PhotocraftApp, ui: &mut Ui) {
         }
         mesh.indices.extend_from_slice(&[0,1,2,0,2,3]);
         ui.painter().add(mesh);
+
+            let tag=egui::Rect::from_center_size(rect.center_top(),vec2(34.,34.));
+            if let Some(icon)=icon{ui.painter().image(icon,tag,egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.,1.)),egui::Color32::WHITE);}
+            else{ui.painter().circle_filled(tag.center(),9.,egui::Color32::RED);}
+            if pin.closing.is_some(){return;}
+            let body=ui.interact(rect,ui.scope_id().with("move"),egui::Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
+            let head=ui.interact(tag,ui.scope_id().with("pin"),egui::Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if head.clicked(){pin.closing=Some(now);ui.ctx().request_repaint();}
+            if body.drag_started()||head.drag_started(){ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);}
+            if ui.input(|i|i.pointer.hover_pos().is_some()){
+                let mut tool=|x:f32,label:&str|ui.put(egui::Rect::from_min_size(egui::pos2(x,rect.top()+4.),vec2(24.,24.)),Button::new(label)).clicked();
+                if tool(rect.left()+4.,"↻"){pin.turns=(pin.turns+1)%4;ctx.request_repaint_of(egui::ViewportId::ROOT);}
+                if tool(rect.right()-56.,"↗"){open=Some((pin.name.clone(),pin.source.clone(),pin.turns));}
+                if tool(rect.right()-28.,"×"){pin.closing=Some(now);ui.ctx().request_repaint();}
+                let handle=egui::Rect::from_min_size(rect.max-vec2(19.,19.),vec2(19.,19.));
+                ui.painter().line_segment([handle.left_bottom(),handle.right_top()],egui::Stroke::new(2.,egui::Color32::GRAY));
+                let grip=ui.interact(handle,ui.scope_id().with("resize"),egui::Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+                let delta=ui.input(|i|i.events.iter().map(|e|match e{
+                    egui::Event::MouseWheel{unit,delta,..}=>delta.y/if *unit==egui::MouseWheelUnit::Point{60.}else{1.},_=>0.
+                }).sum::<f32>());
+                let mut z=pin.zoom*1.12_f32.powf(delta)*ui.input(|i|i.zoom_delta());
+                if grip.dragged()&&let Some(p)=grip.interact_pointer_pos(){z=(p-origin).dot(size)/size.length_sq();}
+                z=z.clamp(min,max);
+                if (z-pin.zoom).abs()>0.00001{
+                    pin.zoom=z;
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(size*z+vec2(16.,30.)));
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }
+            }
+        });
+        if remove{ctx.request_repaint_of(egui::ViewportId::ROOT);}
+        !remove
     });
-    if remove {
-        w.pins.remove(w.current);
+    if let Some((name,mut img,turns))=open{
+        for _ in 0..turns{img=image::imageops::rotate90(&img);}
+        let stem=Path::new(&name).file_stem().unwrap_or_default().to_string_lossy();
+        app.delivery.message=pixels::png(&img).and_then(|b|app.open_bytes(&format!("{stem}.png"),&b).map(|_|())).err().unwrap_or_default();
     }
 }
 #[derive(Default)]
@@ -1029,9 +1059,9 @@ fn pin_result(app:&mut PhotocraftApp,ctx:&egui::Context,result:super::ImageInput
     match result {
         Ok(Some((name,img))) if w.pins.len()<8 && w.waiting.is_none()=>{
             w.serial+=1;
-            w.pins.push(Pin{turns:0,key:w.serial,name,image:pixels::texture(ctx,"Pin",&img),zoom:1.});
+            w.pins.push(Pin{turns:0,key:w.serial,name,image:pixels::texture(ctx,"Pin",&img),source:img,zoom:0.,closing:None});
             w.current=w.pins.len()-1;
-            let _=crate::panel_docking::show_panel(app,"studioNotes",Some(true));
+            ctx.request_repaint();
         }
         Err(e)=>app.delivery.message=e,
         _=>app.delivery.message="请检查参考图，最多固定 8 张".into(),

@@ -117,6 +117,17 @@ impl AdjustField {
         let mut slider = SliderField::new(self.label.clone(), Bind::given(value).reset(self.default), self.range.clone())
             .step(self.stride())
             .wheel_step(self.stride().max(0.01));
+        // A neutral zero belongs at the midpoint, even for Contrast (-50..100).
+        // Curve only the track. Number entry, keyboard steps and the image math
+        // continue to operate in the adjustment's native units.
+        if self.default == 0.0 && *self.range.start() < 0.0 && *self.range.end() > 0.0
+            && -*self.range.start() != *self.range.end()
+        {
+            slider = slider.scale(craft_ui::value_drag::SliderScale::custom(
+                |v, lo, hi| 0.5 + 0.5 * v / if v < 0.0 { -lo } else { hi },
+                |t, lo, hi| (2.0 * t - 1.0) * if t < 0.5 { -lo } else { hi },
+            ));
+        }
         if let Some(kind) = self.unit_kind {
             slider = slider.unit_kind(kind);
         }

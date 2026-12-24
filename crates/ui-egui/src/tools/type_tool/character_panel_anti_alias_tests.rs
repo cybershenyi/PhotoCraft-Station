@@ -125,3 +125,16 @@ fn properties_keeps_one_anti_aliasing_select() {
     let h = harness(app, true);
     assert_eq!(h.query_all_by_role_and_label(Role::ComboBox, SELECT).count(), 1);
 }
+
+#[test]
+fn character_number_releases_focus() {
+    let mut h = harness(new_app(), false);
+    for key in [egui::Key::Enter, egui::Key::Escape] {
+        h.get_by_role_and_label(Role::SpinButton, "Font size").click();
+        h.run_steps(3);
+        assert!(h.state().ctx().memory(|m| m.focused().is_some()));
+        h.key_press(key);
+        h.run_steps(3);
+        assert!(h.state().ctx().memory(|m| m.focused().is_none()), "{key:?}");
+    }
+}

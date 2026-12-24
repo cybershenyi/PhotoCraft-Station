@@ -831,8 +831,6 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     #[cfg(any(target_os = "macos", windows))]
     (&["Window"], "API 控制台", None, "window.panel.studioAccounts"),
     #[cfg(any(target_os = "macos", windows))]
-    (&["Window"], "究极大爆炸", None, "window.panel.studioUltimate"),
-    #[cfg(any(target_os = "macos", windows))]
     (&["Window"], "大爆炸", None, "window.panel.studioWords"),
     #[cfg(any(target_os = "macos", windows))]
     (&["Window"], "整理图层", None, "window.panel.studioTidy"),

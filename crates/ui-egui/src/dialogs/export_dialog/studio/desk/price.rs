@@ -53,7 +53,7 @@ pub(super) fn estimate(seat: &Seat, response: &Value, inputs: &[Arc<Vec<u8>>], s
         let text = details["text_tokens"].as_u64().unwrap_or_default();
         return money("US$", (output as f64 * 30. + image as f64 * 8. + text as f64 * 5.) / 1_000_000.);
     }
-    if base == "https://api.x.ai/v1" && model == "grok-imagine-image-2.0" {
+    if matches!(base, GROK|XAI) && model == "grok-imagine-image-2.0" {
         // The response need not indicate whether the provider chose low or medium.
         let mut low = inputs.len() as f64 * 0.01;
         for size in sizes {

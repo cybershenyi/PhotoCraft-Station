@@ -33,6 +33,7 @@ use crate::state::Tool;
 mod box_tests;
 #[cfg(test)]
 mod corner_tests;
+mod path_corners;
 
 /// The scale a drag can reach, as `path.transform`'s.
 const MIN_SCALE: f64 = 0.01;
@@ -301,7 +302,7 @@ fn bez_path(path: &Path) -> BezPath {
 fn corners_show(app: &PhotocraftApp) -> bool {
     app.ui.transform.is_none()
         && match app.ui.tool {
-            Tool::PathSelection | Tool::Rectangle | Tool::Triangle | Tool::Polygon | Tool::Star => true,
+            Tool::DirectSelection | Tool::PathSelection | Tool::Rectangle | Tool::Triangle | Tool::Polygon | Tool::Star => true,
             Tool::Move => app.ui.tool_options.move_show_transform,
             _ => false,
         }
@@ -375,7 +376,7 @@ pub(crate) fn corner_targets(app: &PhotocraftApp) -> Vec<CornerTarget> {
         .filter_map(|id| {
             let l = st.doc.layer(id)?;
             let LayerContent::Shape(sh) = &l.content else { return None };
-            corner_target(l.id.0, sh.live.as_ref()?)
+            match &sh.live { Some(live) => corner_target(l.id.0, live), None => path_corners::target(l.id.0,&sh.path) }
         })
         .collect();
     // `selected_layers` lists bottom to top.
@@ -430,7 +431,7 @@ fn show_widgets(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
                 return None;
             }
             let LayerContent::Shape(sh) = &st.doc.layer(LayerId(now.key))?.content else { return None };
-            rounded_path(sh.live.as_ref()?, &radii).map(|p| bez_path(&p))
+            match &sh.live { Some(live) => rounded_path(live,&radii), None => path_corners::round(&sh.path,&radii) }.map(|p| bez_path(&p))
         })
         .collect();
     if !paths.is_empty() {
@@ -445,7 +446,11 @@ fn commit_corners(app: &mut PhotocraftApp, targets: &[CornerTarget], change: Opt
     for edit in &change.targets {
         let Some(target) = targets.iter().find(|t| t.key == edit.key) else { continue };
         let radii = &edit.radii;
-        let params = if target.individual {
+        let params = if let Some(LayerContent::Shape(sh)) = app.session.active().and_then(|st|st.doc.layer(LayerId(edit.key))).map(|l|&l.content)
+            && sh.live.is_none() {
+            let Some(path)=path_corners::round(&sh.path,radii) else {continue};
+            json!({"layer":edit.key,"path":photocraft_engine::vector_cmds::path_json(&path),"coalesce":key})
+        } else if target.individual {
             json!({"layer": edit.key, "radii": radii, "coalesce": key})
         } else {
             json!({"layer": edit.key, "cornerRadius": radii.first().copied().unwrap_or(0.0), "coalesce": key})

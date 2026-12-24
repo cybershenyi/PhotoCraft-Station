@@ -21,8 +21,6 @@ const PANEL_IDS: &[&str] = &[
     #[cfg(any(target_os = "macos", windows))]
     "window.panel.studioAccounts",
     #[cfg(any(target_os = "macos", windows))]
-    "window.panel.studioUltimate",
-    #[cfg(any(target_os = "macos", windows))]
     "window.panel.studioWords",
     #[cfg(any(target_os = "macos", windows))]
     "window.panel.studioTidy",

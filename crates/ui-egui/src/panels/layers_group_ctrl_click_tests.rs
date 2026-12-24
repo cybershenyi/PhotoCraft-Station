@@ -1,5 +1,4 @@
-//! #16785: Ctrl+click on a group's folder icon in the Layers panel loads no selection (a group has no pixels of its
-//! own), with or without Shift and Alt; the other thumbnails, and a group's own mask, keep loading as before.
+//! Folder thumbnails load the isolated group’s alpha. Mask thumbnails still load the mask.
 
 use craft::layers::ui::tree::LayerPart;
 use egui::Modifiers;
@@ -14,7 +13,7 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// The app with `s` open and the Layers panel showing.
 fn harness(s: Session) -> H {
-    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
+    let mut h = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
     });
@@ -66,25 +65,22 @@ fn steps(h: &H) -> usize {
 }
 
 #[test]
-fn a_ctrl_click_on_a_groups_folder_icon_loads_no_selection() {
-    let combos = [
-        ("Ctrl", Modifiers::COMMAND),
-        ("Ctrl+Shift", Modifiers::COMMAND | Modifiers::SHIFT),
-        ("Ctrl+Alt", Modifiers::COMMAND | Modifiers::ALT),
-        ("Ctrl+Shift+Alt", Modifiers::COMMAND | Modifiers::SHIFT | Modifiers::ALT),
-    ];
-    for (name, mods) in combos {
+fn a_ctrl_click_on_a_groups_folder_icon_loads_coverage() {
+    for (mods, expected) in [
+        (Modifiers::COMMAND, (300, 200, 200, 80)),
+        (Modifiers::COMMAND | Modifiers::SHIFT, (250, 200, 250, 80)),
+        (Modifiers::COMMAND | Modifiers::ALT, (250, 200, 50, 80)),
+        (Modifiers::COMMAND | Modifiers::SHIFT | Modifiers::ALT, (300, 200, 50, 80)),
+    ] {
         let mut h = harness(grouped(false));
-        // A selection to keep: Alt subtracts from it and Shift+Alt intersects with it, which an empty one wouldn't show.
-        h.state_mut().run("select.rect", json!({"x": 20, "y": 30, "width": 40, "height": 50})).unwrap();
+        h.state_mut().run("select.rect", json!({"x":250,"y":200,"width":100,"height":80})).unwrap();
         h.run_steps(2);
-        let before = (selection(&h), active(&h), steps(&h));
-        assert!(before.0.is_some());
+        let before = (active(&h), steps(&h));
         let at = thumb(&h, "Group", LayerPart::Pixels).center();
         click(&mut h, at, mods);
-        assert_eq!(selection(&h), before.0, "{name}: a group's folder icon leaves the selection as it was");
-        assert_eq!(active(&h), before.1, "{name}: the active layer stays");
-        assert_eq!(steps(&h), before.2, "{name}: no history step");
+        assert_eq!(selection(&h), Some(expected), "{}", h.state().ui.status);
+        assert_eq!(active(&h), before.0);
+        assert_eq!(steps(&h), before.1 + 1);
     }
 }
 

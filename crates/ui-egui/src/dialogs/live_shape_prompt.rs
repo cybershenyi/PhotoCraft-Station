@@ -57,8 +57,11 @@ fn open(app: &mut PhotocraftApp, r: PathRef, title: &str, command: &'static str,
     if !is_live(app, r) || alerts::dismissed(app, PREF) {
         return false;
     }
-    let prompt = StandardPrompt::custom(tl!(QUESTION).to_owned())
-        .title(tl!(title).to_owned())
+    let zh = crate::i18n::current().code().starts_with("zh");
+    let question = if zh { "此操作会将实时形状转换为普通路径。是否继续？" } else { tl!(QUESTION) };
+    let heading = if !zh { tl!(title) } else if title == "Direct Selection" { "直接选择工具" } else { "删除锚点工具" };
+    let prompt = StandardPrompt::custom(question.to_owned())
+        .title(heading.to_owned())
         .button(PromptChoice::Proceed, tl!("Yes").to_owned())
         .button(PromptChoice::Cancel, tl!("No").to_owned())
         .dont_show_again()

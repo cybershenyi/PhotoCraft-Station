@@ -65,9 +65,8 @@ use craft_ui::canvas_controls::{Marquee, MarqueeLook};
 use craft_ui::contract::{Bind, BodyCx, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _, Tracked, clicked};
 use craft_ui::dialog::{
     DialogResult, DialogWords, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowTitle, FullWindowView,
-    FullWindowWorkspace, RasterOverlay, SideFooter, WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
+    FullWindowWorkspace, RasterOverlay, WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
 };
-use craft_ui::layout_components::Row;
 use craft_ui::patterns::form_dialogs::{FormDialogWords, ParamDialogWords};
 use craft_ui::primitives::{Checker, IconSpec};
 use craft_ui::rails::{LastUsed, RailTool, ToolRail, ToolSlot};
@@ -418,11 +417,11 @@ impl ContentAwareFillWorkspace {
                 FooterButton::new(dialog.apply.clone(), DialogRole::Other).stays_open(true),
                 FooterButton::new(common.cancel.clone(), DialogRole::Cancel),
             ])
-            .side_footer(SideFooter::bottom().leading(|ui| {
+            .footer(|ui, _| {
                 let icon = IconSpec::svg(IconId::new("undo"));
                 reset_all = clicked(&IconButton::new(icon).label(params.reset.clone()).id_salt("reset-all").show(ui));
-            }))
-            .sides(|ui, _| {
+            })
+            .show(ui, |ui, cx| {
                 let mut guard = this.borrow_mut();
                 // Size only the new native child. Never override a subsequent user move or resize.
                 let ctx = ui.ctx();
@@ -434,11 +433,7 @@ impl ContentAwareFillWorkspace {
                         ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(rect.min + (room - size) * 0.5));
                     }
                 }
-                guard.show_sides(ui, &env, source);
-            })
-            .show(ui, |ui, cx| {
-                let mut guard = this.borrow_mut();
-                guard.show_body(ui, cx, &env, source);
+                guard.show_columns(ui, cx, &env, source);
             });
 
         let work = this.into_inner();
@@ -567,62 +562,79 @@ impl ContentAwareFillWorkspace {
 }
 
 impl ContentAwareFillWorkspace {
-    /// The two side columns: the panel with the footer's content, and the Preview.
-    fn show_sides(&mut self, ui: &mut Ui, env: &Env, source: &dyn FillSource) {
+    /// Sampling and preview geometry for screen interaction tests.
+    #[cfg(feature = "screen-testing")]
+    pub fn canvas_views(&self) -> [craft_behavior::CanvasView; 2] {
+        [self.view.view(), self.preview_view.view()]
+    }
+
+    // Use the actual child window on every pass, including the first native resize.
+    // Measuring a fill-sized canvas inside an intrinsic side column can consume
+    // the entire window and leave the sampling view only a few pixels wide.
+    fn show_columns(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, env: &Env, source: &dyn FillSource) {
+        let area = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+        if area.width() < 3.0 || area.height() < 1.0 { return; }
+        let split = ui.scope_id().with("station-fill-preview");
+        let settings = (area.width() * 0.31).clamp(260., 305.).min(area.width() * 0.38);
+        let gap = 10_f32.min(area.width() * 0.02);
+        let space = area.width() - settings - gap;
+        let min = (space * 0.45).min(218.);
+        let max = space - (space * 0.5).min(238.);
+        let mut width = ui.ctx().data(|d| d.get_temp::<f32>(split)).unwrap_or(space * 0.45).clamp(min, max);
+        let x = area.right() - width;
+        let zone = egui::Rect::from_x_y_ranges(x-gap..=x, area.y_range());
+        let grab = ui.interact(zone, split, egui::Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        if grab.dragged_by(egui::PointerButton::Primary) {
+            width = (width - grab.drag_delta().x).clamp(min, max);
+            ui.ctx().data_mut(|d| d.insert_temp(split, width));
+            ui.ctx().request_repaint();
+        }
+        let right = area.right() - width;
+        let left = right - gap - settings;
+        ui.painter().vline(right-gap*0.5, area.y_range(), ui.style().interact(&grab).fg_stroke);
+        let mut column = |name, lo, hi| {
+            let rect = egui::Rect::from_x_y_ranges(lo..=hi, area.y_range());
+            let mut child = ui.new_child(egui::UiBuilder::new().id_salt(name).max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+            child.set_clip_rect(ui.clip_rect().intersect(rect));
+            child
+        };
+        let mut controls = column("fill-settings", left, right-gap);
+        let mut result = column("fill-result", right, area.right());
+        let mut sampling_ui = column("fill-source", area.left(), left);
         let words = env.words::<FillWords>();
         let preview = env.words::<FormDialogWords>().preview.clone();
         let error = self.error.as_ref().map(|issue| issue.text(env));
         let sampling = self.session.sampling;
         let panel = FullWindowSide::new(words.name.clone())
-            .show(ui, |ui, _| FillPanel::new(Bind::bound(&mut self.settings), sampling).error(error.as_deref()).show(ui))
+            .fill_rest().show(&mut controls, |ui, _| FillPanel::new(Bind::bound(&mut self.settings), sampling).error(error.as_deref()).show(ui))
             .inner;
         if let Some(panel) = panel {
             self.absorb_panel(panel);
         }
-        let split=ui.scope_id().with("station-fill-preview");
-        let max=(ui.ctx().content_rect().width()-520.).max(140.);
-        let width=ui.ctx().data(|d|d.get_temp::<f32>(split)).unwrap_or(ui.ctx().content_rect().width() * 0.29).clamp(140.,max);
-        let mut nav=self.navigation;
-        nav.wheel=craft_ui::canvas::WheelScheme::Zoom;
-        nav.middle_button=craft_behavior::MiddleButton::Pan;
-        let before=self.preview_view.view();
-        let side=FullWindowSide::new(preview).unscrolled().show(ui, |ui, _| {
-            ui.set_width(width);
+        let nav = self.canvas_navigation();
+        {
+            let ui = &mut result;
+            ui.add_space(6.);
+            ui.strong(env.view().resolve(&Label::from(preview)).as_str());
+            ui.separator();
             let image = source.preview().unwrap_or_else(|| source.image());
-            FillPreviewPane::new(&mut self.preview_view, &mut self.framing, &self.preview, image)
+            let before = self.preview_view;
+            let response = FillPreviewPane::new(&mut self.preview_view, &mut self.framing, &self.preview, image)
                 .frame(source.sampling_window())
                 .navigation(nav)
                 .checkerboard(self.checkerboard)
                 .show(ui);
-        });
-        let mut r=side.response.rect;
-        // FullWindowSide reports its intrinsic height (often only the title
-        // and zoom controls). The canvas below fills the remaining window.
-        r.max.y=r.max.y.max(ui.ctx().content_rect().bottom()-44.);
-        let (at,held,origin,delta,wheel)=ui.input(|i|(
-            i.pointer.hover_pos(),i.pointer.button_down(egui::PointerButton::Middle),
-            i.pointer.press_origin(),i.pointer.delta(),i.smooth_scroll_delta().y));
-        let pane=egui::Rect::from_min_max(r.min+egui::vec2(4.,60.),r.max);
-        let mut after=self.preview_view.view();
-        if held && origin.is_some_and(|p|pane.contains(p)) && delta!=egui::Vec2::ZERO && after.center==before.center{
-            after.center.x-=f64::from(delta.x)/after.zoom;
-            after.center.y-=f64::from(delta.y)/after.zoom;
-            self.preview_view=self.preview_view.took(after);
-            ui.ctx().request_repaint();
+            navigate(ui, &response, before, &mut self.preview_view);
         }
-        if wheel!=0. && at.is_some_and(|p|pane.contains(p)) && after.zoom==before.zoom {
-            let z=self.preview_view.device_zoom()*(f64::from(wheel).clamp(-100.,100.)*0.005).exp();
-            self.preview_view.set_device_zoom(z);
-            ui.ctx().request_repaint();
-        }
-        let zone=egui::Rect::from_center_size(r.left_center(),egui::vec2(9.,r.height()));
-        let grab=ui.interact(zone,split,egui::Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-        if grab.dragged(){
-            let next=(width-grab.drag_delta().x).clamp(140.,max);
-            ui.ctx().data_mut(|d|d.insert_temp(split,next));
-            ui.ctx().request_repaint();
-        }
-        ui.painter().vline(r.left(),r.y_range(),ui.style().interact(&grab).fg_stroke);
+        self.show_body(&mut sampling_ui, cx, env, source);
+        ui.advance_cursor_after_rect(area);
+    }
+
+    fn canvas_navigation(&self) -> NavigationOptions {
+        let mut nav = self.navigation;
+        nav.wheel = craft_ui::canvas::WheelScheme::Zoom;
+        nav.middle_button = craft_behavior::MiddleButton::Pan;
+        nav
     }
 
     /// What the panel reported: a slider's gesture, a sampling option, a Reset, the colour request.
@@ -719,16 +731,26 @@ impl ContentAwareFillWorkspace {
                 self.apply_reset(FillReset::FillArea);
             }
 
-            Row::new().fill().show(ui, |ui, _| {
-                let rail = ToolRail::new(words.tools.clone(), &self.slots, &self.tool, &self.last_used).show_column(ui, |_, _| {});
+            {
+                let room = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+                let mut tools = ui.new_child(egui::UiBuilder::new().id_salt("fill-tools").max_rect(room));
+                let rail = ToolRail::new(words.tools.clone(), &self.slots, &self.tool, &self.last_used).show_column(&mut tools, |_, _| {});
                 if let Some(next) = rail.last_used {
                     *self.last_used = next;
                 }
                 if let Some(tool) = rail.select {
                     self.pick(Some(&ctx), tool);
                 }
-                self.show_canvas(ui, source, &words);
-            });
+                let mut rect = room;
+                rect.min.x += tools.min_rect().width().clamp(36., 54.) + 4.;
+                if rect.is_positive() {
+                    let mut canvas = ui.new_child(egui::UiBuilder::new().id_salt("fill-canvas").max_rect(rect));
+                    canvas.set_clip_rect(rect);
+                    craft_ui::layout_components::Stack::new().fill().show_at(&mut canvas, rect, |ui, _| {
+                        self.show_canvas(ui, source, &words);
+                    });
+                }
+            }
         }
         self.absorb_canvas_events();
         self.ask_for_preview(cx, source);
@@ -751,9 +773,11 @@ impl ContentAwareFillWorkspace {
         let resize = falloff.as_ref().and_then(|falloff| self.canvas.resize().preview(falloff));
         let fill_area_name = words.fill_area.clone();
 
+        let before = self.view;
+        let nav = self.canvas_navigation();
         let mut canvas = FullWindowCanvas::new(Bind::bound(&mut self.view), image)
             .checkerboard(self.checkerboard)
-            .navigation(self.navigation)
+            .navigation(nav)
             .controls(|ui, rect| {
                 if let Some(edges) = &ants {
                     Marquee::segments(fill_area_name.clone(), edges.iter().copied()).look(MarqueeLook::Ants).show_at(ui, rect);
@@ -776,6 +800,7 @@ impl ContentAwareFillWorkspace {
                 canvas.tool(&mut tool).show(ui)
             }
         };
+        navigate(ui, &shown.response, before, &mut self.view);
         self.canvas_id = Some(shown.response.id);
     }
 
@@ -1087,5 +1112,37 @@ impl FullWindowWorkspace for ContentAwareFillWorkspace {
 
     fn closed(&mut self, ctx: &Context) {
         self.store(ctx);
+    }
+}
+
+// Some native child hosts only forward pointer state. Fall back only for
+// gestures that the tool host has not already handled on this canvas.
+fn navigate(ui: &Ui, response: &egui::Response, before: FullWindowView, view: &mut FullWindowView) {
+    if ui.is_sizing_pass() || !ui.is_visible() { return; }
+    let old = before.view();
+    let mut next = view.view();
+    let rect = next.rect.intersect(ui.clip_rect());
+    if !response.enabled() {return;}
+    let (cursor, origin, middle, delta, wheel) = ui.input(|i| (
+        i.pointer.hover_pos(), i.pointer.press_origin(), i.pointer.button_down(egui::PointerButton::Middle),
+        i.pointer.delta(), i.smooth_scroll_delta().y,
+    ));
+    if middle && origin.is_some_and(|p| rect.contains(p)) && next.center == old.center && delta != egui::Vec2::ZERO {
+        next.center.x -= f64::from(delta.x) / next.zoom;
+        next.center.y -= f64::from(delta.y) / next.zoom;
+        *view = view.took(next);
+        ui.ctx().request_repaint();
+    } else if !middle && wheel != 0. && next.zoom == old.zoom
+        && let Some(p) = cursor.filter(|p| rect.contains(*p))
+    {
+        let device = view.device_zoom() * (f64::from(wheel).clamp(-100.,100.) * 0.005).exp();
+        view.set_device_zoom(device);
+        let mut zoomed = view.view();
+        let offset = p - next.rect.center();
+        let scale = next.zoom.recip() - zoomed.zoom.recip();
+        zoomed.center.x = next.center.x + f64::from(offset.x) * scale;
+        zoomed.center.y = next.center.y + f64::from(offset.y) * scale;
+        *view = view.took(zoomed);
+        ui.ctx().request_repaint();
     }
 }

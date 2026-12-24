@@ -449,7 +449,8 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
     }
     let colors = crate::theme::Tokens::get(ui.ctx());
     let recent = if app.session.prefs().interface.show_home_recent_files { app.ui.recent_files.iter().take(24).cloned().collect::<Vec<_>>() } else { vec![] };
-    let width = (ui.available_width() - 32.).max(80.);
+    let inset = (ui.available_width() * 0.035).clamp(16., 48.);
+    let width = (ui.available_width() - 2. * inset).max(80.);
     let offset = ((ui.available_width() - width) * 0.5).max(0.);
     let top = if recent.is_empty() && !d.library.active() { (ui.available_height() * 0.09).min(76.) } else { (ui.available_height() * 0.055).clamp(20., 54.) };
     let mut recent_action = None;
@@ -457,7 +458,7 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
     // Keep the settings in the viewport header, outside the centered project scroller.
     ui.add_space(10.);
     ui.horizontal_top(|ui| {
-        ui.add_space(10.);
+        ui.add_space(inset);
         if !app.session.documents().is_empty() {
             let button = Button::new(RichText::new("   返回画布").strong())
                 .min_size(vec2(100., 28.)).corner_radius(14.);
@@ -469,7 +470,7 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
             }
             back = r.clicked();
         }
-        let room = (ui.available_width() - 14.).max(1.);
+        let room = (ui.available_width() - inset).max(1.);
         let gap = (room - d.home.controls_width - 1.).max(0.);
         let start = ui.cursor().min + vec2(if d.home.controls_width > 0. {gap} else {0.}, 0.);
         let bounds = egui::Rect::from_min_size(start, vec2(room, 28.));

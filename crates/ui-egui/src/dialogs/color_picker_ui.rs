@@ -175,7 +175,7 @@ fn converter(app: &PhotocraftApp) -> CmykConverter {
 /// Opens `dialog` for `target` with the app's picker features, under `parent` when it has one. No screen eyedropper
 /// button: the reference application's picker has none and samples by a click on the canvas (#17017).
 fn launch(app: &mut PhotocraftApp, dialog: ColorPickerDialog, parent: Option<DialogId>, target: PickTarget) -> DialogId {
-    let mut dialog = dialog.cmyk(&converter(app)).canvas_samples(true).eyedropper(false).add_to_swatches(true).instance(target.identity());
+    let mut dialog = dialog.remember_placement(TOOL_COLOR_PLACEMENT).cmyk(&converter(app)).canvas_samples(true).eyedropper(false).add_to_swatches(true).instance(target.identity());
     // In a Lab document the picker opens on `L:` (#19716) and keeps the Lab values it shows (#19720).
     if lab_document(app) {
         dialog = dialog.focus_lab_lightness().lab_values_as_shown();
@@ -197,7 +197,7 @@ pub(crate) fn lab_document(app: &PhotocraftApp) -> bool {
 }
 
 /// Where the foreground and background pickers open: one place for both, the one the last of them was closed at, as in
-/// the reference application (#19689). Pickers for other colours keep their own placement.
+/// the reference application (#19689). All picker targets share the same placement.
 const TOOL_COLOR_PLACEMENT: SaveKey = SaveKey::new("photocraft.colorPicker.toolColors");
 
 /// Opens the picker for the foreground or background colour.
@@ -207,7 +207,6 @@ pub fn open(app: &mut PhotocraftApp, target: &str) -> DialogId {
     let rgb = [c[0], c[1], c[2]];
     let color = Srgba::from_rgb_array(rgb);
     let mut dialog = if background { ColorPickerDialog::background(color) } else { ColorPickerDialog::foreground(color) };
-    dialog = dialog.remember_placement(TOOL_COLOR_PLACEMENT);
     // A colour that was picked as CMYK shows the inks it was picked as, not what its sRGB stand-in converts to (#4196).
     if let Some(inks) = app.session.tools.picked_role_cmyk(usize::from(background)) {
         dialog = dialog.kept(inks_model(inks));

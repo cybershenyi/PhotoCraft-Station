@@ -206,3 +206,19 @@ fn a_held_corner_widget_is_no_snap_target_without_the_box() {
     testing::release(&mut app, [64.0, 64.0], NONE);
     assert!(super::pressed_layers(&app).is_empty(), "nothing is held after the release");
 }
+
+#[test]
+fn converted_path_widgets_still_drag_and_undo() {
+    let mut app = app(Tool::PathSelection);
+    let id = active(&app);
+    let path = app.run("shape.info", json!({"layer":id.0})).unwrap()["path"].clone();
+    app.run("shape.edit", json!({"layer":id.0,"path":path})).unwrap();
+    testing::frame(&mut app);
+    assert_eq!(corner_targets(&app).len(), 1);
+    let n = steps(&app);
+    drag(&mut app, [60.0,60.0], [70.0,70.0]);
+    assert_eq!(steps(&app),n+1);
+    assert!((corner_targets(&app)[0].corners[0].radius-30.).abs()<0.01);
+    assert!(app.session.undo());
+    assert!((corner_targets(&app)[0].corners[0].radius-20.).abs()<0.01);
+}

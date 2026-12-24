@@ -28,6 +28,28 @@ fn error(e: ureq::Error) -> String {
         _ => "请求失败，请检查网络、模型和接口地址".into(),
     }
 }
+// Never echo free-form provider messages, which may contain keys, data URLs or prompt text.
+fn invalid_request(status:u16,raw:&[u8])->String{
+    let body:Value=serde_json::from_slice(raw).unwrap_or_default();
+    let e=body.get("error").unwrap_or(&body);
+    let code=e["code"].as_str().or_else(||e["type"].as_str()).unwrap_or_default();
+    let param=e["param"].as_str().unwrap_or_default();
+    let msg=e["message"].as_str().unwrap_or_default().to_lowercase();
+    let reason=match code{
+        "content_policy_violation"|"moderation_blocked"|"safety_violations"=>"服务商内容审核未通过",
+        "invalid_image"|"invalid_image_format"|"image_parse_error"=>"无法解析输入图片，请检查图片格式",
+        "image_too_large"|"invalid_image_size"=>"输入图片尺寸或体积超限",
+        "unsupported_parameter"|"unsupported_value"=>"该模型不支持这个参数或取值",
+        "model_not_found"=>"模型不可用，请检查模型 ID 和权限",
+        _ if msg.contains("safety system")||msg.contains("content policy")=>"服务商内容审核未通过",
+        _=>"服务商拒绝了请求"
+    };
+    let mut out=format!("{reason} · HTTP {status}");
+    for s in [code,param] {
+        if !s.is_empty() && s.len()<=52 && s.bytes().all(|b|b.is_ascii_alphanumeric()||b"._[]".contains(&b)) {out.push_str(" · ");out.push_str(s);}
+    }
+    out
+}
 fn proxy()->Option<ureq::Proxy>{
     // All AI endpoints are HTTPS. ureq tries ALL_PROXY first, including SOCKS
     // proxies unsupported by this build. Honor the more specific HTTPS route.
@@ -75,14 +97,16 @@ pub(super) fn models(base: &str, key: &str) -> Result<Vec<String>, String> {
         }
         return Err("套餐接口返回了未预期的响应，未验证密钥".into());
     }
-    let mut response = agent().get(format!("{}/models", base.trim_end_matches('/'))).header("Authorization", format!("Bearer {key}")).call().map_err(error)?;
+    let base=base.trim_end_matches('/');
+    let req=agent().get(format!("{base}/models"));
+    let mut response=if base==GEMINI{req.header("x-goog-api-key",key)}else{req.header("Authorization",format!("Bearer {key}"))}.call().map_err(error)?;
     let raw = response.body_mut().with_config().limit(2 * 1024 * 1024).read_to_vec().map_err(error)?;
     let json: Value = serde_json::from_slice(&raw).map_err(|_| "模型列表无法读取")?;
-    let list: Vec<_> = json["data"]
+    let list: Vec<_> = json[if base==GEMINI {"models"}else{"data"}]
         .as_array()
         .ok_or("缺少模型列表")?
         .iter()
-        .filter_map(|v| v["id"].as_str())
+        .filter_map(|v| if base==GEMINI{v["name"].as_str()?.strip_prefix("models/").filter(|s|s.contains("image")||s.contains("banana"))}else{v["id"].as_str()})
         .filter(|s| s.len() <= 255 && !s.to_ascii_lowercase().contains("claude"))
         .take(300)
         .map(str::to_string)
@@ -92,9 +116,64 @@ pub(super) fn models(base: &str, key: &str) -> Result<Vec<String>, String> {
     }
     Ok(list)
 }
-fn json_request(seat: &Seat, base: &str, prompt: &str, inputs: &[Arc<Vec<u8>>], describe: bool) -> (String, Value) {
+fn json_request(seat:&Seat,base:&str,prompt:&str,inputs:&[Arc<Vec<u8>>],describe:bool)->(String,Value){
+    let (url,mut body)=request_body(seat,base,prompt,inputs,describe);
+    if !describe && seat.image && let Some(size)=seat.size_for(&seat.model){
+        match base {
+            GEMINI=>body["generationConfig"]["imageConfig"]=json!({"imageSize":size}),
+            BFL=>if let Some((w,h))=size.split_once('x'){
+                body["width"]=json!(w.parse::<u32>().unwrap());
+                body["height"]=json!(h.parse::<u32>().unwrap());
+            },
+            HY=>body["size"]=json!(size),
+            GROK|XAI=>body["resolution"]=json!(size),
+            _ if seat.protocol==1=>body["size"]=json!(size),
+            _ if seat.protocol==2=>body["parameters"]["size"]=json!(size.replace('x',"*")),
+            _=>{}
+        }
+    }
+    (url,body)
+}
+fn request_body(seat: &Seat, base: &str, prompt: &str, inputs: &[Arc<Vec<u8>>], describe: bool) -> (String, Value) {
     let pictures: Vec<_> = inputs.iter().map(|b| format!("data:image/png;base64,{}", STANDARD.encode(b.as_slice()))).collect();
     let n = seat.quantity.clamp(1, 4);
+    if seat.image && !describe {
+        match base {
+            "https://api.openai.com/v1" if !inputs.is_empty() && seat.model.starts_with("gpt-image")=>{
+                let images:Vec<_>=pictures.into_iter().map(|data|json!({"image_url":data})).collect();
+                let mut body=json!({"model":seat.model,"prompt":prompt,"images":images});
+                if n>1 {body["n"]=json!(n);}
+                if let Some(size)=seat.gpt_size(){body["size"]=json!(size);}
+                if let Some(q)=seat.gpt_quality(){body["quality"]=json!(q);}
+                return (format!("{base}/images/edits"),body);
+            }
+            GEMINI=>{
+                let mut parts=vec![json!({"text":prompt})];
+                parts.extend(inputs.iter().map(|im|json!({"inlineData":{"mimeType":"image/png","data":STANDARD.encode(im.as_slice())}})));
+                return (format!("{base}/models/{}:generateContent",seat.model),json!({"contents":[{"role":"user","parts":parts}],"generationConfig":{"responseModalities":["TEXT","IMAGE"]}}));
+            }
+            BFL=>{
+                let mut body=json!({"prompt":prompt,"output_format":"png"});
+                for (i,pic) in inputs.iter().enumerate(){
+                    let name=if i==0{"input_image".to_owned()}else{format!("input_image_{}",i+1)};
+                    body[name]=json!(STANDARD.encode(pic.as_slice()));
+                }
+                return (format!("{base}/{}",seat.model),body);
+            }
+            HY=>{
+                let mut content=vec![json!({"type":"text","text":prompt})];
+                content.extend(pictures.into_iter().map(|p|json!({"type":"image_url","image_url":{"url":p}})));
+                return (format!("{base}/wand/hunyuan-image/generation"),json!({"model":seat.model,"task_type":if inputs.is_empty(){"text2image"}else{"image2image"},"messages":[{"role":"user","content":content}]}));
+            }
+            GROK|XAI if !pictures.is_empty()=>{
+                let mut body=json!({"model":seat.model,"prompt":prompt,"n":n,"response_format":"b64_json"});
+                let mut images:Vec<_>=pictures.into_iter().map(|url|json!({"type":"image_url","url":url})).collect();
+                if images.len()==1{body["image"]=images.remove(0);}else{body["images"]=json!(images);}
+                return (format!("{base}/images/edits"),body);
+            }
+            _=>{}
+        }
+    }
     if !describe && seat.image && base=="https://openrouter.ai/api/v1"{
         let mut contents=vec![json!({"type":"text","text":prompt})];
         contents.extend(pictures.into_iter().map(|s|json!({"type":"image_url","image_url":{"url":s}})));
@@ -176,13 +255,15 @@ fn multipart(seat: &Seat, prompt: &str, inputs: &[Arc<Vec<u8>>], guide: Option<(
     data.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
     Ok((format!("multipart/form-data; boundary={boundary}"), data))
 }
-fn read_image(item: &Value) -> Result<Vec<u8>, String> {
+fn read_image(item: &Value, origin:&str) -> Result<Vec<u8>, String> {
     let data = item["b64_json"].as_str().or_else(||item["image_url"]["url"].as_str()).or_else(|| item["image"].as_str()).or_else(|| item["url"].as_str()).ok_or("缺少图像")?;
     if let Some(path) = data.strip_prefix("https://") {
         // Signed output URLs are accepted only on the providers' delivery domains.
         let host = path.split('/').next().unwrap_or_default();
         if host.contains(['@', ':', '\\'])
-            || ![".aliyuncs.com", ".volces.com", ".volccdn.com", ".openai.com", ".blob.core.windows.net", ".x.ai"].iter().any(|suffix| host.ends_with(suffix))
+            || !(origin==HY && host.starts_with("aigc-output-image-file-") && host.ends_with(".cos.ap-guangzhou.myqcloud.com"))
+            && !(origin==BFL && (host.ends_with(".bfl.ai")||host.ends_with(".bfl.delivery")))
+            && ![".aliyuncs.com", ".volces.com", ".volccdn.com", ".openai.com", ".blob.core.windows.net", ".x.ai"].iter().any(|suffix| host.ends_with(suffix))
         {
             return Err("请将中转站配置为返回 b64_json 图像".into());
         }
@@ -214,6 +295,34 @@ fn store_image(bytes: &[u8], name: &str, seq: usize, studio: bool) -> Result<Pat
     std::fs::File::create_new(&path).and_then(|mut f| f.write_all(bytes)).map_err(|_| "无法保存候选图")?;
     Ok(path)
 }
+fn gemini_images(v:&Value)->Vec<Value>{
+    v["candidates"].as_array().into_iter().flatten()
+        .flat_map(|c|c["content"]["parts"].as_array().into_iter().flatten())
+        .filter(|p|p["thought"]!=true)
+        .filter_map(|p|p["inlineData"]["data"].as_str().or_else(||p["inline_data"]["data"].as_str()))
+        .map(|b|json!({"b64_json":b})).collect()
+}
+
+fn poll_flux(v:&Value,key:&str)->Result<Value,String>{
+    let url=v["polling_url"].as_str().ok_or("FLUX 未返回任务地址")?;
+    let (host,path)=url.strip_prefix("https://").and_then(|u|u.split_once('/')).ok_or("无效的 FLUX 任务地址")?;
+    if !host.ends_with(".bfl.ai")||!host.bytes().all(|b|b.is_ascii_alphanumeric()||b".-".contains(&b))||!path.starts_with("v1/get_result?"){
+        return Err("已拒绝非官方 FLUX 任务地址".into());
+    }
+    let client=agent();
+    for _ in 0..120 {
+        std::thread::sleep(Duration::from_secs(2));
+        let mut r=client.get(url).header("x-key",key).call().map_err(error)?;
+        let bytes=r.body_mut().with_config().limit(1024*1024).read_to_vec().map_err(error)?;
+        let item:Value=serde_json::from_slice(&bytes).map_err(|_|"FLUX 任务格式错误")?;
+        match item["status"].as_str(){
+            Some("Ready")=>return Ok(json!({"url":item["result"]["sample"]})),
+            Some("Pending"|"Processing")=>continue,
+            _=>return Err("FLUX 未能完成任务，请检查任务状态".into()),
+        }
+    }
+    Err("FLUX 等待超时".into())
+}
 pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>], mask: Option<&[u8]>, describe: bool, gpt_edit: Option<(bool,bool)>, studio: bool) -> Result<Reply, String> {
     if !seat.valid() || (key.trim().is_empty() && !seat.is_local()) {
         return Err("请先配置接口和密钥".into());
@@ -225,9 +334,15 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
     if base == super::ARK_PLAN && !super::SEED_PLAN_MODELS.contains(&seat.model.as_str()) {
         return Err("请在接口预设中选择 Agent Plan 支持的豆包模型".into());
     }
+    if matches!(base,GEMINI|BFL|HY) && describe{return Err("该官方图像接口不支持此分析操作".into());}
+    if matches!(base,GEMINI|BFL) && (seat.model.is_empty()||!seat.model.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_.".contains(&b))||seat.model.starts_with('.')){
+        return Err("请使用官方模型 ID，不含路径前缀".into());
+    }
     let mut frame = None;
     let requested;
-    let (url, mime, data) = if base!="https://openrouter.ai/api/v1" && seat.protocol == 0 && !inputs.is_empty() && seat.image && !describe {
+    // Masked canvas edits keep the geometry-aware multipart path.
+    let reference_json=studio && base=="https://api.openai.com/v1" && seat.model.starts_with("gpt-image") && mask.is_none() && gpt_edit.is_none();
+    let (url, mime, data) = if !reference_json && !matches!(base,"https://openrouter.ai/api/v1"|GEMINI|BFL|HY|GROK|XAI) && seat.protocol == 0 && !inputs.is_empty() && seat.image && !describe {
         let mut prepared = inputs.to_vec();
         let mut instructions = prompt.to_owned();
         let mut size = None;
@@ -254,12 +369,12 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
         (format!("{base}/images/edits"), kind, bytes)
     } else {
         let (url, v) = json_request(seat, base, prompt, inputs, describe);
-        requested = v.get("size").or_else(|| v.pointer("/parameters/size"))
-            .and_then(Value::as_str).map(str::to_owned);
+        requested = v.get("size").or_else(||v.get("resolution")).or_else(||v.pointer("/generationConfig/imageConfig/imageSize")).or_else(|| v.pointer("/parameters/size"))
+            .and_then(Value::as_str).map(|s|s.replace('*',"x")).or_else(||Some(format!("{}x{}",v["width"].as_u64()?,v["height"].as_u64()?)));
         (url, "application/json".to_owned(), v.to_string().into_bytes())
     };
     let request = agent().post(url).header("Content-Type", mime);
-    let request = if key.trim().is_empty() { request } else { request.header("Authorization", format!("Bearer {}", key.trim())) };
+    let request = if base==GEMINI{request.header("x-goog-api-key",key.trim())}else if base==BFL{request.header("x-key",key.trim())}else if key.trim().is_empty() { request } else { request.header("Authorization", format!("Bearer {}", key.trim())) };
     let mut response = request.config().http_status_as_error(false).build().send(data.as_slice()).map_err(error)?;
     drop(data);
     let status = response.status().as_u16();
@@ -269,6 +384,10 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
             return Err("当前账号尚未开通所选模型。请用此密钥所属账号登录火山方舟控制台，开通该模型后重试，或切换到已开通的模型。".into());
         }
     }
+    if matches!(status,400|422){
+        let raw=response.body_mut().with_config().limit(64*1024).read_to_vec().unwrap_or_default();
+        return Err(invalid_request(status,&raw));
+    }
     if status >= 400 {
         return Err(error(ureq::Error::StatusCode(status)));
     }
@@ -277,12 +396,18 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
     }
     let data = response.body_mut().with_config().limit(LIMIT).read_to_vec().map_err(error)?;
     let v: Value = serde_json::from_slice(&data).map_err(|_| "回复格式错误")?;
-    let usage = v["usage"]["total_tokens"].as_u64().or_else(|| v["usage"]["output_tokens"].as_u64());
+    let usage = v["usageMetadata"]["totalTokenCount"].as_u64().or_else(||v["usage"]["total_tokens"].as_u64()).or_else(|| v["usage"]["output_tokens"].as_u64());
     if describe || !seat.image {
         let text = v["choices"][0]["message"]["content"].as_str().ok_or("缺少文本")?.chars().take(24000).collect();
         return Ok(Reply { images: vec![], text, usage, dimensions: None, cost: None });
     }
-    let items = v["data"].as_array().or_else(||v["choices"][0]["message"]["images"].as_array()).or_else(|| v["output"]["choices"][0]["message"]["content"].as_array()).ok_or("服务未返回图像")?;
+    let normalized=match base {
+        GEMINI=>Some(gemini_images(&v)),
+        HY=>Some(vec![json!({"url":v.pointer("/choices/0/delta/image/url").ok_or("混元未返回最终图片")?})]),
+        BFL=>Some(vec![poll_flux(&v,key)?]),
+        _=>None,
+    };
+    let items = normalized.as_ref().or_else(||v["data"].as_array()).or_else(||v["choices"][0]["message"]["images"].as_array()).or_else(|| v["output"]["choices"][0]["message"]["content"].as_array()).ok_or("服务未返回图像")?;
     let mut images = Vec::new();
     let mut sizes = Vec::new();
     for (n, item) in items
@@ -291,7 +416,7 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
         .take(seat.quantity.clamp(1, 4) as usize)
         .enumerate()
     {
-        let mut bytes = read_image(item)?;
+        let mut bytes = read_image(item,base)?;
         let dims=image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().map_err(|_|"图像格式错误")?.into_dimensions().map_err(|_|"图像尺寸无效")?;
         if dims.0==0 || dims.1==0 || u64::from(dims.0)*u64::from(dims.1)>36_000_000 {return Err("返回图像尺寸超限".into());}
         sizes.push(dims);
@@ -311,6 +436,25 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
 #[cfg(test)]
 mod station_tests{
     use super::*;
+    #[test]
+    fn native_image_routes(){
+        for (id,suffix) in [(0,"/images/generations"),(1,"/images/generations"),(2,"/services/aigc/multimodal-generation/generation"),(4,"/images/edits"),(5,"/models/gemini-3.1-flash-image:generateContent"),(6,"/flux-2-pro"),(7,"/wand/hunyuan-image/generation")]{
+            let s=Seat::preset(id);
+            let pics=if id==0{vec![]}else{vec![Arc::new(vec![1,2,3])]};
+            let (url,b)=json_request(&s,&s.base,"test",&pics,false);
+            assert_eq!(url,format!("{}{suffix}",s.base));
+            match id {
+                4=>assert_eq!(b["image"]["type"],"image_url"),
+                5=>assert_eq!(b["contents"][0]["parts"][1]["inlineData"]["data"],"AQID"),
+                6=>assert_eq!(b["input_image"],"AQID"),
+                7=>assert_eq!(b["task_type"],"image2image"),
+                _=>assert_eq!(b["model"],s.model),
+            }
+        }
+        let reply=json!({"candidates":[{"content":{"parts":[{"text":"hello"},{"inlineData":{"data":"AQID"}}]}}]});
+        assert_eq!(gemini_images(&reply),[json!({"b64_json":"AQID"})]);
+        assert!(poll_flux(&json!({"polling_url":"https://api.bfl.ai@invalid.example/v1/get_result?id=1"}),"").is_err());
+    }
     #[test]
     fn plan_endpoint_and_ids() {
         let mut seat=Seat::preset(1);
@@ -354,4 +498,29 @@ fn task_dimensions_preserve_provider_choices() {
     assert_eq!(output_dimensions(None, &[(640, 480)]), "请求 自动 · 返图 640×480");
     assert_eq!(output_dimensions(Some("1024x1024"), &[(512, 512)]),
         "请求 1024×1024 · 返图 512×512");
+}
+
+#[test]
+fn creator_model_sizes_and_reference(){
+    for (id,size,path,value) in [
+      (0,"3840x2160","/size","3840x2160"),(1,"3840x2160","/size","3840x2160"),
+      (2,"2048x2048","/parameters/size","2048*2048"),(4,"2k","/resolution","2k"),
+      (5,"4K","/generationConfig/imageConfig/imageSize","4K"),(6,"1536x1024","/width","1536"),
+      (7,"2048x2048","/size","2048x2048")]{
+        let mut s=Seat::preset(id);
+        if id==0 {s.model="gpt-image-2.5-sunburst".into();}
+        let index=s.choices(&s.model).iter().position(|v|*v==size).unwrap();
+        s.model_sizes.insert(s.model.clone(),index as u8+1);
+        for images in [vec![],vec![Arc::new(vec![1,2,3])]] {
+            let (url,body)=json_request(&s,&s.base,"test",&images,false);
+            assert_eq!(body.pointer(path).unwrap().to_string().trim_matches('"'),value);
+            if id==0 && !images.is_empty(){
+                assert!(url.ends_with("/images/edits"));
+                assert_eq!(body["images"][0]["image_url"],"data:image/png;base64,AQID");
+                for field in ["mask","markup","quality","response_format","n"] {assert!(body.get(field).is_none());}
+            }
+        }
+    }
+    let err=invalid_request(400,br#"{"error":{"code":"content_policy_violation","message":"private","param":"images[0]"}}"#);
+    assert!(err.contains("审核") && err.contains("images[0]") && !err.contains("private"));
 }

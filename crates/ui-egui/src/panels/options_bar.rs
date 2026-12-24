@@ -110,7 +110,8 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     #[cfg(any(target_os = "macos", windows))]
     let mut shortcuts = crate::export_dialog::studio::workspace::Shortcuts::new(app, ui);
     let mut bar = Bar::new(tl!("Options").to_owned(), BarKind::Options);
-    if let Some(ending) = &ending && ending.end!=End::Type {
+    // In a narrow editor the type row scrolls. Keep its actions in the fixed end group.
+    if let Some(ending) = &ending && (ending.end!=End::Type || ui.ctx().content_rect().width()<1120.) {
         bar = bar.commit_cancel(ending.commit.clone(), ending.cancel.clone());
     }
     // Share sits in the bar's end group, left of Search and the workspace switcher. The group never touches
@@ -120,7 +121,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut share_clicked = false;
     bar = bar.trailing(|ui, _| {
         #[cfg(any(target_os = "macos", windows))]
-        shortcuts.draw(ui);
+        if !(ending.as_ref().is_some_and(|e|e.end==End::Type) && ui.ctx().content_rect().width()<1800.) {
+            shortcuts.draw(ui);
+        }
         if crate::export_dialog::share_supported() {
             share_button(ui, share_enabled, &mut share_clicked);
         }
@@ -283,11 +286,15 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         Tool::PerspectiveCrop => crate::perspective_crop_ui::options(app, ui),
         Tool::Gradient => crate::gradient_ui::bar(app, ui),
         tool if is_type_tool(tool) => {
-            crate::type_tool::options_bar(app,ui);
-            if app.ui.text_edit.is_some(){
+            let center_y=crate::type_tool::options_bar(app,ui);
+            if app.ui.text_edit.is_some() && ui.ctx().content_rect().width()>=1120. {
                 ui.add_space(4.);
                 let mut action = |ok: bool| {
-                    let (rect,r)=ui.allocate_exact_size(egui::vec2(28.,24.),egui::Sense::click());
+                    let (id,slot)=ui.allocate_space(egui::vec2(28.,24.));
+                    let rect=egui::Rect::from_center_size(egui::pos2(slot.center().x,center_y),egui::vec2(28.,24.));
+                    let r=ui.interact(rect,id,egui::Sense::click());
+                    let label=if ok {tl!("Commit any current edits")}else{tl!("Cancel current edits")};
+                    r.widget_info(||egui::WidgetInfo::labeled(egui::Role::Button,true,label));
                     let stroke=egui::Stroke::new(2.,match (ok,ui.visuals().dark_mode){
                         (true,true)=>egui::Color32::from_rgb(69,213,139),
                         (false,true)=>egui::Color32::from_rgb(255,101,107),

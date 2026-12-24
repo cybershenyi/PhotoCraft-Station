@@ -251,30 +251,82 @@ mod tests {
 
 // Register against the immutable input. Score only textured pixels along
 // the perimeter so replacement content in the centre cannot drive the fit.
-pub(super) fn register(pic:RgbaImage, reference:RgbaImage)->RgbaImage {
- let (w,h)=pic.dimensions();
- if w.min(h)<40 || reference.dimensions()!=(w,h){return pic;}
- let grey=|im:&RgbaImage,x:i32,y:i32|{let p=im.get_pixel(x as u32,y as u32);(p[0] as i32+2*p[1] as i32+p[2] as i32)/4};
- let mut samples=vec![];
- let (cx,cy)=(w as i32/2,h as i32/2);
- for j in 2..30 {for i in 2..30 {
- if (8..24).contains(&j)&&(8..24).contains(&i){continue;}
- let (x,y)=(i*cx/16,j*cy/16);
- let v=grey(&reference,x,y);
- if (v-grey(&reference,x+1,y)).abs()+(v-grey(&reference,x,y+1)).abs()>9 && reference.get_pixel(x as _,y as _)[3]>180 {samples.push((x,y,v));}
- }}
- if samples.len()<30{return pic;}
- let score=|z:i32,dx:i32,dy:i32|samples.iter().map(|&(x,y,v)|{
- let (a,b)=(x+(x-cx)*z/100+dx,y+(y-cy)*z/100+dy);
- if a<0||b<0||a>=w as i32||b>=h as i32{60}else{(v-grey(&pic,a,b)).abs().min(60)}
- }).sum::<i32>();
- let baseline=score(0,0,0);let mut best=(baseline,0,0,0);
- for z in -3..=3{for dy in -8..=8{for dx in -8..=8{let n=score(z,dx,dy);if n<best.0{best=(n,z,dx,dy);}}}}
- let (n,z,dx,dy)=best;
- if n*4>=baseline*3||n>22*samples.len() as i32{return pic;}
- RgbaImage::from_fn(w,h,|x,y|{
- let a=x as f32+(x as f32-cx as f32)*z as f32/100.+dx as f32;
- let b=y as f32+(y as f32-cy as f32)*z as f32/100.+dy as f32;
- image::imageops::interpolate_bilinear(&pic,a,b).unwrap_or_else(||*reference.get_pixel(x,y))
- })
+pub(super) fn register(pic:RgbaImage, reference:&RgbaImage,area:Area)->RgbaImage {
+    let (w,h)=reference.dimensions();
+    let (rw,rh)=pic.dimensions();
+    if w.min(h).min(rw).min(rh)<40 || (rw as f64*h as f64/(rh as f64*w as f64)-1.).abs()>0.03{return pic;}
+    // Estimate alignment on the source grid. Preserve the original candidate
+    // until confidence is sufficient, then sample it directly in one pass.
+    let scaled;
+    let probe=if (rw,rh)==(w,h){&pic}else{
+        scaled=image::imageops::resize(&pic,w,h,image::imageops::FilterType::Triangle);
+        &scaled
+    };
+    let grey=|im:&RgbaImage,x:i32,y:i32|{let p=im.get_pixel(x as u32,y as u32);(p[0] as i32+2*p[1] as i32+p[2] as i32)/4};
+    let mut samples=Vec::new();
+    let (cx,cy)=(w as i32/2,h as i32/2);
+    for j in 1..48 {for i in 1..48 {
+        let (x,y)=((i*w as i32/48).min(w as i32-2),(j*h as i32/48).min(h as i32-2));
+        if area.input!=area.edit{
+            let (u,v)=(x+area.input.x0,y+area.input.y0);
+            if (area.edit.x0..area.edit.x1).contains(&u)&&(area.edit.y0..area.edit.y1).contains(&v){continue;}
+        }else if (10..38).contains(&j)&&(10..38).contains(&i){continue;}
+        let v=grey(reference,x,y);
+        if (v-grey(reference,x+1,y)).abs()+(v-grey(reference,x,y+1)).abs()>9 && reference.get_pixel(x as _,y as _)[3]>180 {
+            samples.push((x,y,v,usize::from(x>=cx)+2*usize::from(y>=cy)));
+        }
+    }}
+    if samples.len()<36{return pic;}
+    let score=|z:i32,dx:i32,dy:i32|{
+        let mut q=[0i32;4];
+        for &(x,y,v,k) in &samples{
+            let (a,b)=(x+((x-cx)*z+((x-cx)*z).signum()*500)/1000+dx,y+((y-cy)*z+((y-cy)*z).signum()*500)/1000+dy);
+            q[k]+=if a<0||b<0||a>=w as i32||b>=h as i32{60}else{(v-grey(probe,a,b)).abs().min(60)};
+        }
+        (q.iter().sum::<i32>(),q)
+    };
+    let (baseline,before)=score(0,0,0);
+    if baseline<samples.len() as i32*3{return pic;}
+    let mut best=(baseline,0,0,0);
+    let radius=(w.max(h) as i32/64).clamp(9,18);
+    for z in [0,-5,5,-10,10,-15,15,-20,20] {for dy in -radius..=radius {for dx in -radius..=radius {
+        let n=score(z,dx,dy).0;
+        if n<best.0{best=(n,z,dx,dy);}
+    }}}
+    // Refine scale in 0.1% steps: half-percent quantization is several
+    // pixels at the edges of a 4K frame.
+    let (_,coarse,x0,y0)=best;
+    for z in coarse-4..=coarse+4 {for dy in y0-2..=y0+2 {for dx in x0-2..=x0+2 {
+        let n=score(z,dx,dy).0;
+        if n<best.0{best=(n,z,dx,dy);}
+    }}}
+    let (n,z,dx,dy)=best;
+    let (_,after)=score(z,dx,dy);
+    // Reject ambiguous evidence (a single changed object, flat gradients, repeated textures).
+    if n*4>=baseline*3||n>20*samples.len() as i32||
+        (0..4).filter(|&k|after[k]*5<before[k]*4).count()<3{return pic;}
+    for sy in -radius..=radius {for sx in -radius..=radius {
+        if (sx-dx).abs().max((sy-dy).abs())>2 && score(z,sx,sy).0 <= n + samples.len() as i32 {return pic;}
+    }}
+    RgbaImage::from_fn(w,h,|x,y|{
+        let a=x as f32+(x as f32-cx as f32)*z as f32/1000.+dx as f32;
+        let b=y as f32+(y as f32-cy as f32)*z as f32/1000.+dy as f32;
+        let a=(a+0.5)*rw as f32/w as f32-0.5;
+        let b=(b+0.5)*rh as f32/h as f32-0.5;
+        image::imageops::interpolate_bilinear(&pic,a,b).unwrap_or_else(||*reference.get_pixel(x,y))
+    })
+}
+
+#[test]
+fn register_before_selection_crop(){
+    let base=RgbaImage::from_fn(140,100,|x,y|image::Rgba([((x*137+y*57+x*y)%251) as u8,((x^y)*79%251)as u8,13,255]));
+    let shifted=RgbaImage::from_fn(140,100,|x,y|*base.get_pixel(x.saturating_sub(5),(y+3).min(99)));
+    let canvas=Rect::new(0,0,140,100);
+    for edit in [Rect::new(52,40,70,55),Rect::new(0,20,22,59),canvas]{
+        let a=Area{input:canvas,canvas,edit,selected:edit};
+        let large=image::imageops::resize(&shifted,280,200,image::imageops::FilterType::Nearest);
+        assert_eq!(a.fit(&register(large,&base,a)),a.fit(&base));
+        assert_eq!(a.fit(&register(shifted.clone(),&base,a)),a.fit(&base));
+        assert_eq!(register(base.clone(),&base,a),base);
+    }
 }

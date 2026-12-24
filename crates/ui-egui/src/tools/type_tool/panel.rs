@@ -57,10 +57,24 @@ pub fn character_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bo
 }
 
 /// The Character and/or Paragraph sections.
+// Craft can route Escape into a Cancel intent before the field draws.
+// Read the original press too, leaving the widget its normal edit semantics.
+pub(super) fn field_exit_key(ui: &egui::Ui) -> bool {
+    ui.input(|i| i.raw.events.iter().any(|event| matches!(event,
+        egui::Event::Key { key: egui::Key::Enter | egui::Key::Escape, pressed: true, modifiers, .. }
+            if !modifiers.any()
+    ))) || crate::window_keys::escape_this_pass(ui.ctx())
+}
+
 fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, paragraph: bool, standalone_panel: bool) {
     if !standalone_panel && target(app).is_none() {
         return;
     }
+    // Capture before the fields consume Enter/Escape. Let each field commit
+    // or cancel first, then release only the focus that belonged to this panel.
+    let exit = field_exit_key(ui);
+    let focused = ui.memory(|m| m.focused());
+    let start = ui.cursor().top();
     let unit = values::doc_unit(app);
     if character {
         // Only the Character panel has the anti-aliasing select; Properties has it in Type Options.
@@ -68,6 +82,15 @@ fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, pa
     }
     if paragraph {
         Section::new(tl!("Paragraph")).show(ui, |ui, _| paragraph_controls(app, ui, unit, standalone_panel));
+    }
+    if exit && let Some(id) = focused.or_else(|| ui.memory(|m| m.focused())) && let Some(field) = ui.ctx().read_response(id)
+        && field.layer_id == ui.layer_id() && field.rect.center().y >= start
+        && ui.min_rect().contains(field.rect.center()) {
+        ui.memory_mut(|m| m.surrender_focus(id));
+        ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
+        });
     }
 }
 

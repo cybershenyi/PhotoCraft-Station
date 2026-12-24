@@ -91,7 +91,7 @@ fn creation() -> Vec<CommandSpec> {
             has_doc,
             crate::flow::apply_names
         ),
-        cmd!("layer.studioMix", "Color Mixer", ["Layer"], None, r#"{"values":array,"create":bool}"#, has_doc, crate::flow::mix),
+        cmd!("layer.studioMix", "Color Mixer", ["Layer"], None, r#"{"values":array,"create":bool,"clipToCurrent":bool}"#, has_doc, crate::flow::mix),
         cmd!("layer.flow", "Auto Layout", ["Layer"], Some("Shift+A"), "{}", crate::layer_multi_cmds::can_group_layers, |s, _| {
             crate::layer_multi_cmds::group_layers(s, &json!({"name":"自动布局","flow":true}))
         }),

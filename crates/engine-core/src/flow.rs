@@ -297,26 +297,37 @@ pub fn mix(s: &mut Session, p: &Value) -> Result<Value> {
     let [temperature, tint, vibrance, saturation, hue, second, lightness, brightness, contrast] = values;
     let id = s.edit("Color mixer", |doc, active| {
         if p["create"] == true {
+            let stack = vec![
+                Layer::new("白平衡与自然饱和度", LayerContent::Adjustment(Vibrance { temperature, tint, vibrance, saturation, use_legacy: false })),
+                Layer::new(
+                    "色相与饱和度",
+                    LayerContent::Adjustment(HueSaturation {
+                        hue,
+                        saturation: second,
+                        lightness,
+                        colorize: false,
+                        ranges: photocraft_doc::adjust::HueRange::defaults(),
+                    }),
+                ),
+                Layer::new("亮度与对比度", LayerContent::Adjustment(BrightnessContrast { brightness, contrast, legacy: false })),
+            ];
+            if p["clipToCurrent"] == true {
+                // Layer order is bottom to top. All three share the original
+                // clipping base, parent and undo step and remain native adjustments.
+                let mut anchor = active.ok_or_else(|| EngineError::Other("请先选中要调色的图层".into()))?;
+                if doc.layer(anchor).is_none() { return Err(EngineError::NoLayer(anchor)); }
+                for mut layer in stack {
+                    layer.clipped = true;
+                    anchor = doc.insert_above(Some(anchor), layer);
+                }
+                *active = Some(anchor);
+                return Ok(anchor);
+            }
+            // Existing recorded actions can still create and edit a legacy mixer.
             if doc.max_group_depth() > 80 {
                 return Err(EngineError::Other("Too many nested groups".into()));
             }
-            let group = Layer::group(
-                "调色大师",
-                vec![
-                    Layer::new("白平衡与自然饱和度", LayerContent::Adjustment(Vibrance { temperature, tint, vibrance, saturation, use_legacy: false })),
-                    Layer::new(
-                        "色相与饱和度",
-                        LayerContent::Adjustment(HueSaturation {
-                            hue,
-                            saturation: second,
-                            lightness,
-                            colorize: false,
-                            ranges: photocraft_doc::adjust::HueRange::defaults(),
-                        }),
-                    ),
-                    Layer::new("亮度与对比度", LayerContent::Adjustment(BrightnessContrast { brightness, contrast, legacy: false })),
-                ],
-            );
+            let group = Layer::group("调色大师", stack);
             let id = doc.insert_above(*active, group);
             *active = Some(id);
             return Ok(id);

@@ -307,6 +307,7 @@ pub(super) fn search_field(app: &mut PhotocraftApp, ui: &mut egui::Ui, compact: 
     let input = id.with("input");
     let edit = ui.add(egui::TextEdit::singleline(&mut query).id(input).margin(egui::Margin::symmetric(5,3))
         .desired_width(width));
+    ui.ctx().accesskit_node_builder(edit.id, |node| node.set_label(if english { "Font family" } else { "字体名称" }));
     // The selected family is a value, not a dimmed search hint.
     if query.is_empty() && !edit.has_focus() {
         let text_rect=edit.rect.shrink2(egui::vec2(5.,0.));
@@ -337,47 +338,17 @@ pub(super) fn search_field(app: &mut PhotocraftApp, ui: &mut egui::Ui, compact: 
         let path=crate::export_dialog::studio::config().join("font-keywords.json");
         type Links=std::collections::BTreeMap<String,Vec<String>>;
         let key=id.with("links");
-        let mut links=ui.ctx().data(|d|d.get_temp::<Links>(key)).unwrap_or_else(||{
+        let links=ui.ctx().data(|d|d.get_temp::<Links>(key)).unwrap_or_else(||{
             let map=std::fs::read(&path).ok().and_then(|b|serde_json::from_slice::<Links>(&b).ok()).unwrap_or_default();
             ui.ctx().data_mut(|d|d.insert_temp(key,map.clone()));
             map
         });
-        let mut dirty=false;
         if term.is_empty() && !app.ui.recent_fonts.is_empty() {
             ui.weak(crate::i18n::station("最近使用"));
             for name in app.ui.recent_fonts.iter().take(10) {
                 if ui.selectable_label(false,name.as_str()).clicked(){pick=Some(name.clone());ui.close();}
             }
             ui.separator();
-        }
-        ui.collapsing(crate::i18n::station("自定义关键词"),|ui|{
-            ui.weak(crate::i18n::station("先搜索字体，再输入想关联的关键词。"));
-            let field=id.with("custom");
-            let mut word=ui.ctx().data(|d|d.get_temp::<String>(field)).unwrap_or_default();
-            if ui.add(egui::TextEdit::singleline(&mut word).hint_text(crate::i18n::station("关键词"))).changed(){
-                ui.ctx().data_mut(|d|d.insert_temp(field,word.clone()));
-            }
-            let word:String=word.to_lowercase().chars().filter(|c|c.is_alphanumeric()).collect();
-            if !word.is_empty(){
-                for name in names.iter().filter(|n|associated(n,&term)).take(8){
-                    if ui.small_button(format!("＋ {name}")).clicked(){
-                        let row=links.entry(word.clone()).or_default();
-                        if !row.contains(name){row.push(name.clone());dirty=true;}
-                    }
-                }
-            }
-            links.retain(|k,v|{
-                v.retain(|name|{
-                    let remove=ui.small_button(format!("× {k} · {name}")).clicked();
-                    dirty|=remove;
-                    !remove
-                });
-                !v.is_empty()
-            });
-        });
-        if dirty{
-            ui.ctx().data_mut(|d|d.insert_temp(key,links.clone()));
-            if let Err(e)=std::fs::create_dir_all(path.parent().unwrap()).and_then(|_|std::fs::write(&path,serde_json::json!(links).to_string())){ui.label(e.to_string());}
         }
         let synonyms:Vec<_>=include_str!("../../station-fonts.tsv").lines().filter_map(|v|v.split_once('\t'))
             .filter(|(_,keys)|keys.to_lowercase().contains(&term)).map(|(name,_)|name.to_lowercase()).collect();
@@ -390,7 +361,7 @@ pub(super) fn search_field(app: &mut PhotocraftApp, ui: &mut egui::Ui, compact: 
             }
         }
         ui.weak(format!("{} · {}",crate::i18n::station("字体家族"),found.len()));
-        if edit.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter)) {
+        if !term.is_empty() && edit.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter)) {
             pick=found.first().map(|v|(*v).clone());
             ui.close();
         }
@@ -434,6 +405,12 @@ pub(super) fn search_field(app: &mut PhotocraftApp, ui: &mut egui::Ui, compact: 
         ui.ctx().data_mut(|d|d.insert_temp(preview_id,true));
     } else if ui.ctx().data_mut(|d|d.remove_temp::<bool>(preview_id)).is_some(){
         crate::type_font_preview::clear(app);
+    }
+    if edit.has_focus() || edit.lost_focus() {
+        if super::panel::field_exit_key(ui) {
+            egui::Popup::close_id(ui.ctx(), popup);
+            edit.surrender_focus();
+        }
     }
     if pick.is_none() && egui::Popup::is_id_open(ui.ctx(), popup)
         && (edit.changed() || edit.clicked() || ui.memory(|m| m.focused().is_none()))

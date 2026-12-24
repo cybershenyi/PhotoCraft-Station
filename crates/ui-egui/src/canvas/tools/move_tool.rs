@@ -324,6 +324,13 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     // A locked layer: no drag, and the message once the pointer moves, or on release for the drag of one locked layer,
     // which still snaps and reads its offset where Smart Guides would show it (#19855).
     if crate::move_lock::blocked(app, standing_in) {
+        // A slip on the sole selected Background is a no-op. Never unlock it or
+        // suppress the warning for a selection, a group or a regular locked layer.
+        if !standing_in && app.session.active().is_some_and(|st| {
+            st.doc.selection.is_none() && matches!(st.selected_layers(), [id] if st.doc.is_background(*id))
+        }) {
+            return (ToolAction::Done, None);
+        }
         let Some(guides) = crate::move_lock::released_drag(app, standing_in) else {
             return (ToolAction::Claimed, Some(Run::plain(Kind::Refused, p)));
         };

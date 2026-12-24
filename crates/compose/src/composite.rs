@@ -626,7 +626,13 @@ fn composite_layer_effects_with<A: BufferAlloc>(layer: &Layer, clipped: &[Layer]
 /// The coverage-mixing gamma of a layer: the text blending gamma
 /// ([`psblend::set_text_gamma`], Photoshop's default 1.45) for type layers, else 1.
 pub fn text_gamma(layer: &Layer) -> f32 {
-    if matches!(layer.content, LayerContent::Text(_)) { psblend::text_gamma() } else { 1.0 }
+    // An isolated type group is composited on transparent pixels first.
+    // Preserve text edge mixing when its colour overlay is merged onto paper.
+    let type_group = layer.children().is_some_and(|children| {
+        children.iter().any(|l| l.visible) &&
+        children.iter().filter(|l| l.visible).all(|l| matches!(l.content, LayerContent::Text(_)))
+    }) && layer.effects.items.iter().any(|e| matches!(e, photocraft_doc::Effect::ColorOverlay { common, .. } if common.enabled));
+    if matches!(layer.content, LayerContent::Text(_)) || type_group { psblend::text_gamma() } else { 1.0 }
 }
 
 /// Unmasked shape fill, vector stroke and shared mask values.

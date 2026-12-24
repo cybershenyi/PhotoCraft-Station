@@ -17,6 +17,8 @@ mod jobs;
 mod gpt;
 mod network;
 mod panels;
+mod output;
+mod sizes;
 mod prompt;
 use area::{Area, Range};
 use jobs::{Draft, Task};
@@ -24,6 +26,8 @@ const SERVICE: &str = "local.photocraft.studio";
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Seat {
+    deleted: bool,
+    tab_position: Option<usize>,
     ark_plan_full_key_path: bool,
     watermark: bool,
     avatar: Option<usize>,
@@ -38,9 +42,16 @@ struct Seat {
     protocol: u8,
     alternatives: Vec<String>,
     price: f32,
+    model_sizes: std::collections::BTreeMap<String,u8>,
+    model_quality: std::collections::BTreeMap<String,u8>,
     create_size: u8,
     create_quality: u8,
 }
+const GEMINI:&str="https://generativelanguage.googleapis.com/v1beta";
+const BFL:&str="https://api.bfl.ai/v1";
+const HY:&str="https://tokenhub.tencentmaas.com/v1";
+const GROK:&str="https://api.grok.com/v1";
+const XAI:&str="https://api.x.ai/v1";
 const ARK_PLAN: &str = "https://ark.cn-beijing.volces.com/api/plan/v3";
 const QWEN_PLAN: &str = "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1";
 const SEED_PLAN_MODELS: [&str;3] = ["doubao-seedream-5.5", "doubao-seedream-5.0-pro", "doubao-seedream-5.0-flash"];
@@ -76,12 +87,9 @@ impl Seat {
     }
     fn gpt_size(&self) -> Option<&'static str> {
         if !self.model.starts_with("gpt-image") { return None; }
-        ["1024x1024", "1536x1024", "1024x1536"].get(self.create_size.wrapping_sub(1) as usize).copied()
+        self.size_for(&self.model)
     }
-    fn gpt_quality(&self) -> Option<&'static str> {
-        if !self.model.starts_with("gpt-image") { return None; }
-        ["low", "medium", "high"].get(self.create_quality.wrapping_sub(1) as usize).copied()
-    }
+    fn gpt_quality(&self) -> Option<&'static str> { self.quality() }
     fn account(&self, n: usize) -> String {
         if self.ark_plan_full_key_path && self.base==ARK_PLAN {
             return format!("{n}/{ARK_PLAN}/images/generations");
@@ -106,10 +114,10 @@ impl Seat {
             1 => ("doubao", "doubao-seedream-5-5-261028", 16, "https://ark.cn-beijing.volces.com/api/v3", 1, true),
             2 => ("千问 Image", "qwen-image-2.1-turbo", 14, "https://dashscope.aliyuncs.com/api/v1", 2, true),
             3 | 8.. => ("自定义", "", 15, "", 0, true),
-            4 => ("Grok", "grok-imagine-image-2.0", 7, "https://api.x.ai/v1", 0, true),
-            5 => ("Gemini", "", 5, "", 0, true),
-            6 => ("FLUX", "", 4, "", 0, true),
-            _ => ("腾讯混元", "", 8, "", 0, true),
+            4 => ("Grok", "grok-imagine-image-2.0", 7, GROK, 0, true),
+            5 => ("Gemini", "gemini-3.1-flash-image", 5, GEMINI, 0, true),
+            6 => ("FLUX", "flux-2-pro", 4, BFL, 0, true),
+            _ => ("腾讯混元", "hy-image-v3.5", 8, HY, 0, true),
         };
         Self { name: name.into(), model: model.into(), role, base: base.into(), protocol, image, enabled: false, quantity: 1, alternatives: if i==0 {["gpt-image-2.6-sunburst","gpt-image-2.6-flare","gpt-image-2.5-sunburst","gpt-image-2.5-flare"].map(String::from).to_vec()}else{vec![]}, ..Default::default() }
     }
@@ -141,6 +149,7 @@ impl Seat {
     }
 }
 struct Reference {
+    directory: Option<PathBuf>,
     label: String,
     tex: TextureHandle,
     bytes: Arc<Vec<u8>>,
@@ -160,6 +169,7 @@ struct DealerIntro {
 
 #[derive(Default)]
 pub(super) struct Desk {
+    delete_tab: Option<usize>,
     rename_card: Option<String>,
     contact: contact::Contact,
     review_rx: Option<Receiver<Result<Vec<(u64, String, String)>, String>>>,
@@ -189,8 +199,11 @@ pub(super) struct Desk {
     prompt_edit_frame: Option<u64>,
     studio_prompt: String,
     studio_models: Vec<Vec<String>>,
+    studio_providers: HashMap<usize, bool>,
     studio_quantity: u8,
     studio_reference: Vec<Reference>,
+    file_info: Option<(PathBuf, String)>,
+    save_notice: String,
     studio_history: bool,
     studio_batch: usize,
     reference: Vec<Reference>,
@@ -214,7 +227,7 @@ pub(super) struct Desk {
 impl Desk {
     fn persist(&mut self) {
         let data =
-            [("seats.json", json!(self.seats)), ("studio-ai.json", json!({"range":self.range,"slots":self.slots,"dealerDemoSeen":self.demo_seen,"order":self.order,"creatorModels":self.studio_models,"creatorQuantity":self.studio_quantity}))];
+            [("seats.json", json!(self.seats)), ("studio-ai.json", json!({"range":self.range,"slots":self.slots,"dealerDemoSeen":self.demo_seen,"order":self.order,"creatorModels":self.studio_models,"creatorProviders":self.studio_providers,"creatorQuantity":self.studio_quantity}))];
         for (name, v) in data {
             let temp = config().join(format!("{name}.{}.tmp", std::process::id()));
             if let Err(e) =
@@ -236,6 +249,10 @@ impl Desk {
             std::fs::read(config().join("seats.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         self.seats.extend((self.seats.len()..8).map(Seat::preset));
         for (i,seat) in self.seats.iter_mut().enumerate() {
+            if seat.deleted { seat.image=false;seat.enabled=false;continue; }
+            if (5..=7).contains(&i) && seat.base.is_empty() && seat.model.is_empty() {
+                let preset=Seat::preset(i);seat.base=preset.base;seat.model=preset.model;
+            }
             if i<8 && (!seat.image || seat.model.to_ascii_lowercase().contains("claude") || (i != 3 && seat.name.to_ascii_lowercase().contains("claude")) || (matches!(i,0..=2|4) && seat.base.is_empty() && seat.model.is_empty())) {
                 let backup=config().join("seats.before-image-only.json");
                 if !backup.exists() && config().join("seats.json").is_file() {
@@ -262,10 +279,15 @@ impl Desk {
         }
         let settings: Value = std::fs::read(config().join("studio-ai.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
         self.studio_models = serde_json::from_value(settings["creatorModels"].clone()).unwrap_or_default();
+        self.studio_providers = serde_json::from_value(settings["creatorProviders"].clone()).unwrap_or_default();
+        self.studio_providers.retain(|&i, _| self.seats.get(i).is_some_and(|s| !s.deleted));
         self.studio_models.truncate(self.seats.len());
         for seat in &self.seats[self.studio_models.len()..] {
             self.studio_models.push(if seat.image && seat.enabled { vec![seat.model.clone()] } else { Vec::new() });
         }
+        if self.seats.iter().all(|s|s.deleted) {self.seats[0]=Seat::preset(0);}
+        self.index=self.tabs().first().copied().unwrap_or(0);
+        for (seat,models) in self.seats.iter().zip(&mut self.studio_models) {if seat.deleted {models.clear();}}
         self.studio_quantity = settings["creatorQuantity"].as_u64().unwrap_or(1).clamp(1,4) as u8;
         self.range = serde_json::from_value::<Range>(settings["range"].clone()).unwrap_or_default().sanitize();
         self.demo_seen = settings["dealerDemoSeen"].as_bool().unwrap_or(false);
@@ -319,11 +341,18 @@ impl Desk {
         self.textures.insert(role, t.clone());
         Some(t)
     }
-    fn gallery(&mut self, ctx: &egui::Context) {
+    fn clear_gallery(&mut self) {
+        // Clear only the displayed candidates. Refresh can still reload saved images.
+        self.gallery_loaded = true;
+        self.file_info = None;
+        self.save_notice.clear();
         self.studio_preview = None;
         self.gallery.clear();
         self.chosen.clear();
         self.picked = None;
+    }
+    fn gallery(&mut self, ctx: &egui::Context) {
+        self.clear_gallery();
         let mut paths: Vec<_> = std::fs::read_dir(config().join("StudioCandidates"))
             .into_iter()
             .flatten()
@@ -584,3 +613,15 @@ impl Desk {
 }
 mod ornament;
 mod price;
+
+impl Desk {
+    pub(super) fn account_summary(&mut self)->Value{
+        self.load();
+        let tabs=self.tabs().into_iter().map(|i|{
+            let seat=&self.seats[i];
+            json!({"slot":i,"name":seat.title(i),"model":seat.model,"alternatives":seat.alternatives,
+                "selected":self.index==i,"official":i<8 && i!=3 && (seat.base==Seat::preset(i).base||seat.plan()||seat.base==XAI)})
+        }).collect::<Vec<_>>();
+        json!({"accounts":tabs})
+    }
+}

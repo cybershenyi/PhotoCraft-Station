@@ -8,9 +8,11 @@ use std::{
 #[derive(serde::Deserialize)]
 struct Match {
     font: String,
+    #[serde(default)] source: String,
     weight: u16,
     rgb: [u8; 3],
     px: f32,
+    #[serde(default)] scale: Option<f32>,
     x: f32,
     baseline: f32,
 }
@@ -41,7 +43,16 @@ pub(super) struct Ocr {
     lines: Vec<Line>,
     status: String,
     editing: Option<usize>,
-    group: Option<photocraft_doc::LayerId>,
+    draft: String,
+    focus: bool,
+    hide_boxes: bool,
+    searching: bool,
+    font_query:String,
+    choice:usize,
+    segment: Option<segments::Editor>,
+    preview: Option<QuickPreview>,
+    written: std::collections::HashMap<usize,(LayerId,photocraft_geom::Rect,String)>,
+    composing: bool,
     mode: u8,
     drag: Option<egui::Pos2>,
     burst_at: Option<f64>,
@@ -56,9 +67,6 @@ pub(super) fn suggest(file: &Path) -> Result<String, String> {
     }
     let positions: Vec<Line> = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
     suggest_lines(positions)
-}
-pub(super) fn suggest_preview(pic:&image::RgbaImage)->Result<String,String>{
-    suggest_lines(recognize(pixels::png(pic)?)?)
 }
 fn suggest_lines(positions:Vec<Line>)->Result<String,String>{
     let mut lines = positions.into_iter().filter(|l| l.confidence >= 0.45 && l.text.chars().count() > 1).collect::<Vec<_>>();
@@ -77,13 +85,11 @@ fn suggest_lines(positions:Vec<Line>)->Result<String,String>{
     let label = std::iter::once(title).chain(words).collect::<Vec<_>>().join(" ");
     Ok(label.chars().filter(|c| !c.is_control() && !"/:?!*<>|".contains(*c)).take(42).collect::<String>().trim_matches(['.', ' ']).to_owned())
 }
-fn recognize(bytes: Vec<u8>) -> Result<Vec<Line>, String> {
-    run_vision(bytes, false, None)
-}
-fn run_vision(bytes: Vec<u8>, need_style: bool, original: Option<&Path>) -> Result<Vec<Line>, String> {
+fn run_vision(bytes: Vec<u8>, need_style: bool, original: Option<&Path>,crop:Option<(DocRect,DocRect)>) -> Result<Vec<Line>, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("recognize");
     let mut command = Command::new(exe);
-    command.env_remove("PCS_OCR_ORIGINAL");
+    command.env_remove("PCS_OCR_ORIGINAL").env_remove("PCS_OCR_GEOMETRY");
+    if let Some((a,c))=crop{command.env("PCS_OCR_GEOMETRY",format!("{},{},{},{}",a.x0,a.y0,c.width(),c.height()));}
     if let Some(path) = original { command.env("PCS_OCR_ORIGINAL", path); }
     let mut job = command.env("PCS_MATCH_FONTS", if need_style { "1" } else { "0" }).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     let written = job.stdin.take().ok_or("无法启动识别")?.write_all(&bytes);
@@ -127,14 +133,110 @@ pub(super) fn warm(app: &mut PhotocraftApp, ctx: &egui::Context, immediate: bool
         app.delivery.ocr = Ocr { target: key, area: Some(area), status: error, ..Default::default() };
     }
 }
-pub(super) fn scan(app: &PhotocraftApp) -> Result<Ocr, String> {
-    scan_mode(app, true)
+fn begin_quick(app: &mut PhotocraftApp) -> Result<(), String> {
+    let job = scan_mode(app, true)?;
+    super::set_special(app, "studioWords", true);
+    app.delivery.quick_edit = Some(job);
+    app.delivery.quick_active = true;
+    Ok(())
 }
+
+fn matches_source(app: &PhotocraftApp) -> bool {
+    let (Some(job), Some(st)) = (&app.delivery.quick_edit, app.session.active()) else { return false };
+    job.target == (st.doc.id.0, st.revision) && job.area == pixels::bounds(&st.doc).ok()
+}
+
+pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    use crate::i18n::station;
+    let mut quick = app.delivery.quick_active;
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(&mut quick, false, station("识字复制"));
+        ui.selectable_value(&mut quick, true, station("原位快改"));
+    });
+    ui.separator();
+    if quick != app.delivery.quick_active {
+        if quick && !matches_source(app) {
+            if let Err(error) = begin_quick(app) {
+                ui.label(error);
+                return;
+            }
+        } else {
+            // Pause the on-canvas draft when copying, without committing or discarding it.
+            app.delivery.quick_active = quick;
+        }
+        ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+    }
+    if !quick {
+        if app.delivery.ocr.copy_panel(ui, app.session.active().map(|s| (s.doc.as_ref(), s.revision))) {
+            app.delivery.message = start(app).err().unwrap_or_default();
+            ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+        }
+        return;
+    }
+
+    let current = matches_source(app);
+    let Some(job) = &mut app.delivery.quick_edit else { return };
+    let mut done = false;
+    let mut retry = false;
+    let mut pick = None;
+    let count = job.lines.len();
+    ui.horizontal_wrapped(|ui| {
+        if current && count > 0 {
+            if ui.button("‹").on_hover_text("上一处").clicked() {
+                pick = Some((job.editing.unwrap_or(0) + count - 1) % count);
+            }
+            ui.label(format!("{} / {count}", job.editing.map_or(0, |v| v + 1)));
+            if ui.button("›").on_hover_text("下一处").clicked() {
+                pick = Some(job.editing.map_or(0, |v| (v + 1) % count));
+            }
+            if ui.button(if job.hide_boxes { "显示框" } else { "隐藏框" }).clicked() {
+                job.hide_boxes = !job.hide_boxes;
+                ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+            }
+        }
+        retry = ui.button("重新识别").clicked();
+        done = ui.button("完成").clicked();
+    });
+    if done {
+        super::set_special(app, "studioWords", false);
+        ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+        return;
+    }
+    if retry {
+        if let Err(error) = begin_quick(app) { ui.label(error); }
+        ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+        return;
+    }
+    if !current {
+        ui.label("文档或选区已变化，请重新识别");
+        return;
+    }
+    if !job.poll(ui) { return; }
+    if job.lines.is_empty() {
+        ui.weak(if job.status.is_empty() { "未识别到文字" } else { &job.status });
+        return;
+    }
+    ui.weak("点击画布上的文字或下方条目进行编辑，橙框需核对");
+    if job.editing.is_none() && !job.status.is_empty() { ui.label(&job.status); }
+    egui::ScrollArea::vertical().id_salt("words-lines").max_height((ui.ctx().content_rect().height() - 148.).max(48.)).show(ui, |ui| {
+        for (i, line) in job.lines.iter().enumerate() {
+            let text = job.written.get(&i).map_or(line.text.as_str(), |entry| entry.2.as_str());
+            let response = ui.add_sized([ui.available_width(), 24.],
+                egui::Button::selectable(job.editing == Some(i), text).truncate());
+            if response.clicked() && job.editing != Some(i) { pick = Some(i); }
+        }
+    });
+    if let Some(i) = pick {
+        job.select(i);
+        ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+    }
+}
+
 fn scan_mode(app: &PhotocraftApp, need_style: bool) -> Result<Ocr, String> {
     let st = app.session.active().ok_or("请先打开文档")?;
     let area = pixels::bounds(&st.doc)?;
     let canvas = st.doc.bounds();
-    let original = if need_style && area == canvas { st.path.clone() } else { None };
+    let original = if need_style { st.path.clone() } else { None };
     let doc = st.doc.clone();
     let (tx, rx) = channel();
     let scan = Ocr { mode: 1, area: Some(area), pending: Some(rx), target: (st.doc.id.0, st.revision), ..Default::default() };
@@ -146,9 +248,13 @@ fn scan_mode(app: &PhotocraftApp, need_style: bool) -> Result<Ocr, String> {
         if alive.strong_count() == 0 { return; }
         let result = pixels::snapshot(&doc, None, area).and_then(|img| pixels::png(&img)).and_then(|bytes| {
             if alive.strong_count() == 0 { return Err("已取消".into()); }
-            run_vision(bytes, need_style, original.as_deref().map(Path::new))
+            run_vision(bytes, need_style, original.as_deref().map(Path::new),Some((area,canvas)))
         }).map(|mut lines| {
             for line in &mut lines {
+                if need_style && line.style.is_none(){
+                    line.style=Some(Match{scale:None,font:"PingFang SC".into(),weight:400,source:"需核对".into(),rgb:[0;3],
+                        px:line.height*area.height() as f32,x:line.x*area.width() as f32,baseline:line.y*area.height() as f32});
+                }
                 if let Some(fit) = &mut line.style {
                     fit.x += area.x0 as f32;
                     fit.baseline += area.y0 as f32;
@@ -171,15 +277,15 @@ impl Ocr {
             self.status = "已原位生成可编辑文字层，原图仍保留".into();
         }
     }
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, doc: Option<(&Document, u64)>) -> Option<Value> {
+    fn copy_panel(&mut self, ui: &mut egui::Ui, doc: Option<(&Document, u64)>) -> bool {
         let Some((doc, rev)) = doc else {
             ui.label("请先打开文档");
-            return None;
+            return false;
         };
         ui.spacing_mut().item_spacing = egui::vec2(4., 4.);
         ui.spacing_mut().button_padding = egui::vec2(5., 2.);
         ui.spacing_mut().interact_size.y = 22.;
-        if !self.poll(ui) { return None; }
+        if !self.poll(ui) { return false; }
         let mut action = 0;
         egui::Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(6.).corner_radius(6.).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -200,12 +306,12 @@ impl Ocr {
             });
         });
         ui.add_space(9.);
-        if action == 6 { return Some(Value::Null); }
+        if action == 6 { return true; }
         if self.target != (doc.id.0, rev) || self.area != pixels::bounds(doc).ok() {
             ui.weak("正在更新识别范围…");
-            return None;
+            return false;
         }
-        if self.lines.is_empty() { ui.weak(&self.status); return None; }
+        if self.lines.is_empty() { ui.weak(&self.status); return false; }
         ui.horizontal(|ui| {
             ui.weak("识别结果");
             ui.separator();
@@ -320,7 +426,7 @@ impl Ocr {
                 self.status="已更新剪贴板".into();
             }
         }
-        None
+        false
     }
     fn poll(&mut self, ui: &mut egui::Ui) -> bool {
         if let Some(rx) = &self.pending {
@@ -339,6 +445,7 @@ impl Ocr {
                 }
             }
             self.pending = None;
+            ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
         }
         true
     }
@@ -347,88 +454,434 @@ impl Ocr {
             if let Some(m) = &line.style {
                 let [r, g, b] = m.rgb;
                 return json!({"text":line.text,"font":m.font,"color":format!("#{r:02x}{g:02x}{b:02x}"),"x":m.x,"y":m.baseline,
-                    "weight":m.weight,"align":"left","horizontalScale":100.0,"verticalScale":100.0,"size":(m.px*72./doc.resolution_dpi).clamp(0.1,1296.)});
+                    "weight":m.weight,"align":"left","horizontalScale":m.scale.unwrap_or(100.).clamp(80.,125.),"verticalScale":100.0,"size":(m.px*72./doc.resolution_dpi).clamp(0.1,1296.)});
             }
                 json!({"text":line.text,"horizontalScale":100.0,"verticalScale":100.0,"x":line.x*doc.size.width as f32,"y":line.y*doc.size.height as f32,"size":(line.height*doc.size.height as f32*72./doc.resolution_dpi).clamp(1.,1000.)})
     }
 }
 
-fn create_recognized(app: &mut PhotocraftApp, scan: &mut Ocr, params: Value) -> Result<(), String> {
-    app.run("type.create", params)?;
-    let state = app.session.active().ok_or("请先打开文档")?;
-    let layer = state.active_layer.ok_or("未创建文字层")?;
-    if let Some(group) = scan.group.filter(|id| state.doc.layer(*id).is_some()) {
-        if state.doc.layers.index().parent(layer) != Some(group) {
-            app.run("layer.moveTo", json!({"layer":layer.0,"target":group.0,"position":"into"}))?;
-        }
-    } else {
-        app.run("layer.groupLayers", json!({"name":"究极大爆炸 · 识别文字"}))?;
-        let group = app.session.active().and_then(|st| st.active_layer).ok_or("无法建立文字组")?;
-        scan.group = Some(group);
-        app.run("layer.layerStyle.colorOverlay", json!({"layer":group.0,"color":"#ff0000","opacity":100,"blend":"normal"}))?;
-    }
-    Ok(())
+use photocraft_doc::{Layer,LayerContent};
+use photocraft_geom::Rect as DocRect;
+
+mod segments;
+const QUICK_GROUP: &str = "大爆炸 · 原位快改";
+const PREVIOUS_GROUP: &str = "究极大爆炸 · 原位快改";
+const COVER:&str="原字覆盖";
+fn install(doc:&mut Document,group:Layer,cover:Layer){
+    doc.layers.retain(|l|l.id!=cover.id);
+    if let Some(i)=doc.layers.iter().position(|l|l.id==group.id){
+        doc.layers[i]=group;
+        doc.layers.insert(i,cover);
+    }else{doc.layers.extend([cover,group]);}
+}
+struct QuickPreview {
+    segment_bounds: Option<DocRect>,
+    group: Layer,
+    cover: Layer,
+    text: LayerId,
+    region: DocRect,
+    tex: egui::TextureHandle,
+    warning: bool,
 }
 
-pub(crate) fn overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    if app.delivery.ultimate.is_none() || app.dialog_open() || app.ui.text_edit.is_some() { return; }
-    let (Some(view), Some(canvas), Some(st)) = (crate::canvas::active_view(app), app.drop_canvas_rect, app.session.active()) else {return};
-    let Some(mut scan) = app.delivery.ultimate.take() else {return};
-    let mut close = false;
-    let mut retry = false;
-    let mut apply = None;
-    let current = scan.target == (st.doc.id.0, st.revision);
-    let ctx = ui.ctx().clone();
-    let doc = &st.doc;
-    if current && scan.pending.is_none() {
-        let point = |x:f32,y:f32| view.to_screen(craft::behavior::kurbo::Point::new(
-            f64::from(x)*f64::from(doc.size.width), f64::from(y)*f64::from(doc.size.height)));
-        for (i,line) in scan.lines.iter().enumerate() {
-            let rect = egui::Rect::from_two_pos(point(line.x,line.y-line.height),point(line.x+line.width,line.y)).expand(2.).intersect(canvas);
-            if !rect.is_positive() {continue}
-            egui::Area::new(egui::Id::unique("ultimate-line").with(i)).fixed_pos(rect.min).movable(false).constrain(false).show(&ctx, |ui| {
-                let (r,response) = ui.allocate_exact_size(rect.size(), egui::Sense::click());
-                let active = response.hovered() || scan.editing==Some(i);
-                let color = egui::Color32::from_rgb(25,160,255);
-                if active {ui.painter().rect_filled(r,2.,color.gamma_multiply(0.18));}
-                ui.painter().rect_stroke(r,2.,egui::Stroke::new(if active {2.} else {1.},color),egui::StrokeKind::Inside);
-                if response.on_hover_text(&line.text).clicked() { scan.editing=Some(i); }
-            });
+fn field_bounds(l:&Line,doc:&Document)->DocRect {
+    let (w,h)=(doc.size.width as f32,doc.size.height as f32);
+    DocRect::new((l.x*w).floor() as i32, ((l.y-l.height)*h).floor() as i32,
+        ((l.x+l.width)*w).ceil() as i32,(l.y*h).ceil() as i32).intersect(&doc.bounds())
+}
+
+// Only lift strokes that differ from the locally estimated paper. Keep
+// original pixels transparent elsewhere, including gaps between glyphs.
+fn repair(pic:&image::RgbaImage)->(image::RgbaImage,bool){
+    let (w,h)=pic.dimensions();
+    let mut patch=image::RgbaImage::new(w,h);
+    if w<3||h<3{return (patch,true)}
+    let mut border=Vec::new();
+    for x in 0..w { for y in [0,h-1] {border.push(pic[(x,y)].0);} }
+    for y in 1..h-1 {for x in [0,w-1]{border.push(pic[(x,y)].0);}}
+    let median=|mut v:Vec<u8>|{let mid=v.len()/2;*v.select_nth_unstable(mid).1};
+    let paper:[u8;4]=std::array::from_fn(|k|median(border.iter().map(|p|p[k]).collect()));
+    let dist=|p:&[u8;4]|(0..3).map(|k|p[k].abs_diff(paper[k])).max().unwrap_or(0);
+    let complex=paper[3]<248||border.iter().filter(|p|dist(p)>22).count()*5>border.len();
+    for (x,y,p) in pic.enumerate_pixels(){
+        if dist(&p.0)>4 && p[3]>230 {
+            let mut color=paper;
+            let a=pic[(x,0)].0;
+            let b=pic[(x,h-1)].0;
+            if dist(&a)<23 && dist(&b)<23 {
+                for k in 0..3 {color[k]=((u64::from(a[k])*u64::from(h-1-y)+u64::from(b[k])*u64::from(y))/u64::from(h-1)) as u8;}
+            }
+            patch[(x,y)]=image::Rgba(color);
         }
     }
-    egui::Area::new(egui::Id::unique("ultimate-controls")).order(egui::Order::Foreground)
-        .default_pos(canvas.left_top()+egui::vec2(14.,14.)).show(&ctx, |ui| {
-        egui::Frame::popup(ui.style()).show(ui, |ui| {
-            ui.set_max_width(300.);
-            ui.horizontal(|ui| {
-                ui.strong("究极大爆炸");
-                retry = ui.button("重新识别").clicked();
-                close = ui.button("关闭").clicked();
-            });
-            if !current { ui.label("文档已变化，请重新识别"); return; }
-            if !scan.poll(ui) {return;}
-            if let Some(i)=scan.editing {
-                let line=&mut scan.lines[i];
-                ui.text_edit_singleline(&mut line.text);
-                if let Some(m)=&mut line.style {
-                    ui.horizontal(|ui| {
-                        ui.color_edit_button_srgb(&mut m.rgb);
-                        ui.add(egui::TextEdit::singleline(&mut m.font).desired_width(110.));
-                        ui.add(egui::DragValue::new(&mut m.px).range(1.0..=3000.).suffix(" px"));
-                    });
-                }
-                if ui.add_enabled(!line.text.is_empty(),egui::Button::new("原位新建文字层")).clicked() {apply=Some(scan.params(i,doc));}
-            } else if scan.lines.is_empty() {ui.label(&scan.status);}
-            else {ui.label("点击画布上的文字框开始编辑");}
+    (patch,complex)
+}
+
+impl Ocr {
+    fn select(&mut self,i:usize){
+        self.editing=Some(i);
+        self.searching=false;self.segment=None;self.choice=0;
+        self.font_query=self.lines[i].style.as_ref().map(|m|m.font.clone()).unwrap_or_default();
+        self.draft=self.written.get(&i).map(|v|v.2.clone()).unwrap_or_else(||self.lines[i].text.clone());
+        self.focus=true;
+        self.preview=None;
+        self.composing=false;
+        self.status.clear();
+    }
+    fn prepare(&self,app:&PhotocraftApp,ctx:&egui::Context,i:usize)->Result<QuickPreview,String>{
+        let state=app.session.active().ok_or("未打开文档")?;
+        let mut doc=state.doc.as_ref().clone();
+        let original=field_bounds(&self.lines[i],&doc);
+        if original.is_empty() || u64::from(original.width())*u64::from(original.height())>4_000_000 {return Err("请缩小选区重新识别".into())}
+        let mut region=original;
+        let mut group=doc.layers.iter().find(|l|l.is_group() && (l.name==QUICK_GROUP || l.name==PREVIOUS_GROUP)).cloned().unwrap_or_else(||{
+            let mut g=Layer::group(QUICK_GROUP,vec![]);
+            g.blend=photocraft_color::BlendMode::Normal;
+            g.effects.items.push(photocraft_doc::Effect::ColorOverlay{
+                common:photocraft_doc::FxCommon::new(photocraft_color::BlendMode::Normal,1.0),
+                color:photocraft_color::Color::rgb(1.,0.,0.)});
+            g
         });
-    });
-    if close {return;}
-    if retry {super::set_special(app,"studioUltimate",true);return;}
-    if let Some(p)=apply {
-        match create_recognized(app, &mut scan, p) {
-            Ok(_) => { if let Some(st)=app.session.active(){scan.accept_revision(st.doc.id.0,st.revision);} scan.editing=None; }
-            Err(e) => app.delivery.message=e,
+        let mut cover=doc.layers.iter().find(|l|l.name==COVER && matches!(l.content,LayerContent::Raster(_))).cloned().unwrap_or_else(||{
+            let mut l=Layer::raster(COVER.to_owned(),doc.pixel_format());l.visible=false;l
+        });
+        // Estimate the background from the unchanged source, without previous annotations.
+        if let Some(g)=doc.layer_mut(group.id){g.visible=false;}
+        if let Some(c)=doc.layer_mut(cover.id){c.visible=false;}
+        let (patch,warning)=repair(&pixels::snapshot(&doc,None,original)?);
+        let patch=pixels::raster(&doc,original,&patch,COVER)?;
+        let out=cover.surface_mut().ok_or("无法写入覆盖层")?;
+        let n=out.channels();
+        let mut data=out.read_region(original);
+        let src=patch.surface().ok_or("无法生成覆盖层")?.read_region(original);
+        for (dst,p) in data.chunks_exact_mut(n).zip(src.chunks_exact(n)){
+            if p[n-1]>0. {dst.copy_from_slice(p);}
+        }
+        out.write_region(original,&data);
+        let mut params=self.params(i,&doc);
+        params["text"]=json!(&self.draft);
+        let mut t=photocraft_engine::type_cmds::new_text_layer(&app.session,&params,"type.create").map_err(|e|e.to_string())?;
+        t.antialias=photocraft_doc::text::AntiAlias::Smooth;
+        photocraft_engine::type_cmds::refresh(&doc,&mut t);
+        // The recognition box can include padding or adjacent labels. Use the
+        // native glyph advances to avoid clipping the last digit of a segment.
+        let segment_bounds=self.segment.as_ref().and_then(|segment|{
+            let span=segment.span(&self.draft);
+            if self.draft.get(span.clone())?.is_empty(){return None;}
+            let layout=photocraft_text::shared().lock().unwrap_or_else(|e|e.into_inner()).layout(&t,doc.resolution_dpi);
+            let x=|off| t.transform.m[4]+f64::from(layout.caret(off).0);
+            let (left,right)=(x(span.start),x(span.end));
+            (right>left).then(|| DocRect::new(left.floor() as i32, original.y0, right.ceil() as i32, original.y1))
+        });
+        let layer=Layer::new(photocraft_engine::type_cmds::layer_name(&self.draft),LayerContent::Text(t));
+        let text=layer.id;
+        if let Some(s)=layer.surface(){
+            let ink=s.content_bounds();
+            if !ink.is_empty(){region=region.union(&ink);}
+        }
+        region=region.inflate(2).intersect(&doc.bounds());
+        if let Some((_,r,_))=self.written.get(&i){region=region.union(r);}
+        if region.width()>12000 || region.height()>8000 || u64::from(region.width())*u64::from(region.height())>10_000_000{return Err("预览区域过大，请缩短文字".into());}
+        let children=group.children_mut().ok_or("文字组不可用")?;
+        if let Some((old,_,_))=self.written.get(&i) {
+            *children.iter_mut().find(|l|l.id==*old).ok_or("请重新识别")?=layer;
+        }else{children.push(layer);}
+        install(&mut doc,group.clone(),cover.clone());
+        let tex=pixels::texture(ctx,"原位预览",&pixels::snapshot(&doc,None,region)?);
+        Ok(QuickPreview{group,cover,text,region,tex,warning,segment_bounds})
+    }
+    fn commit(&mut self,app:&mut PhotocraftApp,i:usize)->Result<(),String>{
+        let QuickPreview{group,cover,region,text,..}=self.preview.take().ok_or("请先检查预览")?;
+        app.session.edit("原位快改",move |doc,active|{
+            install(doc,group,cover);
+            *active=Some(text);
+            Ok(())
+        }).map_err(|e|e.to_string())?;
+        self.written.insert(i,(text,region,self.draft.clone()));
+        if let Some(st)=app.session.active(){self.accept_revision(st.doc.id.0,st.revision);}
+        self.editing=None;
+        Ok(())
+    }
+}
+
+pub(crate) fn overlay(app:&mut PhotocraftApp,ui:&mut egui::Ui){
+    if !app.delivery.words_open || !app.delivery.quick_active || app.dialog_open()||app.ui.text_edit.is_some(){return}
+    let (Some(view),Some(canvas),Some(st))=(crate::canvas::active_view(app),app.drop_canvas_rect,app.session.active()) else{return};
+    let Some(mut scan)=app.delivery.quick_edit.take() else{return};
+    let ctx=ui.ctx().clone();
+    let doc=&st.doc;
+    let current=scan.target==(doc.id.0,st.revision) && scan.area==pixels::bounds(doc).ok();
+    let point=|x:i32,y:i32|view.to_screen(craft::behavior::kurbo::Point::new(f64::from(x),f64::from(y)));
+    let screen=|r:DocRect|egui::Rect::from_two_pos(point(r.x0,r.y0),point(r.x1,r.y1));
+    let (mut close,mut apply,mut original,mut cancel)=(false,false,false,false);
+    let mut pick=None;
+    let mut fraction=None;
+    let mut anchor=None;
+    let mut commit_key=false;
+    let mut changed=false;
+    for event in ctx.input(|s|s.events.clone()){
+        if let egui::Event::Ime(e)=event {
+            scan.composing=matches!(e,egui::ImeEvent::Preedit { text: ref s, .. } if !s.is_empty());
+            if matches!(e,egui::ImeEvent::Commit(_)){scan.composing=true;}
         }
     }
-    app.delivery.ultimate=Some(scan);
+    let ime=scan.composing;
+    if ctx.input(|s|s.events.iter().any(|e|matches!(e,egui::Event::Ime(egui::ImeEvent::Commit(_))))){scan.composing=false;}
+    if !ime && ctx.input_mut(|s|s.consume_key(egui::Modifiers::NONE,egui::Key::Escape)){
+        if scan.searching{scan.searching=false;scan.font_query=scan.editing.and_then(|i|scan.lines[i].style.as_ref()).map(|m|m.font.clone()).unwrap_or_default();}
+        else if scan.editing.is_some(){cancel=true;}else{close=true;}
+    }
+    if current && scan.pending.is_none(){
+        for (i,line) in scan.lines.iter().enumerate(){
+            let bounds=field_bounds(line,doc);
+            let rect=screen(bounds).expand(2.).intersect(canvas);
+            if !rect.is_positive(){continue}
+            if scan.editing==Some(i){anchor=Some(rect);}
+            if scan.hide_boxes {continue}
+            egui::Area::new(egui::Id::unique("words-line").with(i)).fixed_pos(rect.min).movable(false).constrain(false).show(&ctx,|ui|{
+                let (r,response)=ui.allocate_exact_size(rect.size(),egui::Sense::click());
+                let selected = scan.editing==Some(i);
+                if selected && scan.segment.is_some(){
+                    if response.clicked(){pick=Some(i);fraction=response.interact_pointer_pos().map(|p|(p.x-r.left())/r.width());}
+                    return;
+                }
+                let active=response.hovered()||selected;
+                let color=if active{ui.visuals().hyperlink_color}else if scan.written.contains_key(&i){egui::Color32::from_rgb(28,180,134)}else if line.confidence<0.4{ui.visuals().warn_fg_color}else{egui::Color32::from_rgb(40,154,240)};
+                if active{ui.painter().rect_filled(r,2.,color.gamma_multiply(0.12));}
+                ui.painter().rect_stroke(r,2.,egui::Stroke::new(if active{2.}else{1.},color),egui::StrokeKind::Inside);
+                response.widget_info(||egui::WidgetInfo::labeled(egui::Role::Button,true,&line.text));
+                if response.clicked(){pick=Some(i);fraction=response.interact_pointer_pos().map(|p|(p.x-r.left())/r.width());}
+                response.on_hover_cursor(egui::CursorIcon::Text);
+            });
+        }
+    }
+    if let Some(i)=pick {
+        scan.select(i);
+        scan.segment=fraction.and_then(|x|segments::Editor::detect(&scan.draft,x));
+        ctx.request_repaint();
+    }
+    if current && let Some(i)=scan.editing{
+        let mut rect=anchor.unwrap_or_else(||screen(field_bounds(&scan.lines[i],doc)));
+        if let Some(seg)=&scan.segment{
+            let (estimate,name)=seg.highlight(rect);
+            let part=scan.preview.as_ref().and_then(|p|p.segment_bounds)
+                .map(|bounds|screen(bounds).expand(1.).intersect(canvas)).unwrap_or(estimate);
+            rect=part;
+            let painter=ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground,egui::Id::unique("quick-segment")));
+            let accent=ui.visuals().hyperlink_color;
+            painter.rect_stroke(part,1.,egui::Stroke::new(2.,accent),egui::StrokeKind::Inside);
+            let label=egui::Rect::from_min_size(part.left_top()-egui::vec2(0.,21.),egui::vec2(58.,20.));
+            painter.rect_filled(label,3.,ui.visuals().panel_fill);
+            painter.text(label.center(),egui::Align2::CENTER_CENTER,name,egui::FontId::proportional(12.),ui.visuals().text_color());
+        }
+        let width=(canvas.width()-32.).clamp(215.,306.);
+        let x=if rect.right()+width+35.<canvas.right(){rect.right()+18.}else if rect.left()-width-35.>canvas.left(){rect.left()-width-32.}else{canvas.right()-width-26.};
+        let y=if x<rect.right() && x+width>rect.left(){if rect.bottom()+210.<canvas.bottom(){rect.bottom()+12.}else{rect.top()-209.}}else{rect.center().y-52.};
+        let pos=if scan.segment.is_some(){egui::pos2(rect.center().x-100.,if rect.bottom()+108.<canvas.bottom(){rect.bottom()+7.}else{rect.top()-106.})}else{egui::pos2(x.max(canvas.left()),y.min(canvas.bottom()-205.).max(canvas.top()+60.))};
+        let panel = egui::Area::new(egui::Id::unique("words-edit")).order(egui::Order::Foreground).fixed_pos(pos).movable(false).show(&ctx,|ui|{
+            egui::Frame::popup(ui.style()).inner_margin(10.).show(ui,|ui|{
+                if let Some(segment)=&mut scan.segment {
+                    let action=segment.show(ui,&mut scan.draft,&mut scan.focus);
+                    changed|=action.changed;cancel|=action.cancel;apply|=action.apply;
+                    if action.full {scan.segment=None;scan.focus=true;}
+                    if !scan.status.is_empty(){ui.label(&scan.status);}
+                    return;
+                }
+                ui.set_width(width);
+                ui.horizontal(|ui|{
+                    ui.strong("原位快改");
+                    if scan.lines[i].confidence<0.4{ui.colored_label(ui.visuals().warn_fg_color,"请核对识别结果");}
+                });
+                let id=ui.make_persistent_id(("quick-input",i));
+                if !ime&&ui.memory(|m|m.has_focus(id)){commit_key=ui.input_mut(|s|s.consume_key(egui::Modifiers::NONE,egui::Key::Enter));}
+                let input=ui.add(egui::TextEdit::singleline(&mut scan.draft).id(id).desired_width(f32::INFINITY).char_limit(500));
+                if scan.focus{
+                    input.request_focus();
+                    if let Some(mut state)=egui::TextEdit::load_state(&ctx,id){
+                        use egui::text::{CCursor,CCursorRange};
+                        state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0),CCursor::new(scan.draft.chars().count()))));
+                        state.store(&ctx,id);
+                    }
+                    scan.focus=false;
+                }
+                changed|=input.changed();
+                ui.add(egui::Label::new(egui::RichText::new(format!("原文  {}",scan.lines[i].text)).weak()).truncate());
+                if let Some(m)=&mut scan.lines[i].style{
+                    ui.weak(format!("{}  ·  字重 {}",m.source,m.weight));
+                    let mut nav=false;
+                    let mut choose=false;
+                    if scan.searching&&!ime {
+                        ui.input_mut(|input|{
+                            if input.consume_key(egui::Modifiers::NONE,egui::Key::ArrowDown){scan.choice+=1;nav=true;}
+                            if input.consume_key(egui::Modifiers::NONE,egui::Key::ArrowUp){scan.choice=scan.choice.saturating_sub(1);nav=true;}
+                            choose=input.consume_key(egui::Modifiers::NONE,egui::Key::Enter);
+                        });
+                    }
+                    ui.horizontal(|ui|{
+                        changed|=ui.color_edit_button_srgb(&mut m.rgb).changed();
+                        let search=ui.add(egui::TextEdit::singleline(&mut scan.font_query).desired_width((width-148.).max(60.)));
+                        if search.clicked()||search.changed(){scan.searching=true;scan.choice=0;}
+                        if search.gained_focus(){
+                            if let Some(mut state)=egui::TextEdit::load_state(&ctx,search.id){
+                                use egui::text::{CCursor,CCursorRange};
+                                state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0),CCursor::new(scan.font_query.chars().count()))));
+                                state.store(&ctx,search.id);
+                            }
+                        }
+                        if ui.small_button("⌄").clicked(){scan.searching=!scan.searching;scan.font_query=m.font.clone();scan.choice=0;}
+                        changed|=ui.add(egui::DragValue::new(&mut m.px).range(1.0..=1200.).suffix(" px")).changed();
+                    });
+                    if scan.searching{
+                        let fonts=crate::type_tool::families();
+                        let query=scan.font_query.to_lowercase().replace(' ',"");
+                        let all=scan.font_query==m.font;
+                        let matches:Vec<_>=fonts.iter().filter(|f|all||f.to_lowercase().replace(' ',"").contains(&query)).collect();
+                        scan.choice=scan.choice.min(matches.len().saturating_sub(1));
+                        egui::ScrollArea::vertical().max_height(128.).show(ui,|ui|{
+                            if matches.is_empty(){ui.weak("没有匹配的本机字体，保留当前字体");}
+                            for (n,font) in matches.into_iter().enumerate(){
+                                let item=ui.selectable_label(n==scan.choice,font);
+                                if n==scan.choice&&nav{item.scroll_to_me(None);}
+                                if item.clicked()||choose&&n==scan.choice {
+                                    m.scale=None;m.font=font.clone();scan.font_query=font.clone();scan.searching=false;changed=true;
+                                    m.source="手动选择".into();break;
+                                }
+                            }
+                        });
+                    }
+                }
+                ui.horizontal(|ui|{
+                    original=ui.button("按住看原图").is_pointer_button_down_on();
+                });
+                if scan.preview.as_ref().is_some_and(|v|v.warning){ui.colored_label(ui.visuals().warn_fg_color,"背景复杂，请检查修复效果");}
+                if !scan.status.is_empty(){ui.label(&scan.status);}
+                ui.horizontal(|ui|{
+                    cancel|=ui.button("取消").clicked();
+                    apply=ui.add_enabled(!scan.draft.trim().is_empty(),super::chrome::primary("写入图层",ui.visuals().dark_mode)).clicked()||commit_key;
+                });
+            });
+        }).response.rect;
+        if changed{scan.preview=None;scan.status.clear();}
+        if !cancel && !close && !scan.draft.trim().is_empty(){
+            if scan.preview.is_none()&&scan.status.is_empty(){
+                match scan.prepare(app,&ctx,i){Ok(p)=>scan.preview=Some(p),Err(e)=>scan.status=e}
+                ctx.request_repaint();
+            }
+            if let Some(p)=&scan.preview && !original {
+                // Only the active date/time segment should be tinted during editing.
+                let clip=if scan.segment.is_some(){
+                    p.segment_bounds.map(|b|screen(b).expand(1.)).unwrap_or(rect).intersect(canvas)
+                }else{canvas};
+                let painter=ui.painter().with_clip_rect(clip);
+                let r=screen(p.region);
+                painter.image(p.tex.id(),r,egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.,1.)),egui::Color32::WHITE);
+            }
+        }
+        if !rect.intersects(panel) && !original {
+            let edge=panel.clamp(rect.center());
+            ui.painter().with_clip_rect(canvas).line_segment([rect.clamp(edge),edge],egui::Stroke::new(1.,ui.visuals().hyperlink_color));
+        }
+    }
+    if close {
+        super::set_special(app, "studioWords", false);
+        ctx.request_repaint();
+        return;
+    }
+    if cancel{scan.editing=None;scan.preview=None;scan.status.clear();ctx.request_repaint();}
+    else if apply && current && let Some(i)=scan.editing && scan.preview.is_some(){
+        if let Err(e)=scan.commit(app,i){scan.status=e;}
+        ctx.request_repaint();
+    }
+    app.delivery.quick_edit=Some(scan);
+}
+
+#[test]
+fn local_repair_preserves_paper(){
+    let mut pic=image::RgbaImage::from_pixel(36,19,image::Rgba([245,246,247,255]));
+    pic[(8,9)]=image::Rgba([0,0,0,255]);
+    let (patch,complex)=repair(&pic);
+    assert!(!complex);
+    assert_eq!(patch[(8,9)],pic[(0,0)]);
+    assert_eq!(patch.pixels().filter(|p|p[3]>0).count(),1);
+}
+
+// Called through the existing authenticated GUI bridge (MCP control_call).
+pub(crate) fn control(app:&mut PhotocraftApp,ctx:&egui::Context,method:&str,p:&Value)->Result<Value,String>{
+    if method=="studio.quick.start"{
+        begin_quick(app)?;
+        ctx.request_repaint();
+        return Ok(json!({"pending":true}))
+    }
+    if !app.delivery.quick_active { return Err("请先切换到原位快改".into()); }
+    let mut job=app.delivery.quick_edit.take().ok_or("请先启动原位快改")?;
+    let result=(||{
+        let st=app.session.active().ok_or("请先打开文档")?;
+        if (st.doc.id.0,st.revision)!=job.target||pixels::bounds(&st.doc).ok()!=job.area{return Err("文档或选区已变化，请重新识别".into());}
+        if method=="studio.quick.state"{
+            let fields=job.lines.iter().enumerate().map(|(i,l)|{
+                let r=field_bounds(l,&st.doc);
+                json!({"index":i,"original":l.text,"bounds":[r.x0,r.y0,r.x1,r.y1],"written":job.written.get(&i).map(|v|&v.2),"font":l.style.as_ref().map(|m|&m.font),"source":l.style.as_ref().map(|m|&m.source),"review":l.confidence<0.4})
+            }).collect::<Vec<_>>();
+            return Ok(json!({"doc":job.target.0,"revision":job.target.1,"pending":job.pending.is_some(),"fields":fields,
+                "editing":job.editing,"draft":job.editing.map(|_|&job.draft),"preview":job.preview.is_some(),"status":job.status}));
+        }
+        if job.pending.is_some()||app.dialog_open()||app.ui.text_edit.is_some(){return Err("当前无法编辑".into());}
+        let i=p["index"].as_u64().and_then(|v|usize::try_from(v).ok()).filter(|&i|i<job.lines.len()).ok_or("请选择有效字段")?;
+        if p["doc"]!=job.target.0 || p["revision"]!=job.target.1{return Err("请核对文档和修订号".into());}
+        let text=p["text"].as_str().filter(|s|!s.trim().is_empty()&&s.chars().count()<=500&&!s.chars().any(char::is_control)).ok_or("请输入单行文字")?;
+        if method=="studio.quick.preview"{
+            job.select(i);job.draft=text.to_owned();
+            let preview=job.prepare(app,ctx,i)?;
+            let warning=preview.warning;
+            job.preview=Some(preview);
+            return Ok(json!({"preview":true,"complexBackground":warning}));
+        }
+        if method!="studio.quick.commit"||job.editing!=Some(i)||job.draft!=text||job.preview.is_none()||p["confirm"]!=true{
+            return Err("请先预览相同内容并明确确认".into());
+        }
+        job.commit(app,i)?;
+        Ok(json!({"revision":job.target.1,"written":true}))
+    })();
+    app.delivery.quick_edit=Some(job);
+    ctx.request_repaint();
+    result
+}
+
+#[test]
+fn words_modes_keep_draft_until_closed() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    use crate::i18n::station;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width":320,"height":240})).unwrap();
+    let st = app.session.active().unwrap();
+    let job = || Ocr {
+        target: (st.doc.id.0, st.revision),
+        area: Some(pixels::bounds(&st.doc).unwrap()),
+        lines: serde_json::from_value(json!([{"text":"Test 123","confidence":0.99,"x":0.1,"y":0.3,"width":0.5,"height":0.1}])).unwrap(),
+        ..Default::default()
+    };
+    app.delivery.ocr = job();
+    app.delivery.quick_edit = Some(job());
+    app.delivery.words_open = true;
+    let ctx = app.ctx().clone();
+    let mut h = Harness::builder().allow_missing_glyphs().with_context(ctx.clone()).with_size(egui::vec2(420.,320.))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| panel(app, ui), app);
+    for visuals in [egui::Visuals::light(), egui::Visuals::dark()] {
+        ctx.set_visuals(visuals);
+        h.run_steps(3);
+        h.get_by_label(station("原位快改")).click();
+        h.run_steps(3);
+        assert!(h.state().delivery.quick_active);
+        h.get_by_label("Test 123").click();
+        h.run_steps(3);
+        let quick = h.state_mut().delivery.quick_edit.as_mut().unwrap();
+        assert_eq!(quick.editing, Some(0));
+        quick.draft = "Draft".into();
+        h.get_by_label(station("识字复制")).click();
+        h.run_steps(3);
+        assert!(!h.state().delivery.quick_active);
+        assert_eq!(h.state().delivery.quick_edit.as_ref().unwrap().draft, "Draft");
+    }
+    super::set_special(h.state_mut(), "studioWords", false);
+    assert!(!h.state().delivery.words_open && h.state().delivery.quick_edit.is_none());
 }

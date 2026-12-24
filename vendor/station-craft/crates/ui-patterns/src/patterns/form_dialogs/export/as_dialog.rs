@@ -282,28 +282,37 @@ impl<'a> ExportAsDialog<'a> {
                 });
                 Stack::new().show(ui, |ui, _| {
                     ui.set_max_width(ui.available_width().min(500.0));
-                    pass.preview(ui, values, &mut held);
-                    if files==1 && values.scale_all.len()<=1 {
-                        let key=egui::Id::new("station-export-target");
-                        if let Some((mut dir,mut name))=ui.ctx().data(|d|d.get_temp::<(String,String)>(key)){
-                            let req=save_request(&formats,values,&file_name,false,&words);
-                            let ext=req.file_name.as_deref().and_then(|s|s.rsplit_once('.')).map(|(_,e)|e).unwrap_or("png");
-                            let mut browse=false;
-                            ui.horizontal(|ui|{
+                    let key = egui::Id::new("station-export-target");
+                    let inline = files == 1 && values.scale_all.len() <= 1;
+                    let target = inline.then(|| ui.ctx().data(|d| d.get_temp::<(String, String)>(key))).flatten();
+                    pass.preview(ui, values, &mut held, target.is_some());
+                    if let Some((mut dir, mut name)) = target {
+                        let req = save_request(&formats, values, &file_name, false, &words);
+                        let ext = req.file_name.as_deref().and_then(|s| s.rsplit_once('.')).map(|(_, e)| e).unwrap_or("png");
+                        let gap = ui.spacing().item_spacing.y;
+                        let row = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Body) + 8.0);
+                        // The Stack measures its children before painting. Give both native
+                        // edits a shared, explicit footprint including the gap and bottom inset.
+                        let width = ui.available_width();
+                        let area = egui::vec2(width, 2.0 * row + 3.0 * gap + 8.0);
+                        let mut browse = false;
+                        ui.allocate_ui_with_layout(area, egui::Layout::top_down(egui::Align::Min), |ui| {
+                            ui.set_min_height(area.y);
+                            ui.horizontal(|ui| {
                                 ui.label("目录");
-                                ui.add(egui::TextEdit::singleline(&mut dir).desired_width((ui.available_width()-42.).max(96.)));
-                                browse=ui.button("…").clicked();
+                                ui.add(egui::TextEdit::singleline(&mut dir).desired_width((ui.available_width() - 42.).max(96.)));
+                                browse = ui.button("…").clicked();
                             });
-                            ui.horizontal(|ui|{
+                            ui.horizontal(|ui| {
                                 ui.label("文件名");
-                                ui.add(egui::TextEdit::singleline(&mut name).desired_width((ui.available_width()-55.).max(96.)));
+                                ui.add(egui::TextEdit::singleline(&mut name).desired_width((ui.available_width() - 55.).max(96.)));
                                 ui.label(format!(".{ext}"));
                             });
-                            ui.ctx().data_mut(|d|{
-                                d.insert_temp(key,(dir,name));
-                                if browse {d.insert_temp(key.with("browse"),true);}
-                            });
-                        }
+                        });
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(key, (dir, name));
+                            if browse { d.insert_temp(key.with("browse"), true); }
+                        });
                     }
                 });
             });
@@ -958,10 +967,16 @@ impl Pass<'_> {
     }
 
     /// The preview pane with the format and size line under it.
-    fn preview(&self, ui: &mut Ui, options: &ExportOptions, held: &mut Held) {
+    fn preview(&self, ui: &mut Ui, options: &ExportOptions, held: &mut Held, inline_target: bool) {
         let words = self.words;
         let state = held.shown.as_ref().map_or(PreviewState::Pending(None), |shown| shown.state.clone());
-        let height = (ui.ctx().content_rect().height() - 280.0).clamp(140.0, 390.0);
+        // Leave space for the size caption and both destination rows inside the form clip.
+        let row = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Body) + 8.0)
+            + ui.spacing().item_spacing.y;
+        let reserve = if inline_target { 2.0 * row + 10.0 } else { 0.0 };
+        let height = (ui.ctx().content_rect().height() - 280.0).min(390.0)
+            .min(ui.available_height() - row);
+        let height = (height - reserve).max(96.0);
         let aspect = (ui.available_width() / height).max(1.0);
         let pane = PreviewPane::state(words.preview.clone(), state, &held.view).click_centres(true).sized(aspect).show(ui);
         held.view = pane.view.unwrap_or(pane.shown);

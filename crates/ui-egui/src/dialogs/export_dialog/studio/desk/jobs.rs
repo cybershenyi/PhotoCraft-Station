@@ -5,6 +5,8 @@ use photocraft_raster::Surface;
 
 #[derive(Clone)]
 pub(super) struct Draft {
+    pub directory: Option<PathBuf>,
+    pub source_count: usize,
     pub studio_batch: Option<usize>,
     pub target: Option<u64>,
     pub area: Option<Area>,
@@ -37,6 +39,13 @@ pub(super) struct Task {
     pub submitted: String,
 }
 impl Task {
+    pub(super) fn in_history(&self, studio: bool, inline: bool, document: Option<u64>) -> bool {
+        self.draft.studio_batch.is_some() == studio
+            && (studio || !inline || self.draft.target == document)
+    }
+    pub(super) fn can_retry(&self) -> bool {
+        self.draft.source_count == self.draft.sources.len()
+    }
     pub fn busy(&self) -> bool {
         self.rx.is_some()
     }
@@ -46,9 +55,9 @@ impl Task {
             summary.push_str(&format!(" · {n} token"))
         }
         if let Some((w, h)) = self.draft.base_size {
-            summary.push_str(&format!("\n底图 {w}×{h} · 附图 {}", self.draft.sources.len().saturating_sub(1)));
+            summary.push_str(&format!("\n底图 {w}×{h} · 附图 {}", self.draft.source_count.saturating_sub(1)));
         } else if self.draft.seat.image && self.draft.mode != 5 {
-            summary.push_str(&format!("\n底图 无 · 附图 {}", self.draft.sources.len()));
+            summary.push_str(&format!("\n底图 无 · 附图 {}", self.draft.source_count));
         }
         if let Some(d) = &self.dimensions {
             summary.push('\n');
@@ -74,17 +83,24 @@ impl Task {
         while self.applied < self.images.len() {
             let path = &self.images[self.applied];
             let src = image::open(path).map_err(|_| "候选图无法读取")?.to_rgba8();
-            let mut pic = area.fit(&src);
+            let mut src=src;
             let opts=self.draft.range;
             let gpt = self.draft.seat.model.starts_with("gpt-image") && matches!(self.draft.mode,0|1|3);
             if (opts.align || gpt) && let Some(bytes)=self.draft.sources.first() && let Ok(im)=image::load_from_memory(bytes){
-                let original=area.fit(&im.to_rgba8());
-                if gpt && self.draft.selection.is_some() && black_patch(&original,&pic) {
+                // Register before cropping. The unchanged context is the most
+                // reliable anchor, especially if the edit fills the selection.
+                let base=im.into_rgba8();
+                if opts.align || (gpt && self.draft.selection.is_some() && self.draft.mode!=3) {
+                    src=area::register(src,&base,area);
+                }
+                let original=area.fit(&base);
+                if gpt && self.draft.selection.is_some() && black_patch(&original,&area.fit(&src)) {
                     self.success=false;
                     return Err("返图出现大面积黑块，已保留在候选图库，未写入图层。请检查预览或调整参考范围。".into());
                 }
-                if opts.align {pic=area::register(pic,original);}
+
             }
+            let pic=area.fit(&src);
             let i=self.draft.index;
             let prefix = self.draft.seat.layer_prefix(i);
             let label=format!("{prefix}-{}",self.draft.prompt);
@@ -176,7 +192,7 @@ impl Desk {
                 return Err(format!("请配置「{}」的地址和模型", seat.title(*i)));
             }
         }
-        if mode != 2 || (create && self.studio_ref) {
+        if mode != 2 || (create && self.studio_ref && st.is_some()) {
             let st = st.ok_or("请先打开文档")?;
             let a = Area::from_doc(&st.doc, self.range)?;
             let source = if matches!(mode, 0 | 1 | 3) {
@@ -216,9 +232,11 @@ impl Desk {
         if create { self.studio_batch += 1; }
         let target = st.map(|st| st.doc.id.0);
         for (i, mut seat) in requests {
-            if !create { seat.create_size=0; seat.create_quality=0; }
+            if !create { seat.create_size=0; seat.create_quality=0; seat.model_sizes.clear(); seat.model_quality.clear(); }
             let attach = !create && mode != 5 && mode != 4 && !self.range.candidate && seat.image;
             let draft = Draft {
+                source_count: sources.len(),
+                directory: refs.iter().find_map(|r| r.directory.clone()),
                 studio_batch: create.then_some(self.studio_batch),
                 target: if create { None } else { target },
                 area,
@@ -364,13 +382,24 @@ impl Desk {
                 self.picked = Some(0);
             }
         }
-        let mut bytes = 0;
-        let mut n = 0;
-        self.jobs.retain(|t| {
-            n += 1;
-            bytes += t.draft.sources.iter().map(|s| s.len()).sum::<usize>();
-            t.busy() || t.ready || (n <= 48 && bytes <= 256 * 1024 * 1024)
-        });
+        // Keep both histories for this session. Limit only the heavyweight retry
+        // payloads, never the records, previews or pending document operations.
+        let mut retry_bytes = [0usize; 2];
+        let mut image_count = 0;
+        for task in &mut self.jobs {
+            let studio = task.draft.studio_batch.is_some();
+            if !studio { image_count += 1; }
+            let used = &mut retry_bytes[usize::from(studio)];
+            *used += task.draft.sources.iter().map(|b| b.len()).sum::<usize>()
+                + task.draft.mask.as_ref().map_or(0, |mask| mask.len());
+            if !task.busy() && !task.ready
+                && (*used > 256 * 1024 * 1024 || (!studio && image_count > 48))
+            {
+                task.draft.sources.clear();
+                task.draft.mask = None;
+                if task.draft.source_count != 0 { task.draft.selection = None; }
+            }
+        }
     }
 }
 

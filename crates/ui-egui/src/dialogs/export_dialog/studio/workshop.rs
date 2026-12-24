@@ -1,5 +1,5 @@
 use super::*;
-use photocraft_doc::{Adjustment, Layer, LayerContent};
+use photocraft_doc::{Layer, LayerContent};
 use photocraft_engine::{
     components as links,
     layer_place::{Place, insert_new},
@@ -104,29 +104,31 @@ fn component(app: &mut PhotocraftApp, cmd: usize) -> Result<(), String> {
         })
         .map_err(|e| e.to_string())
 }
-fn color_master(app: &mut PhotocraftApp, v: [f32; 9]) -> Result<(), String> {
-    let [temperature, tint, vibrance, saturation, hue, sat, lightness, brightness, contrast] = v;
-    let stack = vec![
-        Layer::new("亮度与对比度", LayerContent::Adjustment(Adjustment::BrightnessContrast { brightness, contrast, legacy: false })),
-        Layer::new(
-            "色相与饱和度",
-            LayerContent::Adjustment(Adjustment::HueSaturation {
-                hue,
-                saturation: sat,
-                lightness,
-                colorize: false,
-                ranges: photocraft_doc::adjust::HueRange::defaults(),
-            }),
-        ),
-        Layer::new("色温、色调与自然饱和度", LayerContent::Adjustment(Adjustment::Vibrance { temperature, tint, vibrance, saturation, use_legacy: false })),
-    ];
-    app.session
-        .edit("调色大师", move |doc, active| {
-            *active = Some(insert_new(doc, *active, Layer::group("调色大师", stack), Place::AutoEditable));
-            Ok(())
-        })
-        .map_err(|e| e.to_string())
+pub(super) fn color_master(app: &mut PhotocraftApp, v: [f32; 9]) -> Result<(), String> {
+    app.run("layer.studioMix", json!({"create":true,"clipToCurrent":true,"values":v})).map(|_| ())
 }
+
+#[test]
+fn clipped_mixer_is_flat_and_undoes_together() {
+    let mut app=PhotocraftApp::new(photocraft_engine::Session::new(),crate::Services::default());
+    app.run("file.new",json!({"width":80,"height":60})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let base=app.session.active().unwrap().active_layer.unwrap();
+    color_master(&mut app,[0.;9]).unwrap();
+    let st=app.session.active().unwrap();
+    let layers=&st.doc.layers;
+    assert_eq!(layers.len(),5);
+    assert_eq!(layers[1].id,base);
+    assert!(!layers[1].clipped);
+    for (l,name) in layers[2..].iter().zip(["白平衡与自然饱和度","色相与饱和度","亮度与对比度"]) {
+        assert!(l.clipped && matches!(l.content,LayerContent::Adjustment(_)));
+        assert_eq!(l.name.as_str(),name);
+    }
+    assert_eq!(st.active_layer,Some(layers[4].id));
+    assert!(app.session.undo());
+    assert_eq!(app.session.active().unwrap().doc.layers.len(),2);
+}
+
 pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let mut w = std::mem::take(&mut app.delivery.workshop);
     if let Some((doc, rev, id, original, mut value)) = w.text.take() {

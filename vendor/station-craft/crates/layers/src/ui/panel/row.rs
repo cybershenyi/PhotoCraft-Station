@@ -411,16 +411,27 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id, display:
     // A guide or a spine shows its glyph where a thumbnail would be, like a row that asks for no thumbnail.
     // A decorative icon activates the row (Layer Style). Make T a real pixel
     // thumbnail so double-clicks follow the host's existing Edit Text path.
+    // Route the folder through the first thumbnail hit target, separate
+    // from the disclosure arrow, the name and any mask thumbnails.
+    let group = info.kind == LayerKind::Group;
     let text = info.kind == LayerKind::Text;
     let glyph_only = !info.thumbnail || matches!(info.kind, LayerKind::Group | LayerKind::Guide | LayerKind::Spine);
-    let fit = if tiled && !text { cx.tree.thumb_aspect(&LayerThumb::pixels(id.clone(), contents)) } else { None };
+    let fit = if tiled && !text && !group { cx.tree.thumb_aspect(&LayerThumb::pixels(id.clone(), contents)) } else { None };
     row = fitted(row, fit, contents);
-    if text || (tiled && !glyph_only) {
-        let size = if !tiled { ThumbSize::Small } else { size };
+    if group || text || (tiled && !glyph_only) {
+        let size = if group || !tiled { ThumbSize::Small } else { size };
         let host = cx.thumbs;
         let (layer, kind, badge) = (id.clone(), info.kind, info.thumb_badge);
         let frame = kind == LayerKind::Frame;
         row = row.thumb(size, move |painter, rect| {
+            if group {
+                if let Some(icon) = glyph.clone() {
+                    let side = rect.width().min(rect.height()).min(16.0);
+                    let at = Rect::from_center_size(rect.center(), vec2(side, side));
+                    painter.icon(at, &IconSpec::svg(icon).data_color(DataColor::new(Color32::from_rgb(55, 153, 238))));
+                }
+                return;
+            }
             let painted = !text && paint_picture(host, &LayerThumb::pixels(layer, contents), painter, rect, &layer_picture());
             if frame {
                 paint_frame_cell(painter, rect, painted);
@@ -477,7 +488,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id, display:
             row = row.thumb_height(size);
         }
         if let Some(icon) = glyph.or_else(|| no_thumbnail_glyph(&info, size)) {
-            let mark=IconSpec::svg(icon); row=row.icon(if info.kind==LayerKind::Group{mark.data_color(DataColor::new(Color32::from_rgb(55,153,238)))}else{mark});
+            row = row.icon(IconSpec::svg(icon));
         }
     }
 

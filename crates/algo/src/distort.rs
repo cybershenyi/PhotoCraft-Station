@@ -163,17 +163,34 @@ pub(crate) fn wave(src: &Image, out: Rect, ctx: &Ctx, w: WaveSpec) -> Vec<f32> {
     })
 }
 
-pub(crate) fn ripple(src: &Image, out: Rect, ctx: &Ctx, amount: f32, size: RippleSize) -> Vec<f32> {
-    let len = match size {
-        RippleSize::Small => 8.0,
-        RippleSize::Medium => 16.0,
-        RippleSize::Large => 32.0,
+// Same document-space lattice and SplitMix64 sequence as Patchy's Ripple.
+// Compute in f64 before converting back to the sampler's pixel centres.
+fn ripple_noise(x: f64, y: f64, salt: u64) -> f64 {
+    let point = |i: i64, j: i64| {
+        const STEP: u64 = 0x9e3779b97f4a7c15;
+        let mut z = ((i as u64).wrapping_mul(STEP) ^ (j as u64).wrapping_mul(0xc2b2ae3d27d4eb4f) ^ salt).wrapping_add(STEP);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        ((z ^ (z >> 31)) >> 11) as f64 / ((1u64 << 52) as f64) - 1.0
     };
-    let amp = amount / 100.0 * len / 8.0;
-    let b = ctx.bounds;
+    let (i, j) = (x.floor() as i64, y.floor() as i64);
+    let smooth = |t: f64| t * t * (3.0 - 2.0 * t);
+    let (u, v) = (smooth(x - i as f64), smooth(y - j as f64));
+    let row = |k| point(i, k) * (1.0 - u) + point(i + 1, k) * u;
+    row(j) * (1.0 - v) + row(j + 1) * v
+}
+
+pub(crate) fn ripple(src: &Image, out: Rect, ctx: &Ctx, amount: f32, size: RippleSize) -> Vec<f32> {
+    let (along, spread) = match size {
+        RippleSize::Small => (3.5, 0.57),
+        RippleSize::Medium => (9.0, 0.83),
+        RippleSize::Large => (20.0, 2.46),
+    };
+    let scale = f64::from(amount) * spread / 43.0;
     remap(src, out, ctx, Edge::Repeat, |x, y| {
-        let (lx, ly) = (x - b.x0 as f32, y - b.y0 as f32);
-        (x + amp * (std::f32::consts::TAU * ly / len).sin(), y + amp * (std::f32::consts::TAU * lx / len).sin())
+        let (u, v) = (f64::from(x) - 0.5, f64::from(y) - 0.5);
+        (x + (scale * ripple_noise(u / along, v / 10.5, 0x52706c65)) as f32,
+         y + (scale * ripple_noise(u / 10.5, v / along, 0x58706c66)) as f32)
     })
 }
 

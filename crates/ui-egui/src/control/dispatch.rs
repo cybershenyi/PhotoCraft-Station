@@ -47,6 +47,11 @@ fn parse_like<T: serde::de::DeserializeOwned>(_witness: &T, v: &Value, error: im
 
 fn engine_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest) -> Option<Reply> {
     Some(match req.method.as_str() {
+        #[cfg(any(target_os="macos",windows))]
+        "studio.accounts.list" => ok(crate::export_dialog::studio::account_summary(app)),
+        #[cfg(any(target_os = "macos", windows))]
+        "studio.quick.start" | "studio.quick.state" | "studio.quick.preview" | "studio.quick.commit" =>
+            Reply::from_result(crate::export_dialog::studio::ocr::control(app, ctx, &req.method, &req.params)),
         "ui.context.choose" => context_choose(app, ctx, &req.params),
         "engine.execute" | "ui.menu.invoke" => execute_command(app, ctx, req),
         "engine.commands" => Reply::from_result(engine_commands(app)),

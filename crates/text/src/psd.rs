@@ -67,7 +67,22 @@ impl From<envelope::TySh> for TySh {
 /// Parses a `TySh` block: `None` when it is truncated before the text descriptor ends, its
 /// transform is unsafe ([`transform_is_safe`]) or its bounds are not finite.
 pub fn parse_tysh(data: &[u8]) -> Option<TySh> {
-    envelope::parse_tysh(data).map(TySh::from)
+    if let Some(t) = envelope::parse_tysh(data) {
+        return Some(t.into());
+    }
+    // Some writers store the final rectangle as signed pixel integers. A small
+    // negative top/left is a NaN when read as IEEE float, losing the whole style.
+    // Retry only a plausible ordered rectangle and revalidate the full descriptor.
+    if !(68..=envelope::MAX_BYTES).contains(&data.len()) { return None; }
+    let tail = data.len() - 16;
+    let [l, t, r, b] = [0,4,8,12].map(|off| i32::from_be_bytes(data[tail+off..tail+off+4].try_into().unwrap()));
+    if l >= r || t >= b || l.min(t) >= 0 || l.min(t) < -300_000 || r.max(b) > 300_000 { return None; }
+    let mut fixed = data.to_vec();
+    for (dest, v) in fixed[tail..].chunks_exact_mut(4).zip([l,t,r,b]) {
+        dest.copy_from_slice(&(v as f32).to_be_bytes());
+    }
+    let parsed = envelope::parse_tysh(&fixed)?;
+    (parsed.bounds == [l as f32,t as f32,r as f32,b as f32]).then(|| parsed.into())
 }
 
 /// `tysh` transformed by `a` (document space to document space): its transform becomes `a`

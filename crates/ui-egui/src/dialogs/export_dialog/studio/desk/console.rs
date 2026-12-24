@@ -118,6 +118,34 @@ impl Desk {
         self.confirm = false;
         self.revealed = None;
     }
+    // The seat index is part of Keychain identity, preset choice and queued jobs.
+    // Reorder only presentation. Never shift the remaining seat indices.
+    pub(super) fn tabs(&self)->Vec<usize>{
+        let mut ids:Vec<_>=(0..self.seats.len()).filter(|&i|!self.seats[i].deleted).collect();
+        ids.sort_by_key(|&i|self.seats[i].tab_position.unwrap_or(i));
+        ids
+    }
+    fn move_tab(&mut self, from:usize,to:usize){
+        let mut ids=self.tabs();
+        let Some(pos)=ids.iter().position(|&i|i==from) else{return};
+        ids.remove(pos);
+        ids.insert(to.min(ids.len()),from);
+        for (n,i) in ids.into_iter().enumerate(){self.seats[i].tab_position=Some(n);}
+    }
+    fn remove_tab(&mut self,i:usize){
+        let ids=self.tabs();
+        let Some(n)=ids.iter().position(|&v|v==i) else{return};
+        let id=self.seats[i].account(i);
+        self.session_keys.remove(&id);
+        self.configured.remove(&id);
+        self.seats[i]=Seat{deleted:true,..Default::default()};
+        self.studio_models[i].clear();
+        self.studio_providers.remove(&i);
+        if self.index==i {
+            if ids.len()==1 {self.add_account();}
+            else {self.switch_account(ids.get(n+1).copied().unwrap_or(ids[n.saturating_sub(1)]));}
+        }
+    }
     fn add_account(&mut self) {
         let i = self.seats.len();
         let mut seat = Seat::preset(i);
@@ -156,9 +184,12 @@ impl Desk {
         let avatar_for = |i: usize| self.seats[i].avatar.filter(|&v| v < 8).unwrap_or(if i < 8 { i } else { 3 });
         let mut pick = None;
         let mut add = false;
+        let ids=self.tabs();
+        let mut moved=None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding = vec2(7., 5.);
-            for (i, seat) in self.seats.iter().enumerate() {
+            for (pos,&i) in ids.iter().enumerate() {
+                let seat=&self.seats[i];
                 let image = egui::Image::new((textures[avatar_for(i)].id(), vec2(25., 25.))).corner_radius(13.);
                 let custom = !seat.base.is_empty() && !seat.plan() && seat.base != Seat::preset(i).base && matches!(i,0..=2|4..=7);
                 let mut label = seat.title(i);
@@ -168,7 +199,29 @@ impl Desk {
                 if custom {
                     label = format!("自定义 · {label}");
                 }
-                let r = ui.add(Button::image_and_text(image, label).selected(i == self.index).frame_when_inactive(false));
+                // Let the row wrap whole tabs, even when only a few pixels remain.
+                let r = ui.add(
+                    Button::image_and_text(image, label)
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .selected(i == self.index)
+                        .frame_when_inactive(false)
+                        .sense(egui::Sense::click_and_drag()),
+                );
+                r.dnd_set_drag_payload(("account-tab".to_owned(),i));
+                if let Some(payload)=r.dnd_hover_payload::<(String,usize)>() && payload.0=="account-tab" && payload.1!=i {
+                    let after=ui.input(|s|s.pointer.hover_pos().is_some_and(|p|p.x>r.rect.center().x));
+                    ui.painter().vline(if after{r.rect.right()}else{r.rect.left()},r.rect.y_range(),egui::Stroke::new(3.,ui.visuals().hyperlink_color));
+                    if r.dnd_release_payload::<(String,usize)>().is_some(){
+                        let slot=pos+usize::from(after);
+                        moved=Some((payload.1,slot-usize::from(ids[..slot].contains(&payload.1))));
+                    }
+                }
+                r.context_menu(|ui|{
+                    if ui.add_enabled(pos>0,Button::new("向左移")).clicked(){moved=Some((i,pos.saturating_sub(1)));ui.close();}
+                    if ui.add_enabled(pos+1<ids.len(),Button::new("向右移")).clicked(){moved=Some((i,pos+1));ui.close();}
+                    ui.separator();
+                    if ui.button("删除账户…").clicked(){self.delete_tab=Some(i);ui.close();}
+                });
                 if r.clicked() {
                     pick = Some(i);
                 }
@@ -176,8 +229,23 @@ impl Desk {
                     ui.painter().hline(r.rect.x_range(), r.rect.bottom(), egui::Stroke::new(2., ui.visuals().hyperlink_color));
                 }
             }
-            add = ui.button("＋ 添加自定义接口").on_hover_text("新建 OpenAI 兼容账户").clicked();
+            add = ui.add(Button::new("＋ 添加自定义接口").wrap_mode(egui::TextWrapMode::Extend)).on_hover_text("新建 OpenAI 兼容账户").clicked();
         });
+        if let Some((from,to))=moved {self.move_tab(from,to);self.persist();}
+        if let Some(i)=self.delete_tab {
+            let mut remove=false;
+            let modal=egui::Modal::new(ui.make_persistent_id("delete-api-tab")).show(ui.ctx(),|ui|{
+                ui.heading("删除账户");
+                ui.label(format!("删除「{}」的本地配置？",self.seats[i].title(i)));
+                ui.weak("不会注销服务商账户，系统钥匙串中的密钥保留。");
+                ui.horizontal(|ui|{
+                    if ui.button("取消").clicked(){ui.close();}
+                    remove=ui.button("确认删除").clicked();
+                });
+            });
+            if modal.should_close()||remove {self.delete_tab=None;}
+            if remove {self.remove_tab(i);self.persist();}
+        }
         if add {
             self.add_account();
         } else if let Some(i) = pick {
@@ -187,6 +255,7 @@ impl Desk {
         ui.add_space(5.);
         ui.spacing_mut().item_spacing = vec2(8., 8.);
         ui.spacing_mut().interact_size.y = 26.;
+        let bottom=ui.clip_rect().bottom().min(ui.ctx().content_rect().bottom());
         if ui.available_width() >= 760. {
             let x = ui.available_rect_before_wrap().center().x;
             let top = ui.cursor().top();
@@ -196,13 +265,13 @@ impl Desk {
                     col.spacing_mut().item_spacing.x = 7.;
                 }
                 self.credentials(&mut cols[0], &textures);
-                self.model_settings(&mut cols[1]);
+                self.model_settings(&mut cols[1],bottom);
             });
             ui.painter().vline(x, top..=ui.cursor().top(), ui.visuals().widgets.noninteractive.bg_stroke);
         } else {
             self.credentials(ui, &textures);
             ui.separator();
-            self.model_settings(ui);
+            self.model_settings(ui,bottom);
         }
     }
     fn credentials(&mut self, ui: &mut Ui, textures: &[TextureHandle]) {
@@ -286,7 +355,7 @@ impl Desk {
                         _ => ("腾讯混元", "https://cloud.tencent.com/product/hunyuan"),
                     };
                     ui.hyperlink_to(name, url);
-                    ui.weak("尚未内置直连，请填写兼容接口");
+                    ui.hyperlink_to("模型文档",match i {5=>"https://ai.google.dev/gemini-api/docs/image-generation",6=>"https://docs.bfl.ai/flux_2/flux2_image_editing",_=>"https://cloud.tencent.com/document/product/1823/135745"});
                     return;
                 }
                 _ => ("", "", "", "", "", "", ""),
@@ -316,6 +385,7 @@ impl Desk {
         if old != s.account(i) {
             self.revealed = None;
             self.studio_models[i].clear();
+            self.studio_providers.remove(&i);
             s.alternatives.clear();
             self.key_status = None;
             self.configured.clear();
@@ -329,6 +399,9 @@ impl Desk {
             } else {
                 crate::i18n::station("套餐不查询模型列表，首次生图时验证密钥与额度。")
             });
+        } else if let Some(label)=match s.base.trim_end_matches('/') {
+            GEMINI=>Some("Google Gemini 官方直连"),BFL=>Some("Black Forest Labs 官方直连 · 首次生成时验证权限"),HY=>Some("腾讯云 TokenHub 官方直连 · 首次生成时验证权限"),GROK|XAI=>Some("Grok 官方直连"),_=>None
+        } {ui.small(label);
         } else if s.image {
             ui.horizontal_wrapped(|ui| {
                 for (idx, text) in
@@ -427,7 +500,7 @@ impl Desk {
             });
         });
         let test = ui
-            .add_enabled(self.models_rx.is_none() && s.valid() && s.base != QWEN_PLAN, Button::new(crate::i18n::station("连通性测试")))
+            .add_enabled(self.models_rx.is_none() && s.valid() && !matches!(s.base.trim_end_matches('/'), QWEN_PLAN|BFL|HY), Button::new(crate::i18n::station("连通性测试")))
             .on_hover_text("检查接口，不发起付费生图")
             .clicked();
         if test {
@@ -449,13 +522,13 @@ impl Desk {
             let _ = tx.send(jobs::key_for(&seat, i, session).and_then(|k| network::models(&endpoint, &k)));
         });
     }
-    fn model_settings(&mut self, ui: &mut Ui) {
+    fn model_settings(&mut self, ui: &mut Ui,bottom:f32) {
         let i = self.index;
         let s = &mut self.seats[i];
         let mut read = false;
         ui.horizontal_wrapped(|ui| {
             ui.heading("接口与模型");
-            read = ui.add_enabled(!s.plan() && s.valid() && self.models_rx.is_none(), Button::new(crate::i18n::station("读取模型列表"))).clicked();
+            read = ui.add_enabled(!s.plan() && s.valid() && !matches!(s.base.trim_end_matches('/'),BFL|HY) && self.models_rx.is_none(), Button::new(crate::i18n::station("读取模型列表"))).clicked();
             if self.models_rx.is_some() {
                 ui.spinner();
             }
@@ -463,12 +536,12 @@ impl Desk {
         let mut change = None;
         let button_width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.;
         ui.horizontal_wrapped(|ui| {
-            for j in [0, 1, 2, 4] {
+            for j in [0, 1, 2, 4, 5, 6, 7] {
                 if i != j && i != 3 && i < 8 {
                     continue;
                 }
                 let preset = Seat::preset(j);
-                let name = if i == j { "按量付费 API".to_owned() } else { preset.title(j) };
+                let name = if i==j && i>=4 {format!("{} 官方直连",preset.title(j))} else if i == j { "按量付费 API".to_owned() } else { preset.title(j) };
                 if ui.add(Button::new(name).selected(s.base == preset.base).min_size(vec2(if i == j { button_width } else { 0. }, 32.))).clicked() {
                     change = Some((preset.base, preset.model, preset.protocol));
                 }
@@ -491,6 +564,7 @@ impl Desk {
             s.alternatives.clear();
             s.normalize_image_endpoint();
             self.studio_models[i].clear();
+            self.studio_providers.remove(&i);
             self.switch_account(i);
             ui.ctx().request_repaint();
         }
@@ -517,7 +591,7 @@ impl Desk {
                 ui.weak("点击设为默认");
             }
         });
-        egui::ScrollArea::vertical().id_salt(("model-list", i)).max_height(173.).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt(("model-list", i)).max_height((bottom-ui.cursor().top()-if matches!(s.protocol,1|2){166.}else{132.}).max(112.)).show(ui, |ui| {
             if ids.is_empty() {
                 ui.weak("填写接口后读取列表，或直接输入模型 ID");
             }
@@ -573,8 +647,9 @@ impl Desk {
             }
             ui.menu_button(crate::i18n::station("恢复预设"), |ui| {
                 if ui.button(crate::i18n::station("重置此账户的地址与模型")).clicked() {
-                    self.seats[i] = Seat::preset(i);
+                    self.seats[i] = Seat{tab_position:self.seats[i].tab_position,..Seat::preset(i)};
                     self.studio_models[i].clear();
+                    self.studio_providers.remove(&i);
                     self.switch_account(i);
                     self.persist();
                     ui.close();
@@ -611,6 +686,23 @@ mod tests {
         desk.switch_account(1);
         desk.session_keys.insert(desk.seats[1].account(1), "demo-key".into());
         desk
+    }
+
+    #[test]
+    fn account_ui_order_does_not_rekey(){
+        let mut d=demo();
+        let id=d.seats[1].account(1);
+        d.move_tab(1,5);
+        d.remove_tab(2);
+        assert_eq!(d.tabs(),[0,3,4,5,1,6,7]);
+        assert_eq!(d.index,1);
+        assert_eq!(d.seats[1].account(1),id);
+        assert!(d.session_keys.contains_key(&id));
+        d.seats=serde_json::from_value(json!(d.seats)).unwrap();
+        assert_eq!(d.tabs(),[0,3,4,5,1,6,7]);
+        d.remove_tab(1);
+        assert_eq!(d.index,6);
+        assert!(!d.seats[1].dealer_image());
     }
 
     #[test]

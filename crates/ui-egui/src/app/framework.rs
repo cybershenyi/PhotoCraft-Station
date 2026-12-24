@@ -300,6 +300,8 @@ fn base_root() -> RootEnv {
     root.sizes = Arc::clone(app_sizes());
     // Photoshop's Tab hides the panels, Shift+Tab all but the tools, over the canvas.
     root.tab_toggles_chrome = true;
+    // Cancel the draft and return shortcuts to the canvas on the same Escape.
+    root.escape_leaves_fields = true;
     // Tab in a dialog reaches its controls in order and wraps inside the dialog.
     root.dialog_tab = TabReach::Root;
     // The title bar keeps the arrow, also over the menu titles on it, as an OS title bar does: the default open hand

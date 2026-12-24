@@ -25,12 +25,14 @@ pub(crate) mod workspace;
 use std::{collections::HashMap, io::Read, path::Path};
 #[derive(Default)]
 pub(crate) struct Delivery {
+    f10: ArchiveKeys,
     workshop:workshop::Workshop,
     pub(crate) measuring:Option<String>, pub(crate) limits:std::collections::HashMap<String,f32>,
     workspace: workspace::Workspace,
     pub(crate) last_saved: last_saved::LastSaved,
-    ultimate: Option<ocr::Ocr>,
     words_open: bool,
+    quick_active: bool,
+    quick_edit: Option<ocr::Ocr>,
     words_size: Option<egui::Vec2>,
     last_tool: Option<&'static str>,
     creator_open: bool,
@@ -73,7 +75,6 @@ pub(crate) struct Delivery {
     folders: Vec<PathBuf>,
 
     sources: HashMap<u64, &'static str>,
-    naming:Option<naming::Batch>,
     paired:Option<PathBuf>,
     rename_choice:u8,
     last_layer:HashMap<u64,photocraft_doc::LayerId>,
@@ -203,20 +204,8 @@ pub(crate) fn quick_layers(app: &mut PhotocraftApp) -> Result<Value, String> {
 
 fn quick_pages(doc: Arc<Document>) -> Result<Vec<(String, Arc<Document>)>, String> {
     let name = export_name(stem_of(&doc.name).as_ref());
-    let mut boards = doc.artboards();
-    boards.sort_by_key(|(_, _, board)| (board.rect.y0, board.rect.x0));
-    if boards.len() < 2 {
-        return Ok(vec![(name.to_string(), doc)]);
-    }
-    let mut pages = Vec::new();
-    for (index, (id, _, _)) in boards.into_iter().enumerate() {
-        if !doc.layer(id).is_some_and(|l| l.visible) { continue; }
-        let page = photocraft_engine::artboard_cmds::export_page(&doc, id, true)
-            .map_err(|e| e.to_string())?.ok_or("无法获取画板")?;
-        pages.push((format!("{name} - {:02}", index + 1), Arc::new(page)));
-    }
-    if pages.is_empty() { return Err("没有可见画板".into()); }
-    Ok(pages)
+    let Some(boards) = visible_pages(&doc)? else { return Ok(vec![(name, doc)]) };
+    boards.into_iter().map(|(number, id)| Ok((format!("{name} - {number:02}"), page_document(&doc, id)?))).collect()
 }
 
 pub(crate) fn quick_document(app: &mut PhotocraftApp) -> Result<Value, String> {
@@ -310,15 +299,62 @@ fn deliver(app: &mut PhotocraftApp, close: bool) -> Result<(), String> {
     }
     Ok(())
 }
+// Native events can accumulate during a synchronous PSD write. Only start
+// the next archive after the editor has reconciled the newly active tab.
+#[derive(Default)]
+struct ArchiveKeys {
+    released: bool,
+    pending: usize,
+    expected: Option<photocraft_doc::DocId>,
+}
+
+impl ArchiveKeys {
+    fn collect(&mut self, raw: &mut egui::RawInput, limit: usize) {
+        raw.events.retain(|event| {
+            let egui::Event::Key { key: egui::Key::F10, pressed, repeat, modifiers, .. } = event else { return true };
+            if !pressed {
+                self.released = true;
+                return !modifiers.is_none();
+            }
+            let fresh = std::mem::take(&mut self.released) || !repeat;
+            if !modifiers.is_none() { return true; }
+            if fresh { self.pending = (self.pending + 1).min(limit); }
+            false
+        });
+    }
+}
+
+pub(crate) use surfaces::quality_shortcut;
+
 pub(crate) fn keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
-    if crate::prefs_ui::shortcuts_open(app) { return; }
-    if app.delivery.desk.close_preview(raw) {
+    if crate::prefs_ui::shortcuts_open(app) || app.delivery.desk.close_preview(raw)
+        || ctx.text_edit_focused() || app.ui.text_edit.is_some() || app.dialog_open() || !raw.focused
+    {
+        app.delivery.f10 = ArchiveKeys::default();
         return;
     }
-    if ctx.text_edit_focused() || app.ui.text_edit.is_some() || app.dialog_open() {
-        return;
+    let active = app.session.active().map(|st| st.doc.id);
+    if app.delivery.f10.expected.take().is_some_and(|id| Some(id) != active) {
+        app.delivery.f10.pending = 0;
+    }
+    app.delivery.f10.collect(raw, app.session.documents().len());
+    if app.delivery.f10.pending > 0 {
+        app.delivery.f10.pending -= 1;
+        app.delivery.message = deliver(app, true).err().unwrap_or_default();
+        let next = app.session.active().map(|st| st.doc.id);
+        if !app.delivery.message.is_empty() || next.is_none() || next == active || app.dialog_open() {
+            app.delivery.f10.pending = 0;
+        } else if app.delivery.f10.pending > 0 {
+            app.delivery.f10.expected = next;
+            ctx.request_repaint();
+        }
     }
     raw.events.retain(|event| {
+        if app.delivery.local_open && app.delivery.surfaces.quality_key(event) {
+            app.opacity_keys = Default::default();
+            ctx.request_repaint();
+            return false;
+        }
         // Action and layer lists also use F2 for inline renaming. Resolve
         // an explicitly bound action before either list can consume the event.
         if let egui::Event::Key { key: egui::Key::F2, pressed: true, modifiers, repeat, .. } = event
@@ -343,14 +379,14 @@ pub(crate) fn keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui:
         }
         if let egui::Event::Key { key, pressed: true, modifiers, repeat, .. } = event
             && modifiers.is_none()
-            && matches!(key, egui::Key::F8 | egui::Key::F10 | egui::Key::F12)
+            && matches!(key, egui::Key::F8 | egui::Key::F12)
         {
             if !repeat {
                 if *key == egui::Key::F8 {
                     app.delivery.visible = !app.delivery.visible || app.delivery.screen != 1;
                     app.delivery.screen = 1
                 } else {
-                    app.delivery.message = deliver(app, *key == egui::Key::F10).err().unwrap_or_default()
+                    app.delivery.message = deliver(app, false).err().unwrap_or_default()
                 }
             }
             return false;
@@ -363,10 +399,15 @@ fn open(path: &Path) {
 }
 fn rename(src: &Path, name: &str) -> Result<PathBuf, String> {
     let name = name.trim();
-    if name.is_empty() || name.contains(['/', ':', '\0']) || matches!(name, "." | "..") {
+    if name.is_empty() || name.contains(['/', ':', '\\']) || name.chars().any(char::is_control) || matches!(name, "." | "..") {
         return Err("请输入合法文件名".into());
     }
-    let dest = src.with_file_name(format!("{}.{}", name, src.extension().unwrap_or_default().to_string_lossy()));
+    let mut file_name = std::ffi::OsString::from(name);
+    if let Some(ext) = src.extension() {
+        file_name.push(".");
+        file_name.push(ext);
+    }
+    let dest = src.with_file_name(file_name);
     if src == dest {
         return Ok(dest);
     }
@@ -374,11 +415,14 @@ fn rename(src: &Path, name: &str) -> Result<PathBuf, String> {
     if let Err(e)=std::fs::remove_file(src){let _=std::fs::remove_file(&dest);return Err(e.to_string());}
     Ok(dest)
 }
+pub(crate) fn account_summary(app: &mut PhotocraftApp) -> Value {
+    app.delivery.desk.account_summary()
+}
+
 pub(crate) fn special_open(app: &PhotocraftApp, id: &str) -> Option<bool> {
     match id {
         "studioProof" => Some(app.delivery.proof.open),
         "studioStrip" => Some(app.delivery.workspace.rail),
-        "studioUltimate" => Some(app.delivery.ultimate.is_some()),
         "studioWords" => Some(app.delivery.words_open),
         "studioCreate" => Some(app.delivery.creator_open),
         "studioAccounts" => Some(app.delivery.creator_open && app.delivery.accounts_open),
@@ -399,20 +443,16 @@ pub(crate) fn set_special(app: &mut PhotocraftApp, id: &str, open: bool) {
     }
     if id=="studioProof" { app.delivery.proof.open=open; } else if id=="studioWords" {
         app.delivery.words_open = open;
-        if !open { app.delivery.words_size = None; }
+        if !open {
+            app.delivery.words_size = None;
+            app.delivery.quick_active = false;
+            app.delivery.quick_edit = None;
+        }
 
     } else if id=="studioStrip" {
         if app.delivery.workspace.rail != open {
             app.delivery.workspace.rail = open;
             app.delivery.workspace.persist();
-        }
-    } else if id == "studioUltimate" {
-        app.delivery.ultimate = None;
-        if open {
-            match ocr::scan(app) {
-                Ok(scan) => app.delivery.ultimate = Some(scan),
-                Err(e) => app.delivery.message = e,
-            }
         }
     } else if id=="studioCreate" || id=="studioAccounts" {
         app.delivery.creator_position.closing = !open && app.delivery.creator_open;
@@ -504,6 +544,7 @@ fn words_window(app: &mut PhotocraftApp, ctx: &egui::Context) {
             let result = egui::ScrollArea::vertical()
                 .scroll_source(egui::scroll_area::ScrollSource::SCROLL_BAR)
                 .show(ui, |ui| panel(app,ui,"studioWords"));
+            if !app.delivery.words_open || app.delivery.quick_active { return; }
             let overflow = (result.content_size.y - result.inner_rect.height()).ceil();
             // Measure wrapped rows again after each width change. Never resize during a drag.
             if overflow > 1. && !ui.input(|i| i.pointer.any_down()) {
@@ -532,7 +573,7 @@ fn words_window(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         window.show(ctx, |ui| { utility_escape(ui); panel(app,ui,"studioWords"); });
     }
-    if !open {
+    if !open || !app.delivery.words_open {
         set_special(app,"studioWords",false);
         ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
@@ -556,7 +597,6 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     app.delivery.last_saved.tick(ctx, remember);
     workshop::show(app,ctx);
     tab_edit(app, ctx);
-    naming::show(app,ctx);
     if let Some(st)=app.session.active(){
         let id=st.doc.id.0;
         if let Some(current)=st.active_layer.filter(|&i|st.doc.layer(i).is_some()){
@@ -568,6 +608,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
     }
     app.delivery.workspace.pins(ctx);
+    workspace::float_pins(app,ctx);
     redaction::show(app, ctx);
     app.delivery.player.tick(ctx);
     #[cfg(not(test))]
@@ -611,7 +652,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let mut desk = std::mem::take(&mut app.delivery.desk);
     desk.tick(app, ctx);
     let words_open = app.delivery.words_open;
-    ocr::warm(app, ctx, words_open);
+    if !app.delivery.quick_active { ocr::warm(app, ctx, words_open); }
     if words_open { words_window(app,ctx); }
     if app.delivery.creator_open || std::mem::take(&mut app.delivery.creator_position.closing) {desk.creator_window(app,ctx);} else { app.delivery.creator_position.initial = None; }
     if app.delivery.dealer_open || std::mem::take(&mut app.delivery.dealer_position.closing) { desk.dealer_window(app, ctx); } else { app.delivery.dealer_position.initial = None; app.delivery.dealer_size = None; app.delivery.dealer_selection = Default::default(); desk.dealer_accounts = false; }
@@ -840,7 +881,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
             app.run("image.imageSize", json!({"resolution":300,"resample":"none"})).map(|_| ())
         } else if action == 4 {
             app.delivery.visible = false;
-            app.run("layer.studioMix", json!({"create":true,"values":[0,0,0,0,0,0,0,0,0]}))
+            workshop::color_master(app, [0.; 9])
                 .and_then(|_| crate::panel_docking::show_panel(app, "properties", Some(true)))
                 .map(|_| ())
         } else if action >= 2 {
@@ -1097,19 +1138,7 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
             return;
         }
         if id == "studioWords" {
-            if let Some(p) = app.delivery.ocr.show(ui, app.session.active().map(|st| (st.doc.as_ref(), st.revision))) {
-                app.delivery.message = if p.is_null() {
-                    ocr::start(app)
-                } else {
-                    app.run("type.create", p).map(|_| {
-                        if let Some(st) = app.session.active() {
-                            app.delivery.ocr.accept_revision(st.doc.id.0, st.revision);
-                        }
-                    })
-                }
-                .err()
-                .unwrap_or_default();
-            }
+            ocr::panel(app, ui);
             return;
         }
         egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
@@ -1210,7 +1239,9 @@ fn tab_edit(app: &mut PhotocraftApp, ctx: &egui::Context) {
                     state.store(ctx, r.id);
                 }
             }
-            ui.label(format!(".{}", src.extension().unwrap_or_default().to_string_lossy()));
+            if let Some(ext) = src.extension() {
+                ui.label(format!(".{}", ext.to_string_lossy()));
+            }
         });
         if !edit.error.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color, &edit.error);
@@ -1310,5 +1341,58 @@ fn station_ui_calendar_and_import() {
         let r=app.run("actions.load",json!({"path":PathBuf::from(path),"replace":false,"skipShortcuts":true})).unwrap();
         assert!(!r["actions"].as_array().unwrap().is_empty());
         println!("ATN imported {}, review {} steps",r["actions"].as_array().unwrap().len(),r["unsupported"].as_array().unwrap().len());
+    }
+}
+
+#[cfg(test)]
+mod archive_key_tests {
+    use super::*;
+
+    #[test]
+    fn independent_taps_in_one_batch_survive_repeat_flags_but_holds_do_not() {
+        let mut keys = ArchiveKeys::default();
+        let mut raw = egui::RawInput::default();
+        for (pressed, repeat) in [(true,false),(true,true),(false,false),(true,true),(false,false),(true,false)] {
+            raw.events.push(egui::Event::Key {
+                key: egui::Key::F10, physical_key: None, pressed, repeat, modifiers: egui::Modifiers::NONE,
+            });
+        }
+        keys.collect(&mut raw, 6);
+        assert_eq!(keys.pending, 3);
+        assert!(raw.events.is_empty());
+    }
+
+    #[test]
+    fn burst_archives_one_tab_per_frame_and_stops_on_failure() {
+        for fail in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+            for _ in 0..3 {
+                app.run("file.new",json!({"width":40,"height":32,"depth":8})).unwrap();
+            }
+            app.sync_views();
+            app.delivery.initialized = true;
+            app.delivery.dirs = [dir.path().display().to_string(), dir.path().display().to_string()];
+            app.services.export = Some(Box::new(|_,_,_| Ok((vec![1],vec![]))));
+            app.services.write_new = Some(Box::new(move |path,data| {
+                if fail { return Err("disk error".into()); }
+                assert!(!Path::new(path).exists());
+                std::fs::write(path,data).map_err(|e| e.to_string())
+            }));
+            let ctx = app.ctx().clone();
+            let mut raw = egui::RawInput { focused:true, ..Default::default() };
+            for _ in 0..3 {
+                for pressed in [true,false] {
+                    raw.events.push(egui::Event::Key { key: egui::Key::F10, physical_key:None, pressed, repeat:false, modifiers:egui::Modifiers::NONE });
+                }
+            }
+            for remaining in (0..3).rev() {
+                keys(&mut app, &ctx, &mut raw);
+                app.sync_views();
+                assert_eq!(app.session.documents().len(), if fail {3} else {remaining}, "{}",app.delivery.message);
+            }
+            assert_eq!(app.delivery.f10.pending,0);
+            if fail { assert_eq!(app.delivery.message,"disk error"); }
+        }
     }
 }
