@@ -3,7 +3,16 @@ use egui::{Align, Layout, Rect, Sense, Stroke, pos2};
 struct DealerDrag(usize);
 enum CardAction { Move(usize, usize), Remove(usize) }
 
-fn move_card(order: &mut [usize; 8], from: usize, to: usize) {
+// Keep tool panels above the editor without raising PCS over other applications.
+fn tool_level(ctx: &egui::Context) -> egui::WindowLevel {
+    if ctx.input(|i| i.raw.viewports.values().any(|v| v.focused == Some(true))) {
+        egui::WindowLevel::AlwaysOnTop
+    } else {
+        egui::WindowLevel::Normal
+    }
+}
+
+fn move_card(order: &mut [usize], from: usize, to: usize) {
     if from < to {
         order[from..=to].rotate_left(1);
     } else {
@@ -87,7 +96,7 @@ impl Desk {
         }
     }
     fn selected(&self) -> Vec<usize> {
-        (0..8).filter(|&i| !self.studio_models[i].is_empty() && self.seats[i].image).collect()
+        (0..self.seats.len()).filter(|&i| !self.studio_models[i].is_empty() && self.seats[i].image).collect()
     }
     fn references(&mut self,app:&mut PhotocraftApp,ui:&mut Ui){
         egui::Frame::group(ui.style()).show(ui,|ui| self.reference_contents(app,ui,false));
@@ -296,7 +305,7 @@ impl Desk {
         if ui.button(crate::i18n::station("API 配置")).clicked() {
             jump(app, "studioAccounts");
         }
-        let visible:Vec<_>=(0..8).filter(|&i|self.seats[i].image && self.configured(i)).collect();
+        let visible:Vec<_>=(0..self.seats.len()).filter(|&i|self.seats[i].image && self.configured(i)).collect();
         if visible.is_empty(){ui.weak("请在 API 配置中添加密钥");}
         for row in visible.chunks(2) {
             ui.columns(2,|cols|{
@@ -388,7 +397,7 @@ impl Desk {
                     .desired_rows(5).desired_width(f32::INFINITY).hint_text(hint));
             } else {
                 self.prompt_edit_frame = Some(frame);
-                prompt_field(ui, &mut self.prompt, 3, hint);
+                prompt_field(ui, &self.seats, &mut self.prompt, 3, hint);
             }
         }
         if self.mode != 2 && app.session.active().is_some() {
@@ -536,6 +545,7 @@ impl Desk {
     pub(in super::super) fn creator_window(&mut self,app:&mut PhotocraftApp,ctx:&egui::Context){
         let id=egui::ViewportId::from_hash_of("station-creator");
         let builder=egui::ViewportBuilder::default().with_title(crate::i18n::station("AI 创作台")).with_inner_size(vec2(980.,680.)).with_resizable(true);
+        let builder = builder.with_window_level(tool_level(ctx));
         let position = &app.delivery.creator_position;
         let builder = if position.initial.is_none() && let Some(pos) = position.moved {
             builder.with_position(pos)
@@ -549,6 +559,7 @@ impl Desk {
             if class==egui::ViewportClass::EmbeddedWindow{embedded=true;return;}
             app.delivery.creator_position.observe(ui);
             if close_requested(ui) {
+                self.hide_secret();
                 app.delivery.creator_open = false;
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
                 return;
@@ -571,6 +582,7 @@ impl Desk {
             ui.heading(crate::i18n::station("AI 创作台"));self.output_options(ui);
             if ui.selectable_label(!self.studio_history && !app.delivery.accounts_open, crate::i18n::station("开始创作")).clicked() {
                 self.studio_history = false;
+                self.hide_secret();
                 app.delivery.accounts_open = false;
             }
             if ui.selectable_label(app.delivery.accounts_open, crate::i18n::station("API 配置")).clicked() {
@@ -578,6 +590,7 @@ impl Desk {
                 app.delivery.accounts_open = true;
             }
             if ui.selectable_label(self.studio_history, crate::i18n::station("任务")).clicked() {
+                self.hide_secret();
                 app.delivery.accounts_open = false;
                 self.studio_history = true;
             }
@@ -589,13 +602,7 @@ impl Desk {
         }
         if app.delivery.accounts_open{
             ui.add_space(10.);
-            ui.vertical_centered(|ui|{
-                ui.set_max_width(740.);
-                egui::Frame::group(ui.style()).inner_margin(12.).show(ui,|ui|{
-                    ui.spacing_mut().item_spacing=vec2(10.,5.);
-                    self.accounts(ui);
-                });
-            });
+            self.accounts(ui);
             return;
         }
         if ui.available_width() < 570. {
@@ -708,7 +715,7 @@ impl Desk {
                 }
             });
         });
-        prompt_field_with_paste(ui, &mut self.studio_prompt, 6, crate::i18n::station("描述主体、场景、光线与画面比例…"), requested_paste);
+        prompt_field_with_paste(ui, &self.seats, &mut self.studio_prompt, 6, crate::i18n::station("描述主体、场景、光线与画面比例…"), requested_paste);
         ui.checkbox(&mut self.studio_ref, crate::i18n::station("使用当前画面或选区作为输入"));
         self.creator_references(app, ui);
         let mut n = self.studio_quantity.saturating_sub(1);
@@ -820,6 +827,7 @@ impl Desk {
             .with_resizable(true)
             .with_min_inner_size(size.min(vec2(640., 420.)))
             .with_inner_size(size);
+        let builder = builder.with_window_level(tool_level(ctx));
         let position = &app.delivery.dealer_position;
         let builder = if position.initial.is_none() && let Some(pos) = position.moved {
             builder.with_position(pos)
@@ -844,6 +852,7 @@ impl Desk {
                 self.zoom = None;
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
             } else if close_requested(ui) {
+                self.hide_secret();
                 app.delivery.dealer_open = false;
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
                 return;
@@ -879,6 +888,7 @@ impl Desk {
     fn dealer_settings(&mut self, app: &mut PhotocraftApp, ui: &mut Ui) {
         ui.horizontal(|ui| {
             if ui.button("‹ 返回发牌手").clicked() {
+                self.hide_secret();
                 self.dealer_accounts = false;
                 ui.ctx().request_repaint();
             }
@@ -1014,12 +1024,12 @@ impl Desk {
                             .show(ui, |ui| self.reference_contents(app, ui, false));
                     });
                 });
-                prompt_sized(ui, &mut self.prompt, 5, crate::i18n::station("输入提示词，有选区时留空即移除选区内容。"), None, Some(field_height));
+                prompt_sized(ui, &self.seats, &mut self.prompt, 5, crate::i18n::station("输入提示词，有选区时留空即移除选区内容。"), None, Some(field_height));
             });
         } else {
             self.references(app, ui);
             let available = height - (ui.next_widget_position().y - dealer_top) - 56. - status;
-            prompt_sized(ui, &mut self.prompt, 5, crate::i18n::station("提示词"), None, Some(available.max(92.)));
+            prompt_sized(ui, &self.seats, &mut self.prompt, 5, crate::i18n::station("提示词"), None, Some(available.max(92.)));
         }
     }
     fn dealer_footer(&mut self,app:&mut PhotocraftApp,ui:&mut Ui){
@@ -1296,7 +1306,7 @@ impl Desk {
         }
         egui::Popup::context_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             ui.menu_button(crate::i18n::station("替换模型"), |ui| {
-                for j in 0..8 {
+                for j in 0..self.seats.len() {
                     if self.seats[j].dealer_image() && j != i && ui.button(self.seats[j].title(j)).clicked() {
                         if let Some(k) = self.order.iter().position(|&v| v == j) {
                             self.order.swap(n, k);
@@ -1569,12 +1579,12 @@ fn prompt_paste(ui: &Ui, id: egui::Id, read: impl FnOnce() -> Option<String>) {
     ui.ctx().data_mut(|d| d.insert_temp(state, down));
 }
 
-fn prompt_field(ui: &mut Ui, text: &mut String, rows: usize, hint: &str) {
-    prompt_field_with_paste(ui, text, rows, hint, None);
+fn prompt_field(ui: &mut Ui, accounts: &[Seat], text: &mut String, rows: usize, hint: &str) {
+    prompt_field_with_paste(ui, accounts, text, rows, hint, None);
 }
 
-fn prompt_field_with_paste(ui: &mut Ui, text: &mut String, rows: usize, hint: &str, paste: Option<String>) {
-    prompt_sized(ui, text, rows, hint, paste, None);
+fn prompt_field_with_paste(ui: &mut Ui, accounts: &[Seat], text: &mut String, rows: usize, hint: &str, paste: Option<String>) {
+    prompt_sized(ui, accounts, text, rows, hint, paste, None);
 }
 
 #[derive(Clone, Default)]
@@ -1664,7 +1674,7 @@ fn manage_prompts(ctx: &egui::Context, id: egui::Id) {
     if !done && open && !ctx.input(|i|i.key_pressed(egui::Key::Escape)) { ctx.data_mut(|d| d.insert_temp(id, library)); }
 }
 
-fn prompt_sized(ui: &mut Ui, text: &mut String, rows: usize, hint: &str, paste: Option<String>, height: Option<f32>) {
+fn prompt_sized(ui: &mut Ui, accounts: &[Seat], text: &mut String, rows: usize, hint: &str, paste: Option<String>, height: Option<f32>) {
     use egui::text::{CCursor, CCursorRange, CharIndex};
     use egui::TextBuffer;
     let mut field = egui::ScrollArea::vertical().max_height(height.unwrap_or(180.)).auto_shrink([false,height.is_none()]).show(ui,|ui| {
@@ -1690,7 +1700,7 @@ fn prompt_sized(ui: &mut Ui, text: &mut String, rows: usize, hint: &str, paste: 
             ui.input_mut(|input| {
                 for event in &mut input.events {
                     if let egui::Event::Paste(value) = event {
-                        let prompt = super::prompt::from_layer(value);
+                        let prompt = super::prompt::from_account_layer(value, accounts);
                         if prompt.len() != value.len() { *value = prompt.to_owned(); }
                     }
                 }
@@ -1751,7 +1761,7 @@ fn prompt_sized(ui: &mut Ui, text: &mut String, rows: usize, hint: &str, paste: 
                 field.response.request_focus();
                 #[cfg(target_os = "macos")]
                 if matches!(cmd, egui::ViewportCommand::RequestPaste) {
-                    insert = prompt_clipboard().map(|s| super::prompt::from_layer(&s).to_owned());
+                    insert = prompt_clipboard().map(|s| super::prompt::from_account_layer(&s, accounts).to_owned());
                     continue;
                 }
                 ui.ctx().send_viewport_cmd(cmd);
@@ -1926,7 +1936,7 @@ fn creator_prompt_pastes_layer_name_into_editor() {
     let mut text = String::new();
     let mut paste = Some("GPT-清晨的海面".to_owned());
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-        prompt_field_with_paste(ui, &mut text, 6, "", paste.take());
+        prompt_field_with_paste(ui, &[], &mut text, 6, "", paste.take());
     });
     output.textures_delta.clear();
     assert_eq!(text, "清晨的海面");

@@ -1,6 +1,27 @@
-pub(super) const PREFIXES: [&str; 8] = ["GPT", "豆包", "千问", "中转", "Grok", "Gemini", "FLUX", "混元"];
+// Legacy layer names remain valid when pasted into the prompt field.
+const PREFIXES: [&str; 8] = ["GPT", "豆包", "千问", "中转", "Grok", "Gemini", "FLUX", "混元"];
 
-pub(super) fn from_layer(value: &str) -> &str {
+// Match the longest known name first, since accounts can contain hyphens.
+pub(super) fn from_account_layer<'a>(value: &'a str, accounts: &[super::Seat]) -> &'a str {
+    accounts.iter().enumerate().filter_map(|(i, seat)| {
+        let name = seat.layer_prefix(i);
+        let rest = value.trim_start().strip_prefix(name.as_str())?.strip_prefix('-')?;
+        (!rest.trim().is_empty()).then(|| rest.trim_start_matches([' ', '\t']))
+    }).min_by_key(|rest| rest.len()).unwrap_or_else(|| from_layer(value))
+}
+
+#[test]
+fn custom_account_layer_roundtrip() {
+    let mut seats: Vec<_> = (0..=8).map(super::Seat::preset).collect();
+    seats[3].name = "火山plan测试".into();
+    seats[8].name = "火山plan测试-备用".into();
+    assert_eq!(seats[3].layer_prefix(3), "火山plan测试");
+    assert_eq!(from_account_layer("火山plan测试-备用-海边-日落", &seats), "海边-日落");
+    assert_eq!(from_account_layer("中转-旧图层", &seats), "旧图层");
+    assert_eq!(from_account_layer("周一-海边", &seats), "周一-海边");
+}
+
+fn from_layer(value: &str) -> &str {
     let Some((name, prompt)) = value.trim_start().split_once('-') else { return value };
     let aliases = ["OpenAI", "ChatGPT", "Seedream", "Qwen", "Hunyuan", "MiniMax", "DeepSeek", "Claude", "GLM", "Kimi", "MiMo", "百度", "Relay"];
     if !prompt.trim().is_empty() && PREFIXES.iter().chain(&aliases).any(|p| name.trim_end().eq_ignore_ascii_case(p)) {

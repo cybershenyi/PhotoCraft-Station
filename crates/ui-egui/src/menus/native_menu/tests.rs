@@ -302,3 +302,23 @@ fn help_search_lists_each_open_document_once() {
     ids.dedup();
     assert_eq!(ids.len(), 2);
 }
+
+#[test]
+fn child_window_paste_bypasses_native_menu_until_focus_returns() {
+    use craft::keymap::{Chord, Key, Mods};
+
+    let (mut harness, _, _) = harness(true);
+    let app = harness.state_mut();
+    let ctx = app.ctx().clone();
+    let child = egui::ViewportId::from_hash_of("station-dealer");
+    let paste = CommandRef::new("edit.paste");
+    let shortcut = Some(Chord::new(Mods::CMD, Key::V));
+    for focused in [false, true, false] {
+        ctx.input_mut(|i| {
+            i.raw.viewports.entry(child).or_default().focused = Some(focused);
+            i.raw.viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(!focused);
+        });
+        let layout = laid(app);
+        assert_eq!(layout.bar.find(&paste).unwrap().shortcut, if focused { None } else { shortcut });
+    }
+}

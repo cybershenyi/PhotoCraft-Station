@@ -105,13 +105,21 @@ impl Seat {
             0 => ("GPT", "gpt-image-2.6-flare", 12, "https://api.openai.com/v1", 0, true),
             1 => ("doubao", "doubao-seedream-5-5-261028", 16, "https://ark.cn-beijing.volces.com/api/v3", 1, true),
             2 => ("千问 Image", "qwen-image-2.1-turbo", 14, "https://dashscope.aliyuncs.com/api/v1", 2, true),
-            3 => ("自定义", "", 15, "", 0, true),
+            3 | 8.. => ("自定义", "", 15, "", 0, true),
             4 => ("Grok", "grok-imagine-image-2.0", 7, "https://api.x.ai/v1", 0, true),
-            5 => ("Gemini", "google/gemini-3.1-flash-image", 5, "https://openrouter.ai/api/v1", 0, true),
-            6 => ("FLUX", "black-forest-labs/flux.2-pro", 4, "https://openrouter.ai/api/v1", 0, true),
-            _ => ("腾讯混元", "tencent/hy-image-v3.5-preview", 8, "https://openrouter.ai/api/v1", 0, true),
+            5 => ("Gemini", "", 5, "", 0, true),
+            6 => ("FLUX", "", 4, "", 0, true),
+            _ => ("腾讯混元", "", 8, "", 0, true),
         };
         Self { name: name.into(), model: model.into(), role, base: base.into(), protocol, image, enabled: false, quantity: 1, alternatives: if i==0 {["gpt-image-2.6-sunburst","gpt-image-2.6-flare","gpt-image-2.5-sunburst","gpt-image-2.5-flare"].map(String::from).to_vec()}else{vec![]}, ..Default::default() }
+    }
+    fn layer_prefix(&self, i: usize) -> String {
+        let name = self.name.trim();
+        if name.is_empty() || (i == 3 && name == "自定义") {
+            self.title(i)
+        } else {
+            name.to_owned()
+        }
     }
     fn title(&self, i: usize) -> String {
         if i == 3 {
@@ -158,10 +166,11 @@ pub(super) struct Desk {
     names: Vec<(u64, String, String)>,
     group_names: bool,
     review_doc: (u64, u64),
-    seats: [Seat; 8],
+    seats: Vec<Seat>,
     index: usize,
     key: String,
     confirm: bool,
+    revealed: Option<String>,
     remember: bool,
     // Keep only the saved character count for this account, never fill the editor from Keychain.
     key_status: Option<(String, usize)>,
@@ -179,7 +188,7 @@ pub(super) struct Desk {
     prompt: String,
     prompt_edit_frame: Option<u64>,
     studio_prompt: String,
-    studio_models: [Vec<String>; 8],
+    studio_models: Vec<Vec<String>>,
     studio_quantity: u8,
     studio_reference: Vec<Reference>,
     studio_history: bool,
@@ -191,7 +200,7 @@ pub(super) struct Desk {
     slots: usize,
     demo_seen: bool,
     intro: Option<DealerIntro>,
-    order: [usize; 8],
+    order: Vec<usize>,
     gallery: Vec<(PathBuf, TextureHandle)>,
     picked: Option<usize>,
     chosen:Vec<PathBuf>,
@@ -224,9 +233,10 @@ impl Desk {
         self.mode = 1;
         self.remember = cfg!(target_os="macos");
         self.seats =
-            std::fs::read(config().join("seats.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| std::array::from_fn(Seat::preset));
+            std::fs::read(config().join("seats.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        self.seats.extend((self.seats.len()..8).map(Seat::preset));
         for (i,seat) in self.seats.iter_mut().enumerate() {
-            if !seat.image || seat.model.to_ascii_lowercase().contains("claude") || (i != 3 && seat.name.to_ascii_lowercase().contains("claude")) || (i!=3 && seat.base.is_empty() && seat.model.is_empty()) {
+            if i<8 && (!seat.image || seat.model.to_ascii_lowercase().contains("claude") || (i != 3 && seat.name.to_ascii_lowercase().contains("claude")) || (matches!(i,0..=2|4) && seat.base.is_empty() && seat.model.is_empty())) {
                 let backup=config().join("seats.before-image-only.json");
                 if !backup.exists() && config().join("seats.json").is_file() {
                     if let Err(err) = std::fs::copy(config().join("seats.json"),backup) {
@@ -251,18 +261,20 @@ impl Desk {
             seat.protocol = seat.protocol.min(2);
         }
         let settings: Value = std::fs::read(config().join("studio-ai.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
-        self.studio_models = serde_json::from_value(settings["creatorModels"].clone()).unwrap_or_else(|_| {
-            std::array::from_fn(|i| {
-                let seat = &self.seats[i];
-                if seat.image && seat.enabled { vec![seat.model.clone()] } else { Vec::new() }
-            })
-        });
+        self.studio_models = serde_json::from_value(settings["creatorModels"].clone()).unwrap_or_default();
+        self.studio_models.truncate(self.seats.len());
+        for seat in &self.seats[self.studio_models.len()..] {
+            self.studio_models.push(if seat.image && seat.enabled { vec![seat.model.clone()] } else { Vec::new() });
+        }
         self.studio_quantity = settings["creatorQuantity"].as_u64().unwrap_or(1).clamp(1,4) as u8;
         self.range = serde_json::from_value::<Range>(settings["range"].clone()).unwrap_or_default().sanitize();
         self.demo_seen = settings["dealerDemoSeen"].as_bool().unwrap_or(false);
         self.slots = settings["slots"].as_u64().filter(|n| (1..=8).contains(n)).unwrap_or(4) as usize;
-        self.order =
-            serde_json::from_value::<[usize; 8]>(settings["order"].clone()).ok().filter(|v| (0..8).all(|i| v.contains(&i))).filter(|v|self.demo_seen || *v!=[0,1,2,3,4,5,6,7]).unwrap_or([0,1,2,5,4,7,6,3]);
+        self.order = serde_json::from_value::<Vec<usize>>(settings["order"].clone()).unwrap_or_default();
+        if !self.demo_seen && self.order == [0,1,2,3,4,5,6,7] { self.order.clear(); }
+        let mut seen = vec![false; self.seats.len()];
+        self.order.retain(|&i| i < seen.len() && !std::mem::replace(&mut seen[i],true));
+        self.order.extend([0,1,2,5,4,7,6,3].into_iter().chain(8..self.seats.len()).filter(|&i| !seen[i]));
     }
     pub(super) fn edit_selection(&mut self, remove: bool) {
         self.load();

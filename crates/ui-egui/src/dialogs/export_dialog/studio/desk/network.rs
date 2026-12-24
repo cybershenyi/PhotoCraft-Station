@@ -226,6 +226,7 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
         return Err("请在接口预设中选择 Agent Plan 支持的豆包模型".into());
     }
     let mut frame = None;
+    let requested;
     let (url, mime, data) = if base!="https://openrouter.ai/api/v1" && seat.protocol == 0 && !inputs.is_empty() && seat.image && !describe {
         let mut prepared = inputs.to_vec();
         let mut instructions = prompt.to_owned();
@@ -249,9 +250,12 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
             annotation.as_ref().map(|(name, data)| (*name, data.as_slice()))
         } else { mask.map(|m| ("mask",m)) };
         let (kind, bytes) = multipart(seat, &instructions, &prepared, guide, size.as_deref())?;
+        requested = size.or_else(|| seat.gpt_size().map(str::to_owned));
         (format!("{base}/images/edits"), kind, bytes)
     } else {
         let (url, v) = json_request(seat, base, prompt, inputs, describe);
+        requested = v.get("size").or_else(|| v.pointer("/parameters/size"))
+            .and_then(Value::as_str).map(str::to_owned);
         (url, "application/json".to_owned(), v.to_string().into_bytes())
     };
     let request = agent().post(url).header("Content-Type", mime);
@@ -300,11 +304,7 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
     if images.is_empty() {
         return Err("服务未返回可用图像".into());
     }
-    let dimensions = frame.map(|geometry| {
-        let (w,h) = geometry.size;
-        let (rw,rh) = sizes[0];
-        format!("请求 {w}×{h} · 返图 {rw}×{rh}")
-    });
+    let dimensions = Some(output_dimensions(requested.as_deref(), &sizes));
     Ok(Reply { images, text: String::new(), usage, dimensions, cost: price::estimate(seat, &v, inputs, &sizes) })
 }
 
@@ -338,4 +338,20 @@ mod station_tests{
             }
         }
     }
+}
+
+// Keep provider presets such as 2K distinct from decoded pixel dimensions.
+fn output_dimensions(request: Option<&str>, sizes: &[(u32, u32)]) -> String {
+    let request = request.unwrap_or("自动").replace('x', "×");
+    let returned = sizes.iter().map(|(w, h)| format!("{w}×{h}")).collect::<Vec<_>>();
+    format!("请求 {request} · 返图 {}", returned.join("、"))
+}
+
+#[test]
+fn task_dimensions_preserve_provider_choices() {
+    assert_eq!(output_dimensions(Some("2K"), &[(2048, 1536), (1536, 2048)]),
+        "请求 2K · 返图 2048×1536、1536×2048");
+    assert_eq!(output_dimensions(None, &[(640, 480)]), "请求 自动 · 返图 640×480");
+    assert_eq!(output_dimensions(Some("1024x1024"), &[(512, 512)]),
+        "请求 1024×1024 · 返图 512×512");
 }

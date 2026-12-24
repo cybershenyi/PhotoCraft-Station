@@ -73,10 +73,15 @@ fn resize(src: &RgbaImage, w: u32, h: u32) -> RgbaImage {
             *c = ((u16::from(*c) * alpha + 127) / 255) as u8;
         }
     }
-    let mut out = imageops::resize(&img, w, h, FilterType::Triangle);
+    // Fractional crops are sampled both on upload and on restore. Two
+    // triangle passes smooth away fine texture. Keep coverage masks separate.
+    let mut out = imageops::resize(&img, w, h, FilterType::Lanczos3);
     for p in out.pixels_mut() {
         let alpha = p[3] as u16;
-        if alpha > 0 {
+        if alpha == 0 {
+            // Negative filter lobes can leave colour under zero alpha.
+            *p = Rgba([0; 4]);
+        } else {
             for c in &mut p.0[..3] {
                 *c = ((u16::from(*c) * 255 + alpha / 2) / alpha).min(255) as u8;
             }
@@ -178,6 +183,41 @@ pub(super) fn prepare(src: &RgbaImage, mask: Option<&[u8]>, remove: bool, exact:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fractional_roundtrip_preserves_fine_texture() {
+        // Two-pixel bands with non-integer scaling in both directions.
+        let src = RgbaImage::from_fn(261, 111, |x, _| {
+            let v = if x % 4 < 2 { 48 } else { 208 };
+            Rgba([v, v, v, 255])
+        });
+        let sent = resize(&src, 1568, 672);
+        let restored = resize(&sent, 261, 111);
+        let error: u32 = (12..248).map(|x| {
+            u32::from(restored.get_pixel(x, 55)[0].abs_diff(src.get_pixel(x, 55)[0]))
+        }).sum();
+        // Triangle in both directions loses about 27 levels on these bands.
+        assert!(error < 236 * 16, "total error: {error}");
+    }
+
+    #[test]
+    fn context_crop_geometry() {
+        // A wide local crop with context uses fractional resampling.
+        let src = RgbaImage::from_pixel(503, 146, Rgba([50, 120, 180, 255]));
+        let mask = RgbaImage::from_fn(503, 146, |x, y| {
+            let inside = (46..457).contains(&x) && (13..133).contains(&y);
+            Rgba([0, 0, 0, if inside { 0 } else { 255 }])
+        });
+        let mask = pixels::png(&mask).unwrap();
+        let (frame, bytes, guide) = prepare(&src, Some(&mask), false, false).unwrap();
+        assert_eq!(frame.padded, (503, 168));
+        assert_eq!(frame.size, (1776, 592));
+        let sent = image::load_from_memory(&bytes).unwrap().to_rgba8();
+        let (field, markup) = guide.unwrap();
+        assert_eq!(field, "markup");
+        assert_eq!(image::load_from_memory(&markup).unwrap().to_rgba8().dimensions(), sent.dimensions());
+        assert_eq!(frame.restore(&sent).unwrap().dimensions(), src.dimensions());
+    }
+
     #[test]
     fn station_gpt_geometry() {
         for (w, h) in [(2045, 414), (414, 2045), (300, 92), (371, 92), (2055, 974), (1024, 1024)] {

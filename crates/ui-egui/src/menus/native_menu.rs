@@ -38,7 +38,33 @@ pub(crate) fn laid_out(app: &mut PhotocraftApp, ctx: &egui::Context) -> Layout {
         })
     };
     let options = LayoutOptions::new(APP_NAME).label(&label).keys(&keys);
-    mac_layout(items::model(app, ctx).source(), &options)
+    let mut layout = mac_layout(items::model(app, ctx).source(), &options);
+    if child_has_keys(ctx) {
+        for menu in &mut layout.bar.menus {
+            let_window_paste(&mut menu.children);
+        }
+    }
+    layout
+}
+
+// Immediate windows do not run the root raw_input_hook. Leave Cmd+V to
+// winit in that window instead of asking the main menu to relay it.
+fn child_has_keys(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.raw.viewports.iter().any(|(id, info)| *id != egui::ViewportId::ROOT && info.focused == Some(true)))
+}
+
+fn let_window_paste(nodes: &mut [craft::menu::Node]) {
+    use craft::keymap::{Chord, Key, Mods};
+    use craft::menu::Node;
+    for node in nodes {
+        match node {
+            Node::Item(item) if item.command.id == "edit.paste" && item.shortcut == Some(Chord::new(Mods::CMD, Key::V)) => {
+                item.shortcut = None;
+            }
+            Node::Submenu { children, .. } => let_window_paste(children),
+            _ => {}
+        }
+    }
 }
 
 /// Installs the macOS menu bar; `None` where there is none (every other platform).
@@ -73,7 +99,7 @@ pub fn sync(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let (gate, rules) = crate::menus::menu_gate(app);
     native.set_gate(gate.text_editing(ctx.text_edit_focused() || WindowHost::of(ctx).typing()));
     native.set_modal_rules(rules);
-    let shown = (items::model(app, ctx).bar.revision(), app.framework.keymap_inputs(), crate::prefs_ui::shortcuts_open(app));
+    let shown = (items::model(app, ctx).bar.revision(), app.framework.keymap_inputs(), (crate::prefs_ui::shortcuts_open(app), child_has_keys(ctx)));
     for c in native.sync_with(&shown, || laid_out(app, ctx)) {
         log::info!("menu: {} is {} on macOS and {} in PhotoCraft; {}", c.shortcut.portable(), c.system, c.command.id, c.resolution);
     }

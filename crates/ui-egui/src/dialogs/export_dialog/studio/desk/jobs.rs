@@ -14,6 +14,7 @@ pub(super) struct Draft {
     pub mode: usize,
     pub seat: Seat,
     pub index: usize,
+    pub base_size: Option<(u32, u32)>,
     pub sources: Vec<Arc<Vec<u8>>>,
     pub mask: Option<Arc<Vec<u8>>>,
     pub attach: bool,
@@ -44,8 +45,10 @@ impl Task {
         if let Some(n) = self.usage {
             summary.push_str(&format!(" · {n} token"))
         }
-        if matches!(self.draft.mode, 0 | 1 | 3) && !self.draft.sources.is_empty() {
-            summary.push_str(&format!(" · 底图 1 · 附图 {}", self.draft.sources.len() - 1));
+        if let Some((w, h)) = self.draft.base_size {
+            summary.push_str(&format!("\n底图 {w}×{h} · 附图 {}", self.draft.sources.len().saturating_sub(1)));
+        } else if self.draft.seat.image && self.draft.mode != 5 {
+            summary.push_str(&format!("\n底图 无 · 附图 {}", self.draft.sources.len()));
         }
         if let Some(d) = &self.dimensions {
             summary.push('\n');
@@ -83,10 +86,10 @@ impl Task {
                 if opts.align {pic=area::register(pic,original);}
             }
             let i=self.draft.index;
-            let prefix=super::prompt::PREFIXES[i];
+            let prefix = self.draft.seat.layer_prefix(i);
             let label=format!("{prefix}-{}",self.draft.prompt);
             use photocraft_doc::LabelColor::{Green,Orange,Blue,Gray,Red,Violet,Yellow,Seafoam};
-            let color=[Green,Orange,Blue,Gray,Red,Violet,Yellow,Seafoam][i];
+            let color=[Green,Orange,Blue,Gray,Red,Violet,Yellow,Seafoam].get(i).copied().unwrap_or(Gray);
             pixels::place_colored(app, area.edit, &pic, &label, mask.clone(),color,
                 (i == 0 || self.draft.seat.model.starts_with("gpt-image")).then_some(photocraft_engine::layer_label_cmds::CHATGPT_GREEN))?;
             self.applied += 1;
@@ -113,9 +116,9 @@ pub(super) fn key_for(seat: &Seat, i: usize, session: Option<String>) -> Result<
 impl Desk {
     pub(super) fn flip(&mut self) {
         // A seat never changes its key or account when its visual position moves.
-        let selected: Vec<_> = (0..8).filter(|i| self.seats[*i].enabled && self.seats[*i].dealer_image()).collect();
+        let selected: Vec<_> = (0..self.seats.len()).filter(|i| self.seats[*i].enabled && self.seats[*i].dealer_image()).collect();
         if selected.len() > self.slots {
-            self.slots = selected.len();
+            self.slots = selected.len().min(8);
         }
         for i in selected {
             if let Some(from) = self.order.iter().position(|n| *n == i)
@@ -169,7 +172,7 @@ impl Desk {
         }
         for (i, seat) in &requests {
             if seat.model.to_ascii_lowercase().contains("claude") || !seat.valid() || seat.model.trim().is_empty() {
-                self.index = *i;
+                self.switch_account(*i);
                 return Err(format!("请配置「{}」的地址和模型", seat.title(*i)));
             }
         }
@@ -206,6 +209,8 @@ impl Desk {
             area = Some(Area::from_doc(&st.doc, Range::default())?);
             selection = st.doc.selection.clone();
         }
+        // A create task can have a placement area but no document pixels.
+        let base_size = area.filter(|_| !sources.is_empty()).map(|a| (a.input.width(), a.input.height()));
         let refs = if create { &self.studio_reference } else { &self.reference };
         sources.extend(refs.iter().map(|p| p.bytes.clone()));
         if create { self.studio_batch += 1; }
@@ -222,6 +227,7 @@ impl Desk {
                 prompt: prompt.clone(),
                 mode,
                 index: i,
+                base_size,
                 sources: sources.clone(),
                 mask: if seat.model.starts_with("gpt-image") || area.is_some_and(|a| a.edit != a.input) { mask.clone() } else { None },
                 seat,
