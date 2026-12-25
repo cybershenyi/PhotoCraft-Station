@@ -35,6 +35,11 @@ pub(crate) fn language_popup(host: &'static str) -> egui::Id {
     egui::Id::unique(("station-language", host))
 }
 
+pub(crate) fn appearance_open(ctx: &egui::Context, host: &'static str) -> bool {
+    [language_popup(host), egui::Id::unique(("station-scale", host)), egui::Id::unique(("station-theme", host))]
+        .into_iter().any(|id| egui::Popup::is_id_open(ctx, id))
+}
+
 pub(super) fn toolbar(ui: &mut Ui) {
     let v = ui.visuals_mut();
     v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
@@ -145,7 +150,9 @@ pub(crate) fn appearance(host: &'static str, preferred: &str, display: &str, cur
         ui.spacing_mut().button_padding = vec2(5., 2.);
         ui.spacing_mut().interact_size.y = 24.;
         ui.spacing_mut().item_spacing.x = 5.;
-        ui.menu_button(zoom, |ui| {
+        let scale = ui.button(zoom).on_hover_text(if en { "UI scale" } else { crate::i18n::station("界面缩放") });
+        egui::Popup::menu(&scale).id(egui::Id::unique(("station-scale", host)))
+            .align(egui::emath::RectAlign::BOTTOM_END).show(|ui| {
             ui.strong(if en { "UI scale" } else { crate::i18n::station("界面缩放") });
             for v in ["auto", "75", "80", "85", "90", "95", "100", "105", "110", "115", "120", "125", "150", "175", "200", "250", "300"] {
                 if ui.selectable_label(display == v, if v == "auto" { (if en { "System" } else { crate::i18n::station("跟随系统") }).into() } else { format!("{v}%") }).clicked() {
@@ -153,10 +160,10 @@ pub(crate) fn appearance(host: &'static str, preferred: &str, display: &str, cur
                     ui.close();
                 }
             }
-        })
-        .response
-        .on_hover_text(if en { "UI scale" } else { crate::i18n::station("界面缩放") });
-        ui.menu_button((theme_icon(), if en { "Theme" } else { crate::i18n::station("主题") }), |ui| {
+        });
+        let theme_button = ui.button((theme_icon(), if en { "Theme" } else { crate::i18n::station("主题") }));
+        egui::Popup::menu(&theme_button).id(egui::Id::unique(("station-theme", host)))
+            .align(egui::emath::RectAlign::BOTTOM_END).show(|ui| {
             for (name, choice) in [
                 (if en { "Dark gray" } else { crate::i18n::station("深灰") }, AppTheme::pro()),
                 (if en { "Medium gray" } else { crate::i18n::station("中灰") }, AppTheme::pro_medium()),
@@ -485,9 +492,9 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
     ui.horizontal_top(|ui| {
         ui.add_space(inset);
         if !app.session.documents().is_empty() {
-            let button = Button::new(RichText::new("   返回画布").strong())
+            let button = Button::new(RichText::new(format!("   {}", crate::i18n::station("返回画布"))).strong())
                 .min_size(vec2(100., 28.)).corner_radius(14.);
-            let r = ui.add(button).on_hover_text("返回画布  Esc");
+            let r = ui.add(button).on_hover_text(format!("{}  Esc", crate::i18n::station("返回画布")));
             let center = r.rect.left_center() + vec2(14., 0.);
             let pen = egui::Stroke::new(1.6, ui.style().interact(&r).text_color());
             for end in [vec2(1., -5.), vec2(1., 5.), vec2(6., 0.)] {
@@ -650,7 +657,7 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
                         let key=ui.id().with(("view",&d.library.path));
                         let (mut list,mut thumb)=ui.ctx().data(|d|d.get_temp::<(bool,f32)>(key)).unwrap_or((false,110.));
                         ui.horizontal_wrapped(|ui|{
-                            ui.heading(if folder {"文件夹"}else{crate::i18n::station("最近项目")});
+                            ui.heading(if folder {crate::i18n::station("文件夹")}else{crate::i18n::station("最近项目")});
                             if !folder {egui::ComboBox::from_id_salt("recent-count").width(64.).selected_text(limit.to_string()).show_ui(ui,|ui|{
                                 for n in [50,100,200] {if ui.selectable_value(&mut limit,n,n.to_string()).clicked(){
                                     ui.data_mut(|d|d.insert_temp(limit_key,n));let _=std::fs::create_dir_all(config());let _=std::fs::write(config().join("recent-limit"),n.to_string());ui.close();
@@ -662,7 +669,7 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
                             }
                             ui.selectable_value(&mut list,false,crate::i18n::station("网格"));
                             ui.selectable_value(&mut list,true,crate::i18n::station("列表"));
-                            if !list {ui.menu_button("视图设置",|ui|{ui.add(egui::Slider::new(&mut thumb,60.0..=200.0).text(crate::i18n::station("缩略图")));});}
+                            if !list {let button = ui.button(crate::i18n::station("视图设置")); egui::Popup::menu(&button).id(key.with("settings")).show(|ui|{ui.add(egui::Slider::new(&mut thumb,60.0..=200.0).text(crate::i18n::station("缩略图")));});}
                         });
                         ui.ctx().data_mut(|d|d.insert_temp(key,(list,thumb)));
                         d.home.thumb=thumb;
@@ -785,10 +792,10 @@ impl ScratchMeter {
             let used = total.saturating_sub(available) as f32 / total as f32;
             let color = if used >= 0.9 { ui.visuals().warn_fg_color } else { ui.visuals().hyperlink_color };
             ui.add(egui::ProgressBar::new(used).desired_width(90.).desired_height(8.).fill(color))
-                .on_hover_text(format!("{}\n磁盘已用 {:.0}%", dir.display(), used * 100.));
-            ui.label(format!("可用 {}", amount(available)));
+                .on_hover_text(format!("{}\n{} {:.0}%", dir.display(), crate::i18n::station("磁盘已用"), used * 100.));
+            ui.label(format!("{} {}", crate::i18n::station("可用"), amount(available)));
         } else {
-            ui.weak(if self.pending.is_some() { "读取中…" } else { "容量未知" }).on_hover_text(dir.display().to_string());
+            ui.weak(crate::i18n::station(if self.pending.is_some() { "读取中…" } else { "容量未知" })).on_hover_text(dir.display().to_string());
         }
     }
 }
@@ -913,7 +920,7 @@ pub(crate) fn metrics(app: &mut PhotocraftApp, ui:&mut Ui) {
     let size=app.session.active().and_then(|st|st.path.as_ref()).and_then(|p|std::fs::metadata(p).ok())
         .map(|f|if f.len()<1048576 {format!("{:.1} KB",f.len() as f64/1024.)} else {format!("{:.2} MB",f.len() as f64/1048576.)}).unwrap_or_else(||"—".into());
     ui.separator();
-    ui.label(RichText::new(format!("文件 {size:<10} {:<24}",m.value)).monospace().size(11.5)).on_hover_text("磁盘文件大小 · PhotoCraft Station 进程 CPU 和常驻内存");
+    ui.label(RichText::new(format!("{} {size:<10} {:<24}",crate::i18n::station("文件"),m.value)).monospace().size(11.5)).on_hover_text(crate::i18n::station("磁盘文件大小 · PhotoCraft Station 进程 CPU 和常驻内存"));
 }
 
 #[cfg(test)]

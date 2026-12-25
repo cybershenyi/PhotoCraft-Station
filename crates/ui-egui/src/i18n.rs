@@ -573,6 +573,13 @@ pub(crate) fn station(text:&str)->&str{
     let key=lang.code();
     if key=="zh-hans" {return text;}
     match text {
+        "视图设置"=>if key=="zh-hant"{"檢視設定"}else{tr(lang,"View Settings")},
+        "磁盘已用"=>if key=="zh-hant"{"磁碟已用"}else{tr(lang,"Disk used")},
+        "可用"=>if key=="zh-hant"{"可用"}else{tr(lang,"Available")},
+        "读取中…"=>if key=="zh-hant"{"讀取中…"}else{tr(lang,"Reading…")},
+        "容量未知"=>if key=="zh-hant"{"容量未知"}else{tr(lang,"Capacity unknown")},
+        "文件"=>if key=="zh-hant"{"檔案"}else{tr(lang,"File")},
+        "磁盘文件大小 · PhotoCraft Station 进程 CPU 和常驻内存"=>if key=="zh-hant"{"磁碟檔案大小 · PhotoCraft Station CPU 和記憶體使用量"}else{tr(lang,"File size on disk · PhotoCraft Station CPU and memory usage")},
         "单曲循环"=>"Repeat one",
         "清空"=>"Clear",
         "存到原路径"=>"Save to source folder",

@@ -262,10 +262,10 @@ impl PhotocraftApp {
             .edge_reveal(auto_show_hidden_panels)
             .delay_side_reveal(true)
             .title_bar_if(menu_bar, |app: &PhotocraftApp| {
-                // The language popup extends beyond the cached title region. Run its
+                // The appearance popup extends beyond the cached title region. Run its
                 // controls for the entire click, including release over a menu row.
                 #[cfg(any(target_os = "macos", windows))]
-                if egui::Popup::is_id_open(app.ctx(), crate::export_dialog::studio::chrome::language_popup("title")) {
+                if crate::export_dialog::studio::chrome::appearance_open(app.ctx(), "title") {
                     return None;
                 }
                 Some(panels::region_versions::title_bar(app))
