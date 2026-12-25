@@ -10,6 +10,7 @@ pub(super) struct Draft {
     pub studio_batch: Option<usize>,
     pub target: Option<u64>,
     pub area: Option<Area>,
+    pub preserve:Option<photocraft_geom::Rect>,
     pub selection: Option<Surface>,
     pub range: Range,
     pub prompt: String,
@@ -100,7 +101,10 @@ impl Task {
                 }
 
             }
-            let pic=area.fit(&src);
+            let mut pic=area.fit(&src);
+            if let Some(core)=self.draft.preserve{
+                for y in core.y0..core.y1{for x in core.x0..core.x1{pic.get_pixel_mut(x as u32,y as u32).0=[0;4];}}
+            }
             let i=self.draft.index;
             let prefix = self.draft.seat.layer_prefix(i);
             let label=format!("{prefix}-{}",self.draft.prompt);
@@ -168,7 +172,9 @@ impl Desk {
             return Err("最多同时运行八个模型，请等待一个任务结束".into());
         }
         let mode = if create { 2 } else { self.mode };
+        if mode==3 && crate::crop_ui::extending(app) && !crate::crop_ui::apply(app){return Err("无法应用扩图范围".into());}
         let st = app.session.active();
+        let preserve=st.filter(|_|mode==3).and_then(|st|app.ctx().data(|d|d.get_temp::<photocraft_geom::Rect>(egui::Id::unique(("expanded-canvas",st.doc.id.0,st.revision)))));
         let mut sources = Vec::new();
         let mut mask = None;
         let mut selection = None;
@@ -177,6 +183,10 @@ impl Desk {
         let prompt = match mode {
             0 => "移除选区内的主体，依据环境自然补全背景，保留其他区域。".to_owned(),
             1 if text.is_empty() && st.is_some_and(|v| v.doc.selection.is_some()) => "移除选区内容，补全背景。".to_owned(),
+            3 if preserve.is_some() => {
+                let r=preserve.unwrap();let c=st.unwrap().doc.bounds();
+                format!("仅补全画面新增边缘：左{}、上{}、右{}、下{}像素。自然延续原图纹理、透视、光照和色调，保留原图位置、比例与内容。{text}",r.x0,r.y0,c.x1-r.x1,c.y1-r.y1)
+            }
             3 => format!("自然延伸画面，填补空白部分并保持原有主体不变。{text}"),
             4 => format!("将此画面处理为连续四帧横向排列的动画分镜，保持所有帧主体一致。{text}"),
             5 if text.is_empty() => "请用中文简洁描述图片中的主体、构图、光线和色彩。".to_owned(),
@@ -194,7 +204,8 @@ impl Desk {
         }
         if mode != 2 || (create && self.studio_ref && st.is_some()) {
             let st = st.ok_or("请先打开文档")?;
-            let a = Area::from_doc(&st.doc, self.range)?;
+            let canvas=st.doc.bounds();
+            let a=if preserve.is_some(){Area{canvas,selected:canvas,input:canvas,edit:canvas}}else{Area::from_doc(&st.doc,self.range)?};
             let source = if matches!(mode, 0 | 1 | 3) {
                 self.preview.source(&st.doc, st.revision)
             } else {
@@ -202,7 +213,13 @@ impl Desk {
             };
             let src = pixels::snapshot(&source, None, a.input)?;
             sources.push(Arc::new(pixels::png(&src)?));
-            if mode != 5 && (a.edit != a.input || (st.doc.selection.is_some() && a.edit != a.canvas)) {
+            if let Some(core)=preserve {
+                let rgba=image::RgbaImage::from_fn(a.input.width(),a.input.height(),|x,y|{
+                    let keep=(core.x0..core.x1).contains(&(x as i32)) && (core.y0..core.y1).contains(&(y as i32));
+                    image::Rgba([0,0,0,if keep{255}else{0}])
+                });
+                mask=Some(Arc::new(pixels::png(&rgba)?));
+            }else if mode != 5 && (a.edit != a.input || (st.doc.selection.is_some() && a.edit != a.canvas)) {
                 let rgba = image::RgbaImage::from_fn(a.input.width(), a.input.height(), |x, y| {
                     let x = a.input.x0 + x as i32;
                     let y = a.input.y0 + y as i32;
@@ -217,7 +234,7 @@ impl Desk {
                 mask = Some(Arc::new(pixels::png(&rgba)?));
             }
             area = Some(a);
-            selection = st.doc.selection.clone();
+            if preserve.is_none(){selection=st.doc.selection.clone();}
         } else if mode == 2
             && !create
             && let Some(st) = st
@@ -240,6 +257,7 @@ impl Desk {
                 studio_batch: create.then_some(self.studio_batch),
                 target: if create { None } else { target },
                 area,
+                preserve,
                 selection: selection.clone(),
                 range: self.range,
                 prompt: prompt.clone(),

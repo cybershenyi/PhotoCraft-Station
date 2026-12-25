@@ -442,6 +442,9 @@ pub(crate) fn set_special(app: &mut PhotocraftApp, id: &str, open: bool) {
         }
     }
     if id=="studioProof" { app.delivery.proof.open=open; } else if id=="studioWords" {
+        if open && !app.delivery.words_open && std::fs::read(config().join("words-tab")).ok().as_deref()==Some(b"quick") {
+            app.delivery.quick_active=true;
+        }
         app.delivery.words_open = open;
         if !open {
             app.delivery.words_size = None;
@@ -530,8 +533,8 @@ pub(crate) fn top_tool(app: &PhotocraftApp) -> Option<&'static str> {
 fn words_window(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let title = crate::i18n::station("大爆炸");
     let limit = (ctx.content_rect().size()-egui::vec2(16.,52.)).max(egui::vec2(280.,200.));
-    let size = app.delivery.words_size.unwrap_or(egui::vec2(520.,360.)).min(limit);
-    let builder = egui::ViewportBuilder::default().with_title(title).with_inner_size(size)
+    let size = app.delivery.words_size.unwrap_or(egui::vec2(414.,360.)).min(limit);
+    let builder = egui::ViewportBuilder::default().with_title(title).with_always_on_top().with_inner_size(size)
         .with_min_inner_size(egui::vec2(280.,200.)).with_resizable(true);
     let builder = at_tool(ctx,"studioWords",builder,size);
     let mut embedded = false;
@@ -591,6 +594,13 @@ fn utility_escape(ui: &egui::Ui) {
 }
 
 pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let key=egui::Id::unique("load-font-history");
+    if !ctx.data(|d|d.get_temp::<bool>(key).unwrap_or(false)){
+        ctx.data_mut(|d|d.insert_temp(key,true));
+        if app.ui.recent_fonts.is_empty(){
+            app.ui.recent_fonts=std::fs::read(config().join("recent-families.json")).ok().and_then(|b|serde_json::from_slice(&b).ok()).unwrap_or_default();
+        }
+    }
     initialize(app);
     labels::show(app,ctx);
     let remember = app.recent_cap() > 0;
@@ -1395,4 +1405,10 @@ mod archive_key_tests {
             if fail { assert_eq!(app.delivery.message,"disk error"); }
         }
     }
+}
+
+pub(crate) fn expand_canvas(app:&mut PhotocraftApp){
+    app.delivery.desk.expand_canvas();
+    initialize(app);
+    if let Err(e)=crate::panel_docking::show_panel(app,"studioImage",Some(true)){app.delivery.message=e;}
 }

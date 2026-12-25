@@ -162,6 +162,22 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
         // The moving pixels stay without the box until the commit job lands.
         return out;
     }
+    if let Some(mut path)=pv.doc.path_of(LayerId(t.layer))
+        && pv.doc.layer_at(&path).is_some_and(|layer|layer.clipped) {
+        while let Some(n)=path.last_mut() {
+            if *n==0 {break;}
+            *n-=1;
+            let Some(base)=pv.doc.layer_at(&path) else {break};
+            if base.clipped {continue;}
+            if let LayerContent::Shape(sh)=&base.content {
+                let selection=PathSelection::default();
+                let outline=crate::vector_ui::edit_path(&sh.path,OUTLINE_KEY+1);
+                let _=BezierOverlay::new("Clipping boundary",Bind::given(vec![outline]),&selection)
+                    .tool(BezierTool::Anchors).anchors(AnchorsShown::Hidden).show_at(ui,rect);
+            }
+            break;
+        }
+    }
     if let Some(outline) = path_outline(t, pv) {
         let selection = PathSelection::default();
         // The outline is display-only: nothing in its output is acted on.

@@ -384,7 +384,16 @@ impl LayerTree for PhotoLayers {
         };
         // An Indexed Color document's Background row reads "Index" in italics; the stored name stays (#16763).
         let index_row = doc.mode == ColorMode::Indexed && doc.is_background(l.id);
-        let mut info = LayerInfo::new(if index_row { tl!("Index").to_string() } else { l.name.clone() }, kind);
+        let mut info = LayerInfo::new(if index_row { tl!("Index").to_string() } else if crate::i18n::current().code().starts_with("zh"){
+            let (base,suffix)=l.name.split_once(" copy").filter(|(_,n)|n.is_empty()||n.trim().parse::<u32>().is_ok()).unwrap_or((&l.name,""));
+            let extra=if base!=l.name {format!("拷贝{suffix}")}else{String::new()};
+            let (root,number)=base.rsplit_once(' ').filter(|(_,n)|n.parse::<u32>().is_ok()).map_or((base,String::new()),|(r,n)|(r,format!(" {n}")));
+            let local=match root{
+                "Background"=>"背景","Layer"=>"图层","Group"=>"组","Ellipse"=>"椭圆","Rectangle"=>"矩形",
+                "Polygon"=>"多边形","Triangle"=>"三角形","Line"=>"直线","Shape"=>"形状","Artboard"=>"画板",_=>root
+            };
+            format!("{local}{number}{extra}")
+        }else{l.name.clone()},kind);
         info.italic = doc.is_background(l.id);
         info.visible = l.visible;
         info.label = ui_label(l.label);

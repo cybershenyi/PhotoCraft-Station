@@ -229,8 +229,18 @@ fn apply_commit(app: &mut PhotocraftApp, commit: &CropCommit) -> bool {
             params["resolution"] = json!(resolution);
         }
     }
+    let old=app.session.active().map(|s|s.doc.bounds());
     match app.run("image.crop", params) {
         Ok(_) => {
+            if let (Some(before),Some(st))=(old,app.session.active()) && commit.frame.angle==0. && commit.target.is_none() && commit.fill!=CropFill::ContentAware{
+                let x=-(rect.x0.round() as i32);
+                let y=-(rect.y0.round() as i32);
+                let core=photocraft_geom::Rect::new(x,y,x+before.width() as i32,y+before.height() as i32).intersect(&st.doc.bounds());
+                if core!=st.doc.bounds() && core.width()>0 && core.height()>0 {
+                    let key=egui::Id::unique(("expanded-canvas",st.doc.id.0,st.revision));
+                    app.ctx().data_mut(|d|d.insert_temp(key,core));
+                }
+            }
             if let Some(view) = app.session.active_index().and_then(|i| app.ui.views.get_mut(i)) {
                 view.place(craft::ui::canvas::ViewCommands::FitOnScreen);
             }
@@ -512,3 +522,10 @@ mod tests;
 
 #[cfg(test)]
 mod delete_forced_tests;
+
+pub(crate) fn extending(app:&PhotocraftApp)->bool{
+    if !pending(app){return false;}
+    let (Some(frame),Some(st))=(frame(app),app.session.active())else{return false};
+    let r=frame.rect;
+    frame.angle==0. && (r.x0.round()<0. || r.y0.round()<0. || r.x1.round()>st.doc.size.width as f64 || r.y1.round()>st.doc.size.height as f64)
+}

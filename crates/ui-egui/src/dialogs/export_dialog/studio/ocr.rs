@@ -148,13 +148,21 @@ fn matches_source(app: &PhotocraftApp) -> bool {
 
 pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     use crate::i18n::station;
+    ui.spacing_mut().item_spacing=egui::vec2(4.,2.);
+    ui.spacing_mut().interact_size.y=20.;
     let mut quick = app.delivery.quick_active;
+    if quick && app.delivery.quick_edit.is_none(){
+        match scan_mode(app,true){Ok(job)=>app.delivery.quick_edit=Some(job),Err(e)=>{ui.label(e);}}
+    }
     ui.horizontal_wrapped(|ui| {
         ui.selectable_value(&mut quick, false, station("识字复制"));
         ui.selectable_value(&mut quick, true, station("原位快改"));
     });
     ui.separator();
     if quick != app.delivery.quick_active {
+        let dir=super::config();
+        let _=std::fs::create_dir_all(&dir);
+        let _=std::fs::write(dir.join("words-tab"),if quick{"quick"}else{"copy"});
         if quick && !matches_source(app) {
             if let Err(error) = begin_quick(app) {
                 ui.label(error);
@@ -183,11 +191,11 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     ui.horizontal_wrapped(|ui| {
         if current && count > 0 {
             if ui.button("‹").on_hover_text("上一处").clicked() {
-                pick = Some((job.editing.unwrap_or(0) + count - 1) % count);
+                pick = (1..=count).map(|k|(job.editing.unwrap_or(0)+count-k)%count).find(|i|!job.written.contains_key(i));
             }
             ui.label(format!("{} / {count}", job.editing.map_or(0, |v| v + 1)));
             if ui.button("›").on_hover_text("下一处").clicked() {
-                pick = Some(job.editing.map_or(0, |v| (v + 1) % count));
+                pick = (1..=count).map(|k|(job.editing.unwrap_or(count-1)+k)%count).find(|i|!job.written.contains_key(i));
             }
             if ui.button(if job.hide_boxes { "显示框" } else { "隐藏框" }).clicked() {
                 job.hide_boxes = !job.hide_boxes;
@@ -216,13 +224,14 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         ui.weak(if job.status.is_empty() { "未识别到文字" } else { &job.status });
         return;
     }
-    ui.weak("点击画布上的文字或下方条目进行编辑，橙框需核对");
+    ui.weak("点选文字编辑 · 橙框需核对");
     if job.editing.is_none() && !job.status.is_empty() { ui.label(&job.status); }
-    egui::ScrollArea::vertical().id_salt("words-lines").max_height((ui.ctx().content_rect().height() - 148.).max(48.)).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt("words-lines").max_height((ui.ctx().content_rect().height() - 113.).max(48.)).show(ui, |ui| {
         for (i, line) in job.lines.iter().enumerate() {
+            if job.written.contains_key(&i){continue;}
             let text = job.written.get(&i).map_or(line.text.as_str(), |entry| entry.2.as_str());
-            let response = ui.add_sized([ui.available_width(), 24.],
-                egui::Button::selectable(job.editing == Some(i), text).truncate());
+            let response = ui.add_sized([ui.available_width(), 20.],
+                egui::Button::selectable(job.editing == Some(i), format!("{:02}   {}",i+1,text)).truncate());
             if response.clicked() && job.editing != Some(i) { pick = Some(i); }
         }
     });
@@ -263,6 +272,17 @@ fn scan_mode(app: &PhotocraftApp, need_style: bool) -> Result<Ocr, String> {
                 line.y = (area.y0 as f32 + line.y * area.height() as f32) / canvas.height() as f32;
                 line.width *= area.width() as f32 / canvas.width() as f32;
                 line.height *= area.height() as f32 / canvas.height() as f32;
+            }
+            if need_style {
+                let used:Vec<_>=doc.layers.iter().filter(|g|g.name==QUICK_GROUP || g.name==PREVIOUS_GROUP)
+                    .filter_map(|g|g.children()).flatten().filter_map(|l|l.surface()).map(|p|p.content_bounds()).collect();
+                lines.retain(|line|{
+                    let b=field_bounds(line,&doc);
+                    !used.iter().any(|r|{
+                        let overlap=b.intersect(r);
+                        !overlap.is_empty() && overlap.height()*2>=b.height() && overlap.width()*2>=b.width().min(r.width())
+                    })
+                });
             }
             lines
         });
@@ -633,6 +653,7 @@ pub(crate) fn overlay(app:&mut PhotocraftApp,ui:&mut egui::Ui){
     }
     if current && scan.pending.is_none(){
         for (i,line) in scan.lines.iter().enumerate(){
+            if scan.written.contains_key(&i){continue;}
             let bounds=field_bounds(line,doc);
             let rect=screen(bounds).expand(2.).intersect(canvas);
             if !rect.is_positive(){continue}
@@ -728,6 +749,7 @@ pub(crate) fn overlay(app:&mut PhotocraftApp,ui:&mut egui::Ui){
                                 state.store(&ctx,search.id);
                             }
                         }
+                        if search.has_focus(){ctx.data_mut(|d|d.insert_temp(egui::Id::unique("station.font-search.focus"),search.id));}
                         if ui.small_button("⌄").clicked(){scan.searching=!scan.searching;scan.font_query=m.font.clone();scan.choice=0;}
                         changed|=ui.add(egui::DragValue::new(&mut m.px).range(1.0..=1200.).suffix(" px")).changed();
                     });
@@ -735,15 +757,17 @@ pub(crate) fn overlay(app:&mut PhotocraftApp,ui:&mut egui::Ui){
                         let fonts=crate::type_tool::families();
                         let query=scan.font_query.to_lowercase().replace(' ',"");
                         let all=scan.font_query==m.font;
-                        let matches:Vec<_>=fonts.iter().filter(|f|all||f.to_lowercase().replace(' ',"").contains(&query)).collect();
+                        use crate::type_tool::fonts::{rank,display_family};
+                        let mut matches:Vec<_>=fonts.iter().filter(|f|all||rank(f,&query)<3).collect();
+                        if !all {matches.sort_by_cached_key(|f|rank(f,&query));}
                         scan.choice=scan.choice.min(matches.len().saturating_sub(1));
                         egui::ScrollArea::vertical().max_height(128.).show(ui,|ui|{
                             if matches.is_empty(){ui.weak("没有匹配的本机字体，保留当前字体");}
                             for (n,font) in matches.into_iter().enumerate(){
-                                let item=ui.selectable_label(n==scan.choice,font);
+                                let item=ui.selectable_label(n==scan.choice,display_family(font,false));
                                 if n==scan.choice&&nav{item.scroll_to_me(None);}
                                 if item.clicked()||choose&&n==scan.choice {
-                                    m.scale=None;m.font=font.clone();scan.font_query=font.clone();scan.searching=false;changed=true;
+                                    crate::type_tool::fonts::recent(app,font);m.scale=None;m.font=font.clone();scan.font_query=font.clone();scan.searching=false;changed=true;
                                     m.source="手动选择".into();break;
                                 }
                             }

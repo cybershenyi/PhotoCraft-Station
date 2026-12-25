@@ -1,5 +1,33 @@
 # PhotoCraft Station 更新日志
 
+## 0.24.6.7 · macOS 和 Windows
+
+### AI 工具
+
+- 优化 AI 图像工具布局，已配置的厂商取消勾选后仍会显示。
+- 选区扩展和参考周围像素支持直接选择，默认展开并记住折叠状态。
+- 优化提示词输入和发牌手三席布局，常用提示词支持排序和置顶。
+- 向外拉伸裁剪框后，可直接进入生成式扩图。
+
+### 编辑与工作区
+
+- 欢迎页支持固定文件夹和 PSD、拖动排序，最近项目可选 50、100 或 200 项。
+- 优化中文字体搜索、最近使用字体和字符面板布局。
+- 变换剪贴图层时显示底层形状轮廓。
+
+### AI tools
+
+- Updated AI Image Tools. Configured providers stay visible when unchecked.
+- Choose expansion and surrounding pixels directly. The controls open by default and remember their last state.
+- Improved prompt editing and the three-seat Dealer layout. Reorder and pin saved prompts.
+- Open Generative Expand from the crop bar after extending the frame.
+
+### Editing and workspace
+
+- Pin and reorder folders and PSDs on the welcome screen. Show 50, 100 or 200 recent projects.
+- Improved Chinese font search, recent fonts and the Character panel.
+- Show the underlying shape outline when transforming a clipped layer.
+
 ## 0.24.6.6 · macOS 和 Windows
 
 ### 编辑体验

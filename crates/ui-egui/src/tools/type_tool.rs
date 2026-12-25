@@ -17,7 +17,7 @@ use crate::state::TextEdit;
 mod controls;
 mod defaults;
 mod editing;
-mod fonts;
+pub(crate) mod fonts;
 mod host;
 mod rich_clipboard;
 mod insertion_style;

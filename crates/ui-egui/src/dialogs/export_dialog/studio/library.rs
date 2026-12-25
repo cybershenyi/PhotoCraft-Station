@@ -274,12 +274,13 @@ impl Library {
                 for file in row {
                     let name = file.file_name().unwrap_or_default().to_string_lossy();
                     let height = if list { 32. } else { 88. };
-                    let (rect, item) = ui.allocate_exact_size(egui::vec2(w,height), egui::Sense::click());
+                    let (rect, item) = ui.allocate_exact_size(egui::vec2(w,height), egui::Sense::click_and_drag());
+                    super::chrome::pin_item(&item,file,true);
                     let item = item.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(file.display().to_string());
                     let style = ui.style().interact(&item);
                     let bg = if item.hovered() || item.has_focus() || item.is_pointer_button_down_on() {
                         style.bg_fill
-                    } else { ui.visuals().faint_bg_color };
+                    } else { egui::Color32::TRANSPARENT };
                     ui.painter().rect_filled(rect, 6., bg);
                     let scale = if list { 0.42 } else { 1. };
                     let at = rect.min + if list { egui::vec2(8.,8.) } else { egui::vec2(w/2.-25.,12.) };

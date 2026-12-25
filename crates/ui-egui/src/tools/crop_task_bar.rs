@@ -62,6 +62,9 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
         }
         cx.more_menu(ui);
         if crop_ui::pending(app) {
+            if crop_ui::extending(app) && ui.button(if crate::i18n::current().code().starts_with("zh"){"生成式扩图"}else{"Generative Expand"}).clicked() && crop_ui::apply(app) {
+                crate::export_dialog::studio::expand_canvas(app);
+            }
             if Button::new(label(tl!("Cancel"))).show(ui).clicked() {
                 crop_ui::discard(app);
             }

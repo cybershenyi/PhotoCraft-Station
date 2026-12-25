@@ -26,8 +26,13 @@ mkdir -p "$app/Contents/Resources"
 # Clear retired components when reusing an older build directory.
 rm -rf -- "$app/Contents/Helpers/Pitu.app"
 rm -f -- "$app/Contents/Resources/"bigbang-{fields,regions}.json
-fields="${PCS_TRAINING_FIELDS:-../Patchy Pro/工作区/patchy-14971-build/generated/bigbang-fields.json}"
-if [[ -s "$fields" ]]; then install -m 644 "$fields" "$app/Contents/Resources/bigbang-fields.json"; fi
+fields="${PCS_TRAINING_FIELDS:-$doc/bigbang-fields.json}"
+if [[ -z "${PCS_TRAINING_FIELDS:-}" ]]; then
+  library="${PCS_TRAINING_LIBRARY:-../P图不求人/训练工作区/独立训练库/训练库.json}"
+  sync="${PCS_TRAINING_SYNC:-../Patchy Pro/工作区/ps-161101/scripts/sync-bigbang-training.py}"
+  python3 "$sync" --source "${PCS_TRAINING_SOURCE:-../P图不求人/pitu-v2/v2}" --library "$library" --output "$fields" --force
+fi
+install -m 644 "$fields" "$app/Contents/Resources/bigbang-fields.json"
 regions="${PCS_FONT_REGIONS:-../P图不求人/pitu-v2/v2/psd-font-training.json}"
 if [[ -s "$regions" ]]; then
     python3 tools/pcstudio/pack-font-regions.py "$regions" "$app/Contents/Resources/bigbang-regions.json"

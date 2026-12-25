@@ -121,8 +121,12 @@ pub(super) fn show_body<T: LayerTree>(
             let fits = |s: &str| painter.layout_no_wrap(s.to_owned(),font.clone(),egui::Color32::WHITE).size().x <= width;
             if room > 0. && name.chars().count() > 5 && !fits(&name) {
                 let chars: Vec<_> = name.chars().collect();
-                let shorten = |n:usize| chars[..n.div_ceil(2)].iter().copied().chain(['…'])
-                    .chain(chars[chars.len()-n/2..].iter().copied()).collect::<String>();
+                let shorten = |n: usize| {
+                    let tail = &chars[chars.len() - n / 2..];
+                    // Avoid a fallback font run for the first asterisk after U+2026.
+                    let dots = if tail.first() == Some(&'*') { "..." } else { "…" };
+                    chars[..n.div_ceil(2)].iter().copied().chain(dots.chars()).chain(tail.iter().copied()).collect::<String>()
+                };
                 let (mut lo, mut hi) = (2, chars.len());
                 while hi > lo + 1 {
                     let mid = (hi + lo) / 2;

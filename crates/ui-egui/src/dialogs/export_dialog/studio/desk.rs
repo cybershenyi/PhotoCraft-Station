@@ -298,6 +298,7 @@ impl Desk {
         self.order.retain(|&i| i < seen.len() && !std::mem::replace(&mut seen[i],true));
         self.order.extend([0,1,2,5,4,7,6,3].into_iter().chain(8..self.seats.len()).filter(|&i| !seen[i]));
     }
+    pub(super) fn expand_canvas(&mut self){self.load(); self.mode=3; self.preview=Default::default();}
     pub(super) fn edit_selection(&mut self, remove: bool) {
         self.load();
         self.mode = usize::from(!remove);

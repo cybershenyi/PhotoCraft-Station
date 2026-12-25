@@ -126,19 +126,22 @@ func render() throws {
 
 final class FilePreview: NSImageView, NSDraggingSource {
     var file:URL?
-    private let paths = (try? JSONDecoder().decode([String].self,from:Data((ProcessInfo.processInfo.environment["PCS_FILES"] ?? "[]").utf8))) ?? []
+    var paths = (try? JSONDecoder().decode([String].self,from:Data((ProcessInfo.processInfo.environment["PCS_FILES"] ?? "[]").utf8))) ?? []
     var files:[URL] {
         if paths.isEmpty {return file.map{[$0]} ?? []}
         return paths.filter{ FileManager.default.fileExists(atPath:$0) }.map{URL(fileURLWithPath:$0)}
     }
     // Cache at most two small back cards. Dragging still uses the complete file list.
-    private lazy var backs:[NSImage] = files.dropLast().suffix(2).compactMap { url in
+    func refreshBacks(){backs=makeBacks();needsDisplay=true}
+    private lazy var backs:[NSImage] = makeBacks()
+    private func makeBacks()->[NSImage]{ files.dropLast().suffix(2).compactMap { url in
         guard let src = CGImageSourceCreateWithURL(url as CFURL,nil),
               let cg = CGImageSourceCreateThumbnailAtIndex(src,0,[
                 kCGImageSourceCreateThumbnailFromImageAlways:true,
                 kCGImageSourceThumbnailMaxPixelSize:640,
                 kCGImageSourceCreateThumbnailWithTransform:true] as CFDictionary) else { return nil }
         return NSImage(cgImage:cg,size:.zero)
+    }
     }
     override func draw(_ dirtyRect:NSRect) {
         guard let image, !backs.isEmpty else { super.draw(dirtyRect); return }
@@ -379,6 +382,18 @@ final class Receipt:NSObject,NSWindowDelegate{
         layout()
         DispatchQueue.global(qos:.utility).async {
             while let line=readLine(){
+                if let paths=try? JSONDecoder().decode([String].self,from:Data(line.utf8)),let last=paths.last,
+                   let source=CGImageSourceCreateWithURL(URL(fileURLWithPath:last) as CFURL,nil),
+                   let thumb=CGImageSourceCreateThumbnailAtIndex(source,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceThumbnailMaxPixelSize:1500,kCGImageSourceCreateThumbnailWithTransform:true] as CFDictionary){
+                    DispatchQueue.main.async {
+                        self.image.paths=paths
+                        self.image.file=URL(fileURLWithPath:last)
+                        self.image.image=NSImage(cgImage:thumb,size:.zero)
+                        self.image.refreshBacks()
+                        self.layout()
+                    }
+                    continue
+                }
                 let c=line.split(separator:" ").compactMap{Double($0)}
                 guard c.count==3 else{continue}
                 DispatchQueue.main.async {

@@ -91,6 +91,17 @@ impl Proof {
         if let Some(mut prior) = self.recent.take() {
             if matches!(prior.try_wait(), Ok(None)) {
                 stacking=true;
+                #[cfg(target_os="macos")]
+                {
+                    self.receipt_paths.retain(|old|old!=p && old.is_file());
+                    self.receipt_paths.push(p.to_owned());
+                    let msg=serde_json::to_string(&self.receipt_paths).map_err(|e|e.to_string())?;
+                    if prior.stdin.as_mut().is_some_and(|pipe|writeln!(pipe,"{msg}").is_ok()){
+                        self.recent=Some(prior);
+                        self.detail.clear();
+                        return Ok(());
+                    }
+                }
                 let _ = prior.kill();
                 let _ = prior.wait();
             }

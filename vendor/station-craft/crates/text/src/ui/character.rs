@@ -1023,7 +1023,7 @@ impl<'a> CharacterControls<'a> {
             picker_id = family.picker;
             edits.extend(family.edits);
             }
-            edits.extend(select_row(
+            if !families.is_empty(){ edits.extend(select_row(
                 ui,
                 &words.style,
                 hidden_side(),
@@ -1031,14 +1031,14 @@ impl<'a> CharacterControls<'a> {
                 &style_entries,
                 Some(Sizing::FillWidth),
                 CharacterChange::Style,
-            ));
+            )); }
             #[cfg(feature = "font-picker")]
             if let Some(axes) = axes {
                 let held = values.axes.clone().unwrap_or_default();
                 let edit = match axes_layout {
                     AxesLayout::Sliders => {
                         let mut sliders = AxisSliders::new(words.axes.clone(), axes.axes, Bind::given(held))
-                            .instances(axes.instances)
+                            .instances(if families.is_empty(){&[]}else{axes.instances})
                             .italic(axes.italic)
                             .mixed(&values.mixed_axes);
                         if let Some(weight) = axes.weight {

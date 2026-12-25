@@ -322,7 +322,34 @@ impl eframe::App for PhotocraftApp {
 
     /// Drain the platform's tablet reader (WinTab, Wayland) before the frame's input is processed.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // A click that reactivates a Type canvas must not start an insertion.
+        if ctx.viewport_id()==egui::ViewportId::ROOT {
+            let guard=egui::Id::unique("station.type-reactivation");
+            if !matches!(self.ui.tool,crate::state::Tool::Type|crate::state::Tool::VerticalType) || self.ui.text_edit.is_some(){
+                ctx.data_mut(|d|d.remove::<bool>(guard));
+            } else if !self.dialog_open() && !ctx.any_popup_open() &&
+                raw_input.events.iter().any(|e|matches!(e,egui::Event::WindowFocused(false))) {
+                ctx.data_mut(|d|d.insert_temp(guard,true));
+            }
+        }
         let frame_start = gpu_canvas::now_ms();
+        // Keep physical-wheel motion on one smoothing path across the 8pt cutoff.
+        // Preserve the total distance and leave touch phases and panel scrolling alone.
+        #[cfg(target_os="macos")]
+        if !self.dialog_open() && !ctx.any_popup_open() && ctx.viewport_id()==egui::ViewportId::ROOT
+            && let Some(rect)=self.drop_canvas_rect
+            && ctx.pointer_hover_pos().is_some_and(|p|rect.contains(p)) {
+            let line=ctx.options(|o|o.input_options.line_scroll_speed);
+            if line>0. {
+                for event in &mut raw_input.events {
+                    if let egui::Event::MouseWheel{unit,delta,source:egui::MouseWheelSource::Wheel,modifiers,..}=event
+                        && *unit==egui::MouseWheelUnit::Point && !modifiers.any() {
+                        *unit=egui::MouseWheelUnit::Line;
+                        *delta/=line;
+                    }
+                }
+            }
+        }
         // The dock restores its own focus at the end of a pass. Give the live
         // prompt keyboard ownership before the canvas shortcuts are routed.
         #[cfg(any(target_os = "macos", windows))]

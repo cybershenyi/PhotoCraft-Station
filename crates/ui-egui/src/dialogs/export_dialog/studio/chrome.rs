@@ -94,6 +94,28 @@ pub(crate) fn language_caption(code: &str, caption: &str) -> String {
     format!("{flag} {caption}")
 }
 
+fn pinned_icon(psd: bool, selected: bool) -> egui::Atom<'static> {
+    egui::Atom::paint(vec2(18., 18.), move |ui, args| {
+        let paint = ui.painter();
+        let at = |x, y| args.rect.min + vec2(x, y);
+        let rgb = Color32::from_rgb;
+        if psd {
+            let page = vec![at(2., 0.5), at(11., 0.5), at(16., 5.5), at(16., 17.5), at(2., 17.5)];
+            paint.add(egui::Shape::convex_polygon(page, rgb(9, 38, 78), (0.8, rgb(91, 189, 255))));
+            paint.add(egui::Shape::convex_polygon(
+                vec![at(11., 0.5), at(16., 5.5), at(11., 5.5)], rgb(91, 189, 255), egui::Stroke::NONE,
+            ));
+            paint.text(at(9., 10.5), egui::Align2::CENTER_CENTER, "Ps", egui::FontId::proportional(10.), rgb(99, 204, 255));
+        } else {
+            let tab = if selected { Color32::WHITE } else { rgb(118, 199, 255) };
+            let front = if selected { rgb(194, 232, 255) } else if ui.visuals().dark_mode { rgb(45, 164, 255) } else { rgb(16, 133, 225) };
+            paint.rect_filled(egui::Rect::from_min_max(at(0., 2.), at(8., 8.)), 2., tab);
+            paint.rect_filled(egui::Rect::from_min_max(at(0., 4.), at(18., 14.)), 2., tab);
+            paint.rect_filled(egui::Rect::from_min_max(at(0., 6.), at(18., 16.)), 2., front);
+        }
+    })
+}
+
 fn theme_icon() -> egui::Atom<'static> {
     egui::Atom::paint(vec2(13., 13.), |ui, args| {
         let center = args.rect.center();
@@ -448,7 +470,10 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
         });
     }
     let colors = crate::theme::Tokens::get(ui.ctx());
-    let recent = if app.session.prefs().interface.show_home_recent_files { app.ui.recent_files.iter().take(24).cloned().collect::<Vec<_>>() } else { vec![] };
+    let limit_key=egui::Id::unique("home-limit");
+    let mut limit=ui.data_mut(|d|*d.get_temp_mut_or_insert_with(limit_key,||std::fs::read_to_string(config().join("recent-limit")).ok().and_then(|s|s.parse::<usize>().ok()).unwrap_or(50)));
+    let mut drop_at=None;
+    let recent = if app.session.prefs().interface.show_home_recent_files { app.ui.recent_files.iter().take(limit).cloned().collect::<Vec<_>>() } else { vec![] };
     let inset = (ui.available_width() * 0.035).clamp(16., 48.);
     let width = (ui.available_width() - 2. * inset).max(80.);
     let offset = ((ui.available_width() - width) * 0.5).max(0.);
@@ -577,23 +602,35 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
                         ui.set_width((ui.available_width()*0.2).clamp(108.,176.));
                         if ui.selectable_label(!d.library.active(),crate::i18n::station("最近项目")).clicked(){d.library=library::Library::default();}
                         ui.separator();
-                        ui.strong(crate::i18n::station("常用文件夹"));
+                        let header=ui.strong(if crate::i18n::current().code().starts_with("zh"){"固定项目"}else{"Pinned"});
+                        if let Some(path)=header.dnd_release_payload::<PathBuf>(){drop_at=Some(((*path).clone(),0));}
                     let day = chrono::Local::now().date_naive();
                     let days = [0,1,2].map(|offset| {
                         let date = day - chrono::Days::new(offset);
                         super::archive_day(&d.dirs[1], &date.format("%Y-%m-%d").to_string())
                     });
-                    let pinned = d.folders.iter().enumerate().filter(|(_,p)| !days.contains(p)).map(|(n,p)| (Some(n),p));
-                    for (n, folder) in days.iter().map(|p| (None,p)).chain(pinned) {
+                    let pinned = d.folders.iter().enumerate().map(|(n,p)| (Some(n),p));
+                    for (n, folder) in days.iter().filter(|p|!d.folders.contains(p)).map(|p| (None,p)).chain(pinned) {
                         let name = folder.file_name().unwrap_or_default().to_string_lossy();
-                        let r = ui.add(egui::Button::selectable(d.library.path.as_ref()==Some(folder),name.as_ref()).truncate()).on_hover_text(folder.display().to_string());
+                        let selected = d.library.path.as_ref() == Some(folder);
+                        let psd = folder.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("psd")) && !folder.is_dir();
+                        let r = ui.add(egui::Button::selectable(selected, (pinned_icon(psd, selected), name.as_ref()))
+                            .sense(egui::Sense::click_and_drag()).truncate()).on_hover_text(folder.display().to_string());
                         if r.clicked() {
-                            if n.is_none() && !folder.is_dir() {
+                            if folder.is_file(){recent_action=Some(craft::ui::shell::StartAction::OpenRecent(folder.clone()));}
+                            else if n.is_none() && !folder.is_dir() {
                                 d.message = format!("{name} 暂无归档");
                             } else {
                                 browse = Some(folder.clone());
                             }
                         }
+                        if folder.exists(){r.dnd_set_drag_payload(folder.clone());}
+                        let below=ui.ctx().pointer_hover_pos().is_some_and(|p|p.y>r.rect.center().y);
+                        if r.dnd_hover_payload::<PathBuf>().is_some(){
+                            let y=if below{r.rect.bottom()}else{r.rect.top()};
+                            ui.painter().hline(r.rect.x_range(),y,(2.,ui.visuals().selection.bg_fill));
+                        }
+                        if let Some(path)=r.dnd_release_payload::<PathBuf>(){drop_at=Some(((*path).clone(),n.map_or(0,|i|i+usize::from(below))));}
                         r.context_menu(|ui| {
                             if ui.button(crate::i18n::station("在访达中显示")).clicked() {
                                 open(folder);
@@ -606,7 +643,11 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
                         });
                     }
 
-                        choose=ui.button(crate::i18n::station("＋ 固定")).clicked();
+                        let add=ui.menu_button(crate::i18n::station("＋ 固定"),|ui|{
+                            if ui.button("文件夹").clicked(){choose=true;ui.close();}
+                            if ui.button("PSD").clicked(){ui.close();if let Some(path)=rfd::FileDialog::new().add_filter("PSD",&["psd","psb"]).pick_file(){drop_at=Some((path,d.folders.len()));}}
+                        }).response;
+                        if let Some(path)=add.dnd_release_payload::<PathBuf>(){drop_at=Some(((*path).clone(),d.folders.len()));}
                     });
                     ui.separator();
                     ui.vertical(|ui|{
@@ -615,6 +656,11 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
                         let (mut list,mut thumb)=ui.ctx().data(|d|d.get_temp::<(bool,f32)>(key)).unwrap_or((false,110.));
                         ui.horizontal_wrapped(|ui|{
                             ui.heading(if folder {"文件夹"}else{crate::i18n::station("最近项目")});
+                            if !folder {egui::ComboBox::from_id_salt("recent-count").width(64.).selected_text(limit.to_string()).show_ui(ui,|ui|{
+                                for n in [50,100,200] {if ui.selectable_value(&mut limit,n,n.to_string()).clicked(){
+                                    ui.data_mut(|d|d.insert_temp(limit_key,n));let _=std::fs::create_dir_all(config());let _=std::fs::write(config().join("recent-limit"),n.to_string());ui.close();
+                                }}
+                            });}
                             if !folder && ui.add_enabled(!recent.is_empty(), Button::new(crate::i18n::station("清空")))
                                 .on_hover_text(crate::i18n::station("仅清空最近项目，不删除文件")).clicked() {
                                 recent_action = Some(craft::ui::shell::StartAction::ClearRecent);
@@ -631,7 +677,9 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
                         }else{recent.clone()};
                         if list {for path in &files {
                             let path=Path::new(path);
-                            if ui.selectable_label(false,path.file_name().unwrap_or_default().to_string_lossy()).on_hover_text(path.display().to_string()).clicked(){
+                            let item=ui.add(Button::new(path.file_name().unwrap_or_default().to_string_lossy()).frame(false).sense(egui::Sense::click_and_drag())).on_hover_text(path.display().to_string());
+                            pin_item(&item,path,true);
+                            if item.clicked(){
                                 recent_action=Some(craft::ui::shell::StartAction::OpenRecent(path.to_owned()));
                             }
                         }}else if let Some(action)=d.home.grid(ui,&files,folder){recent_action=Some(action);}
@@ -643,7 +691,12 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
     if back {
         app.ui.chrome.home = None;
     }
-    if choose || remove.is_some() {
+    if let Some(path)=ui.data_mut(|d|d.remove_temp::<PathBuf>(egui::Id::unique("pin-project"))){drop_at=Some((path,d.folders.len()));}
+    if choose || remove.is_some() || drop_at.is_some() {
+        if let Some((path,mut at))=drop_at{
+            if let Some(old)=d.folders.iter().position(|x|x==&path){d.folders.remove(old);if old<at{at-=1;}}
+            d.folders.insert(at.min(d.folders.len()),path);
+        }
         if let Some(i) = remove {
             d.folders.remove(i);
         }
@@ -794,7 +847,8 @@ impl Home {
                     let file = PathBuf::from(path);
                     let title = file.file_name().unwrap_or_default().to_string_lossy();
                     let size = vec2(ui.available_width() - 4., thumb);
-                    let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click());
+                    let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+                    pin_item(&r,&file,false);
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title.as_ref()));
                     let bg = if r.hovered() || r.has_focus() { ui.visuals().selection.bg_fill } else { ui.visuals().extreme_bg_color };
                     ui.painter().rect_filled(rect, 6., bg);
@@ -819,6 +873,7 @@ impl Home {
                             let _ = craft::platform::open::reveal(&file);
                             ui.close();
                         }
+                        if can_pin(&file){pin_action(ui,&file);}
                         if !folder && ui.button("从最近项目移除").clicked() {
                             action = Some(StartAction::RemoveRecent(file.clone()));
                             ui.close();
@@ -911,4 +966,16 @@ mod station_appearance {
             }
         });
     }
+}
+
+fn can_pin(p:&Path)->bool{
+    p.is_dir() || p.extension().is_some_and(|e|e.eq_ignore_ascii_case("psd")||e.eq_ignore_ascii_case("psb"))
+}
+fn pin_action(ui:&mut Ui,p:&Path){
+    if ui.button(if crate::i18n::current().code().starts_with("zh"){"固定到常用"}else{"Pin"}).clicked(){
+        ui.data_mut(|d|d.insert_temp(egui::Id::unique("pin-project"),p.to_owned()));ui.close();
+    }
+}
+pub(super) fn pin_item(r:&egui::Response,p:&Path,menu:bool){
+    if can_pin(p){r.dnd_set_drag_payload(p.to_owned());if menu{r.context_menu(|ui|pin_action(ui,p));}}
 }

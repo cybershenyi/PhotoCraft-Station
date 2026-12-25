@@ -181,6 +181,12 @@ fn makes_box(app: &PhotocraftApp, start: [f64; 2], end: [f64; 2]) -> bool {
 /// A press at document `(x, y)`: edits the type under it, or answers `Claimed` for a press that makes new text on
 /// release. With a session open the press is not the tool's (the editor, the frame or the move zone had it first).
 fn press_at(app: &mut PhotocraftApp, ctx: &egui::Context, x: f64, y: f64, mods: Mods) -> ToolAction {
+    if ctx.data_mut(|data|{
+        let key=egui::Id::unique("station.type-reactivation");
+        let armed=data.get_temp::<bool>(key).unwrap_or(false);
+        data.remove::<bool>(key);
+        armed
+    }) { return ToolAction::Done; }
     if app.ui.text_edit.is_some() {
         return ToolAction::Done;
     }

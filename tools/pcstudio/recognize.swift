@@ -283,7 +283,7 @@ func match(_ image: CGImage, _ text: String, _ box: CGRect, preferred:(String,St
 
 
 struct Line: Encodable {
-    let style: Match?
+    var style: Match?
     let text: String
     let words: [String]
     let confidence: Float
@@ -311,7 +311,7 @@ do {
     request.recognitionLanguages = ["zh-Hans", "en-US"]
     try handler.perform([request])
     let fields = localFields(image,request.results ?? [])
-    let lines = (request.results ?? []).enumerated().flatMap { index, observation -> [Line] in
+    var lines = (request.results ?? []).enumerated().flatMap { index, observation -> [Line] in
         guard let hit = observation.topCandidates(1).first else { return [] }
         let box = observation.boundingBox
         let tokenizer = NLTokenizer(unit: .word)
@@ -351,6 +351,40 @@ do {
             }
         }
         return [line(text,box,style,words)]
+    }
+    // Pool body evidence across lines. Keep the original fit for headlines and status icons.
+    if let image {
+        let body=lines.indices.filter{ i in
+            let l=lines[i]
+            return l.y>0.08 && l.y<0.94 && l.text.count>=2 && l.style != nil
+        }
+        let han=body.filter{ lines[$0].confidence>0.45 && textKind(lines[$0].text)=="han" }
+        let sizes=han.map{lines[$0].height}.sorted()
+        if sizes.count>=3 {
+            let median=sizes[sizes.count/2]
+            let votes=Dictionary(grouping:han.filter{abs(lines[$0].height-median)<median*0.28},by:{lines[$0].style!.font})
+            let ranked=votes.sorted{$0.value.count>$1.value.count}
+            let best=ranked.first
+            let signal=lines.contains{$0.y<0.08 && $0.text.uppercased().replacingOccurrences(of:" ",with:"").contains("5A")}
+            let harmony=["HarmonyOS Sans SC","鸿蒙黑体"].first{available.contains($0)}
+            let family=signal && harmony != nil ? harmony : (best.map{$0.value.count>=3 && $0.value.count*3>=han.count && $0.value.count>(ranked.dropFirst().first?.value.count ?? 0)} == true ? best?.key : nil)
+            if let family, available.contains(family){
+                let desc=CTFontDescriptorCreateWithAttributes([kCTFontFamilyNameAttribute:family] as CFDictionary)
+                let face=CTFontCreateWithFontDescriptor(desc,48,nil)
+                let ps=CTFontCopyPostScriptName(face) as String
+                for i in body {
+                    let l=lines[i]
+                    guard let prior=l.style, prior.font != family, !prior.source.contains("样本命中"),
+                          l.height>=median*0.64,l.height<=median*(textKind(l.text)=="mixed" || textKind(l.text)=="han" ? 1.75 : 1.28),
+                          !l.text.contains("¥"), !l.text.contains("￥") else{continue}
+                    let box=CGRect(x:l.x,y:1-l.y,width:l.width,height:l.height)
+                    if var fit=match(image,l.text,box,preferred:(ps,family,400)){
+                        fit.source="正文统一拟合"
+                        lines[i].style=fit
+                    }
+                }
+            }
+        }
     }
     FileHandle.standardOutput.write(try JSONEncoder().encode(lines))
 } catch {

@@ -96,7 +96,20 @@ fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, pa
 
 fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, anti_alias: bool) {
     #[cfg(any(target_os = "macos", windows))]
-    fonts::related_search(app,ui);
+    ui.horizontal(|ui|{
+        let w=(ui.available_width()*0.55).floor();
+        ui.allocate_ui(egui::vec2(w,23.),|ui| {ui.set_width(w);fonts::related_search(app,ui);});
+        let current=values::character_values(app);
+        let style=current.style.clone().unwrap_or_default();
+        egui::ComboBox::from_id_salt("station-style").width(ui.available_width()).selected_text(&style).show_ui(ui,|ui|{
+            for name in values::style_names(app,&current){
+                if ui.selectable_label(style==name,&name).clicked(){
+                    app.ui.tool_options.type_style=name.clone();
+                    super::defaults::apply(app,serde_json::json!({"fontStyle":name}),None);
+                }
+            }
+        });
+    });
     let shown = values::character_values(app);
     #[cfg(any(target_os="macos",windows))]
     let families:Vec<String>=Vec::new();

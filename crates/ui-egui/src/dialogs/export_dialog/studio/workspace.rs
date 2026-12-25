@@ -370,6 +370,7 @@ impl Shortcuts {
                     if matches!(id, "proof" | "studioProof") { img.tint(ui.visuals().text_color()) } else { img }
                 });
                 let mut button = Button::opt_image_and_text(image, text).selected(self.selected[i]);
+                if id=="studioStrip" && label=="一步" && show_label {button=button.min_size(vec2(78.,24.));}
                 if id == "studioNotes" {
                     let width = [34., 40., 56., 72.][self.level as usize];
                     button = button.min_size(vec2(width, 24.));
