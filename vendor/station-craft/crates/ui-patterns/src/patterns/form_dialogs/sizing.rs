@@ -46,6 +46,7 @@ craft_ui::words! {
         resolution: "sizing.resolution" = "Resolution";
         width_unit: "sizing.widthUnit" = "Width unit";
         height_unit: "sizing.heightUnit" = "Height unit";
+        print_resolution: "sizing.printResolution" = "Set to 300 ppi · Keep pixel dimensions";
         resolution_unit: "sizing.resolutionUnit" = "Resolution unit";
         resample: "sizing.resample" = "Resample";
         resample_method: "sizing.resampleMethod" = "Resample method";

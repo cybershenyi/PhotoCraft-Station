@@ -2,7 +2,14 @@
 use super::*;
 use egui::Ui;
 use std::sync::mpsc::{self, Receiver};
-const PAGE: usize = 24;
+// Subfolders and files have independent quotas on the same page.
+const PAGE: usize = 100;
+
+fn page_slice<T>(items: &[T], page: usize) -> &[T] {
+    let start = (page * PAGE).min(items.len());
+    &items[start..(start + PAGE).min(items.len())]
+}
+
 type Entries = (Vec<PathBuf>, Vec<String>);
 #[derive(Default)]
 pub(super) struct Library {
@@ -246,25 +253,13 @@ impl Library {
         }
         let query = self.query.to_lowercase();
         let matches = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().to_lowercase().contains(&query);
-        let entries = self
-            .data
-            .0
-            .iter()
-            .filter(|p| matches(p))
-            .chain(self.data.1.iter().map(Path::new).filter(|p| matches(p)).map(Path::to_owned).collect::<Vec<_>>().iter())
-            .cloned()
-            .collect::<Vec<_>>();
-        let pages = entries.len().div_ceil(PAGE).max(1);
+        let matching_dirs: Vec<_> = self.data.0.iter().filter(|p| matches(p)).collect();
+        let matching_files: Vec<_> = self.data.1.iter().filter(|p| matches(Path::new(p))).collect();
+        let total = matching_dirs.len() + matching_files.len();
+        let pages = matching_dirs.len().max(matching_files.len()).div_ceil(PAGE).max(1);
         self.page = self.page.min(pages - 1);
-        let mut files = Vec::new();
-        let mut folders = Vec::new();
-        for file in entries.iter().skip(self.page * PAGE).take(PAGE) {
-            if self.data.0.binary_search(file).is_ok() {
-                folders.push(file);
-            } else {
-                files.push(file.to_string_lossy().into_owned());
-            }
-        }
+        let folders = page_slice(&matching_dirs, self.page);
+        let files: Vec<String> = page_slice(&matching_files, self.page).iter().copied().cloned().collect();
         let gap = ui.spacing().item_spacing.x;
         let width = ui.available_width();
         let cols = if list { 1 } else { ((width + gap) / (124. + gap)).floor().max(1.) as usize };
@@ -297,7 +292,7 @@ impl Library {
             });
         }
         ui.horizontal_wrapped(|ui| {
-            ui.weak(format!("共 {} 项    {}/{}", entries.len(), self.page + 1, pages));
+            ui.weak(format!("共 {} 项    {}/{}", total, self.page + 1, pages));
             if pages > 1 {
                 if ui.add_enabled(self.page > 0, egui::Button::new("上一页")).clicked() {
                     self.page = self.page.saturating_sub(1);

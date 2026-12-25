@@ -63,7 +63,7 @@ fn covering<S>(runs: impl Iterator<Item = (usize, S)>, a: usize, b: usize) -> Ve
 
 /// The character and paragraph styles the controls describe: the selected characters, the caret's style, every run
 /// of the selected type layers, else the tool defaults. Neither list is empty.
-fn target_styles(app: &PhotocraftApp) -> (Vec<CharStyle>, Vec<ParagraphStyle>) {
+pub(super) fn target_styles(app: &PhotocraftApp) -> (Vec<CharStyle>, Vec<ParagraphStyle>) {
     runs_at_target(app).unwrap_or_else(|| {
         let (c, p) = default_styles(app);
         (vec![c], vec![p])

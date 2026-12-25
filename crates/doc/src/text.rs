@@ -227,6 +227,12 @@ pub struct ParagraphStyle {
     /// Extra separation between Han characters and ASCII letters or digits, in percent em.
     #[serde(default)]
     pub mixed_gap: u8,
+    /// 0 default, 1 basic, 2 strict.
+    pub kinsoku: u8,
+    /// 0 normal, 1 adjacent punctuation only, 2 compact.
+    pub punctuation_compression: u8,
+    /// 0 none, 1 half-width, 2 full-width.
+    pub hanging_punctuation: u8,
     /// For horizontal paragraph type, use the measured height after wrapping to its width.
     #[serde(default)]
     pub auto_height: bool,
@@ -248,6 +254,9 @@ impl Default for ParagraphStyle {
             direction: TextDirection::Auto,
             hyphenate: false,
             mixed_gap: 0,
+        kinsoku: 0,
+        punctuation_compression: 0,
+        hanging_punctuation: 0,
             auto_height: false,
             style_sheet: None,
         }

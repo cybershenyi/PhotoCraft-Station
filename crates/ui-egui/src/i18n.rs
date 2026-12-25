@@ -475,7 +475,7 @@ pub fn tr(lang: Lang, s: &str) -> &str {
             "Convert to Point Text"=>return "转换为点文本","Warp Text…"|"Warp Text..."=>return "文字变形…",
             "Rasterize Type Layer"|"Rasterize Type"=>return "栅格化文字图层",
             "Essentials"=>return "基本功能","Graphic and Web"=>return "图形与 Web","Motion"=>return "动感",
-            "Painting"=>return "绘画","Photography"=>return "摄影","Pixel Art"=>return "像素画","Reset {}"=>return "重置{}",
+            "Author Recommended Layout"=>return "作者推荐位置","Painting"=>return "绘画","Photography"=>return "摄影","Pixel Art"=>return "像素画","Reset {}"=>return "重置{}",
             "Prev"=>return "上一项","Next"=>return "下一项","Station blank start"=>return "启动时使用空白文字图层",
             "RGB Color"=>return "RGB 颜色","8 Bits/Channel"=>return "8 位/通道","Pixels"=>return "像素","Radius"=>return "半径",
             "About {app}"=>return "关于 {app}", "Hide {app}"=>return "隐藏 {app}", "Quit {app}"=>return "退出 {app}",
@@ -573,6 +573,10 @@ pub(crate) fn station(text:&str)->&str{
     let key=lang.code();
     if key=="zh-hans" {return text;}
     match text {
+        "关闭“{name}”时，是否一起关闭仍在编辑的 {count} 个智能对象文档？"=>if key=="zh-hant"{"關閉「{name}」時，是否一起關閉仍在編輯的 {count} 個智慧型物件文件？"}else{tr(lang,"Close the open Smart Object documents ({count}) along with “{name}”?")},
+        "只关闭当前文档"=>if key=="zh-hant"{"只關閉目前文件"}else{tr(lang,"Close this document only")},
+        "一起关闭"=>if key=="zh-hant"{"一起關閉"}else{tr(lang,"Close together")},
+        "关闭文档"=>if key=="zh-hant"{"關閉文件"}else{tr(lang,"Close document")},
         "视图设置"=>if key=="zh-hant"{"檢視設定"}else{tr(lang,"View Settings")},
         "磁盘已用"=>if key=="zh-hant"{"磁碟已用"}else{tr(lang,"Disk used")},
         "可用"=>if key=="zh-hant"{"可用"}else{tr(lang,"Available")},
@@ -752,7 +756,7 @@ pub(crate) fn station(text:&str)->&str{
 "宽 "=>match key{"ja"=>"幅 ",_=>tr(lang,"W ")},
 "高 "=>match key{"ja"=>"高さ ",_=>tr(lang,"H ")},
 "PhotoCraft Station 图像编辑器"=>if key=="ja"{"PhotoCraft Station 画像エディター"}else{tr(lang,"PhotoCraft Station Image Editor")},
-"开源桌面修图工具 · 用图层、蒙版和文字编辑 PSD，借助 AI 修图并批量交付成片。"=>if key=="ja"{"レイヤー、マスク、テキストで PSD を編集し、AI レタッチや一括書き出しも行えます。"}else{tr(lang,"Edit PSDs with layers, masks and text. Retouch with AI and export images in batches.")},
+"开源桌面修图工具"=>if key=="ja"{"オープンソースのデスクトップ画像編集ツール"}else{tr(lang,"Open-source desktop photo editor")},
 "基于"=>if key=="ja"{"ベース"}else{tr(lang,"Based on")},
 "开发  ·  定制分支"=>if key=="ja"{"カスタム版"}else{tr(lang,"Custom edition")},
 "构建时间"=>if key=="ja"{"ビルド日時"}else{tr(lang,"Built")},
@@ -854,6 +858,7 @@ pub(crate) fn station(text:&str)->&str{
 "提示词"=>match key{"ja"=>"プロンプト","ko"=>"프롬프트","fr"=>"Invite","de"=>"Prompt","es"=>"Instrucción","pt-br"=>"Prompt","ru"=>"Запрос","zh-hant"=>"提示詞",_=>tr(lang,"Prompt")},
 "生成"=>match key{"ja"=>"生成","ko"=>"생성","fr"=>"Générer","de"=>"Generieren","es"=>"Generar","pt-br"=>"Gerar","ru"=>"Создать","zh-hant"=>"生成",_=>tr(lang,"Generate")},
 "打开图像或创建文档"=>match key{"ja"=>"画像を開くかドキュメントを作成してください","ko"=>"이미지를 열거나 문서를 만드세요","fr"=>"Ouvrez une image ou créez un document","de"=>"Bild öffnen oder Dokument erstellen","es"=>"Abre una imagen o crea un documento","pt-br"=>"Abra uma imagem ou crie um documento","ru"=>"Откройте изображение или создайте документ","zh-hant"=>"開啟圖片或建立文件",_=>tr(lang,"Open an image or create a document")},
+"可先输入移除要求，再框选区域。留空则自动补全背景。"=>tr(lang,"Enter removal instructions, then select an area. Leave blank to fill automatically."),
 "描述想要的修改。有选区时，留空即移除选区内容并补全背景。"=>match key{"ja"=>"変更内容を入力してください。空欄のままにすると選択範囲を削除し、背景を補完します。",_=>tr(lang,"Describe your edit. Leave blank to remove the selection and fill the background.")},
 "描述想生成的画面"=>match key{"ja"=>"生成したい画像を入力してください",_=>tr(lang,"Describe the image to generate")},
 "描述向外延伸的背景"=>match key{"ja"=>"拡張する背景を説明してください",_=>tr(lang,"Describe the extended background")},

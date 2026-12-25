@@ -6,6 +6,7 @@
 //! tracked by id, not tab index, so closing one elsewhere while the prompt is up can't retarget it.
 
 use craft::quit::{CloseAnswer, CloseScope};
+use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::dialog::{DialogResult, HostedUnsavedChangesDialog, UnsavedAnswer, UnsavedChangesDialog};
 use craft::ui::shell::embed::CloseDecision;
 use photocraft_doc::DocId;
@@ -24,6 +25,8 @@ pub struct Prompt {
     /// Save may temporarily activate an inactive target; its close keeps the request's original identity.
     original_active: Option<DocId>,
     docs: Vec<DocId>,
+    // Remaining ancestors/siblings, in reverse close order. A child save can dirty its parent.
+    following: Vec<DocId>,
     /// The document the open question was opened for. A prompt that replaced this one (quitting
     /// over a pending close) starts with `None`, so the question still open is recognised as the
     /// old prompt's and closed.
@@ -76,6 +79,80 @@ fn discarded(app: &PhotocraftApp, id: &str, params: &Value) -> (Option<DocId>, V
     (target.and_then(|i| docs.get(i)).map(|d| d.doc.id), dirty)
 }
 
+struct RelatedClose {
+    order: Vec<DocId>,
+    original_active: Option<DocId>,
+}
+
+// The stack pops descendants before parents. Match actual Edit Contents links, never filenames.
+fn close_stack(root: DocId, links: &[(DocId, DocId)]) -> Vec<DocId> {
+    let mut order = vec![root];
+    let mut i = 0;
+    while i < order.len() {
+        for &(parent, child) in links {
+            if parent == order[i] && !order.contains(&child) {
+                order.push(child);
+            }
+        }
+        i += 1;
+    }
+    order
+}
+
+fn ask_related(app: &mut PhotocraftApp, root: DocId) -> bool {
+    use crate::i18n::station;
+    let links: Vec<_> = app.session.smart_links.iter()
+        .filter(|link| index_of(app, link.child).is_some())
+        .map(|link| (link.parent, link.child)).collect();
+    let order = close_stack(root, &links);
+    if order.len() < 2 { return false; }
+    let Some(index) = index_of(app, root) else { return false };
+    let name = &app.session.documents()[index].doc.name;
+    let message = station("关闭“{name}”时，是否一起关闭仍在编辑的 {count} 个智能对象文档？")
+        .replace("{count}", &(order.len() - 1).to_string()).replace("{name}", name);
+    let prompt = StandardPrompt::custom(message)
+        .title(station("关闭文档").to_owned())
+        .button(PromptChoice::Proceed, station("一起关闭").to_owned())
+        .button(PromptChoice::Alternate, station("只关闭当前文档").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .tag(RelatedClose { order, original_active: app.session.active().map(|state| state.doc.id) });
+    let _ = super::alerts::open_prompt(app, prompt);
+    true
+}
+
+pub(super) fn answer_related(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(mut request) = answer.take_tag::<RelatedClose>() else { return false };
+    match answer.choice {
+        PromptChoice::Proceed => {}
+        PromptChoice::Alternate => request.order.truncate(1),
+        _ => return true,
+    }
+    if app.discard.is_none() && request.order.first().is_some_and(|&root| index_of(app, root).is_some()) {
+        close_related(app, ctx, request.order, request.original_active);
+    }
+    true
+}
+
+fn close_related(app: &mut PhotocraftApp, ctx: &egui::Context, mut order: Vec<DocId>, original_active: Option<DocId>) {
+    while let Some(doc) = order.pop() {
+        let Some(i) = index_of(app, doc) else { continue };
+        if app.session.documents()[i].is_dirty() {
+            show_tab(app, Some(doc));
+            ask(app, Prompt {
+                id: "file.close".into(), params: json!({}), target: Some(doc), original_active,
+                docs: vec![doc], following: order, asked: None, auto: None, auto_answered: None, auto_control: false,
+            });
+            ctx.request_repaint();
+            return;
+        }
+        if let Err(error) = invoke_after_prompt(app, ctx, "file.close", json!({"document": i}), original_active) {
+            super::alerts::report_error(app, error);
+            return;
+        }
+        if index_of(app, doc).is_some() { return; }
+    }
+}
+
 /// Park `id` behind a prompt if it would discard unsaved work. Returns whether it did.
 pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
     // A pending Perspective Crop quad asks "Crop the image before closing?" before the unsaved-changes question (#18074).
@@ -83,6 +160,9 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
         return true;
     }
     let (target, docs) = discarded(app, id, params);
+    if id == "file.close" && app.discard.is_none() && target.is_some_and(|root| ask_related(app, root)) {
+        return true;
+    }
     if docs.is_empty() {
         return false;
     }
@@ -100,6 +180,7 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
         target,
         original_active: app.session.active().map(|state| state.doc.id),
         docs,
+        following: Vec::new(),
         asked: None,
         auto: None,
         auto_answered: None,
@@ -205,7 +286,7 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
             return;
         }
     }
-    let Some(Prompt { id, mut params, target, original_active, .. }) = app.discard.take() else { return };
+    let Some(Prompt { id, mut params, target, original_active, following, .. }) = app.discard.take() else { return };
     if id == EXIT {
         app.allow_close = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -228,6 +309,8 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Err(e) = invoke_after_prompt(app, ctx, &id, params, original_active) {
         app.ui.status = e;
         app.ui.status_error = true;
+    } else if !following.is_empty() && target.is_some_and(|doc| index_of(app, doc).is_none()) {
+        close_related(app, ctx, following, original_active);
     }
 }
 

@@ -65,6 +65,22 @@ fn model(ui: &mut Ui, s: &mut Seat, i: usize) -> bool {
         s.model != before
     }
 }
+const GENERATE_HEIGHT: f32 = 33.;
+
+fn creator_form(ui: &mut Ui, height: f32, fields: impl FnOnce(&mut Ui)) {
+    // Keep the action outside the scrollable fields, even before the first layout settles.
+    let limit = (height - GENERATE_HEIGHT - ui.spacing().item_spacing.y).max(1.);
+    egui::ScrollArea::vertical().id_salt("creator-fields")
+        .min_scrolled_height(1.).max_height(limit).auto_shrink([false, true])
+        .show(ui, fields);
+}
+
+fn creator_provider(ui: &mut Ui, on: &mut bool, title: &str) -> egui::Response {
+    // Allocate directly in the wrapping row: a nested scope only sees the remaining sliver.
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+    ui.checkbox(on, title).on_hover_text(title)
+}
+
 impl Desk {
     pub(in super::super) fn panel(&mut self, app: &mut PhotocraftApp, ui: &mut Ui, id: &str) {
         self.sync(app);
@@ -140,17 +156,16 @@ impl Desk {
         ui.horizontal_wrapped(|ui| {
             for &i in &providers {
                 let mut on = self.provider_on(i);
-                ui.push_id(("creator-provider", i), |ui| {
-                    if ui.checkbox(&mut on, self.seats[i].title(i)).changed() {
-                        self.studio_providers.insert(i, on);
-                        modified = true;
-                    }
-                });
+                let title = self.seats[i].title(i);
+                if creator_provider(ui, &mut on, &title).changed() {
+                    self.studio_providers.insert(i, on);
+                    modified = true;
+                }
             }
         });
         for i in providers {
             if !self.provider_on(i) { continue; }
-            let t = self.picture(ui.ctx(), self.seats[i].role);
+            let avatar = self.account_avatar(ui.ctx(), self.avatar_index(i));
             let seat = &mut self.seats[i];
             let models = &mut self.studio_models[i];
             ui.push_id(("creator-models", i), |ui| {
@@ -158,9 +173,7 @@ impl Desk {
                     ui.set_min_width(ui.available_width());
                     let title = seat.title(i);
                     ui.horizontal(|ui| {
-                        if let Some(t) = t {
-                            ui.add(egui::Image::new((t.id(), vec2(23., 23.))).corner_radius(12.));
-                        }
+                        ui.add(egui::Image::new((avatar.id(), vec2(23., 23.))).corner_radius(12.));
                         let width = (ui.available_width() * 0.49).max(86.);
                         let label_width = (ui.available_width() - width - ui.spacing().item_spacing.x).max(1.);
                         ui.add_sized([label_width, 23.], egui::Label::new(RichText::new(&title).strong())
@@ -522,25 +535,27 @@ impl Desk {
         }
         let selected:Vec<_>=visible.into_iter().filter(|&i|self.seats[i].enabled).collect();
         let hint = match self.mode {
+            0 => crate::i18n::station("可先输入移除要求，再框选区域。留空则自动补全背景。"),
             1 => crate::i18n::station("描述想要的修改。有选区时，留空即移除选区内容并补全背景。"),
             2 => crate::i18n::station("描述想生成的画面"),
             3 => crate::i18n::station("描述向外延伸的背景"),
             4 => crate::i18n::station("生成横向排列的连续四帧分镜"),
             _ => "想了解这张图片的哪些细节？",
         };
-        if self.mode != 0 {
+        {
+            let draft = if self.mode == 0 { &mut self.remove_prompt } else { &mut self.prompt };
             // Dock layout can replay the same input in multiple sizing passes.
             // Only the live editor may mutate the draft, once per input frame.
             let frame = ui.ctx().cumulative_frame_nr();
-            if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx())
+            if app.dialog_open() || ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx())
                 || self.prompt_edit_frame == Some(frame)
             {
-                let mut preview = self.prompt.clone();
-                ui.add(egui::TextEdit::multiline(&mut preview).interactive(false)
-                    .desired_rows(3).desired_width(f32::INFINITY).hint_text(hint));
+                // Export As can trigger additional layout passes within the same frame.
+                // Reuse the live viewport without consuming the dialog's input.
+                prompt_viewport(ui, draft, 3, hint, Some(76.), false, |_, _| {});
             } else {
                 self.prompt_edit_frame = Some(frame);
-                prompt_sized(ui, &self.seats, &mut self.prompt, 3, hint, None, Some(76.));
+                prompt_sized(ui, &self.seats, draft, 3, hint, None, Some(76.));
             }
         }
         if self.mode != 2 && app.session.active().is_some() {
@@ -632,13 +647,15 @@ impl Desk {
                             self.studio_prompt.clone_from(&task.draft.prompt);
                             self.studio_history = false;
                         } else {
-                            self.prompt.clone_from(&task.draft.prompt);
+                            let field = if task.draft.mode == 0 { &mut self.remove_prompt } else { &mut self.prompt };
+                        *field = task.draft.editable_prompt().to_owned();
                             self.mode = task.draft.mode;
                         }
                     }
                     if task.can_retry() && target.is_some() && target == task.draft.target && ui.button(crate::i18n::station("恢复")).on_hover_text("载入当时的选区、参考范围与提示词").clicked()
                     {
-                        self.prompt = task.draft.prompt.clone();
+                        let field = if task.draft.mode == 0 { &mut self.remove_prompt } else { &mut self.prompt };
+                        *field = task.draft.editable_prompt().to_owned();
                         self.range = task.draft.range;
                         self.mode = task.draft.mode;
                         if let Some(mask) = task.draft.selection.clone() {
@@ -720,6 +737,7 @@ impl Desk {
         }
     }
     fn create(&mut self, app: &mut PhotocraftApp, ui: &mut Ui, h: f32) {
+        let top = ui.cursor().top();
         if self.gallery.is_empty() && !self.gallery_loaded {
             self.gallery(ui.ctx());
         }
@@ -751,16 +769,17 @@ impl Desk {
             self.accounts(ui);
             return;
         }
+        let height = (h - (ui.cursor().top() - top) - ui.spacing().item_spacing.y).max(96.);
         if ui.available_width() < 570. {
-            self.composer(app, ui);
+            self.composer(app, ui, height);
             ui.separator();
             self.results(app, ui, 500.);
         } else {
             let w = (ui.available_width() * 0.38).clamp(235., 388.);
-            let height = (h - 64.).max(230.);
+
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(vec2(w, height), Layout::top_down(Align::Min), |ui| {
-                    self.composer(app, ui);
+                    self.composer(app, ui, height);
                 });
                 ui.separator();
                 ui.allocate_ui_with_layout(vec2((ui.available_width() - 5.).max(146.), height), Layout::top_down(Align::Min), |ui| {
@@ -769,7 +788,15 @@ impl Desk {
             });
         }
     }
-    fn composer(&mut self, app: &mut PhotocraftApp, ui: &mut Ui) {
+    fn composer(&mut self, app: &mut PhotocraftApp, ui: &mut Ui, height: f32) {
+        creator_form(ui, height, |ui| self.composer_fields(app, ui));
+        if ui.add_sized([ui.available_width(), GENERATE_HEIGHT], chrome::primary(crate::i18n::station("生成"), crate::theme::Tokens::get(ui.ctx()).dark)).clicked()
+            && let Err(e) = self.submit(app, self.selected(), true)
+        {
+            self.message = e;
+        }
+    }
+    fn composer_fields(&mut self, app: &mut PhotocraftApp, ui: &mut Ui) {
         if self.provider_picker(ui) { self.persist(); }
         #[cfg(target_os = "macos")]
         let mut requested_paste = None;
@@ -812,11 +839,6 @@ impl Desk {
             self.persist();
         }
         ui.weak(crate::i18n::station("生成将按服务商标准计费"));
-        if ui.add_sized([ui.available_width(), 33.], chrome::primary(crate::i18n::station("生成"), crate::theme::Tokens::get(ui.ctx()).dark)).clicked()
-            && let Err(e) = self.submit(app, self.selected(), true)
-        {
-            self.message = e;
-        }
     }
     fn results(&mut self,app:&mut PhotocraftApp,ui:&mut Ui,h:f32) {
         let has = self.jobs.iter().any(|t| t.draft.studio_batch.is_some());
@@ -1809,9 +1831,10 @@ fn manage_prompts(ctx: &egui::Context, id: egui::Id) {
     if !done && open && !ctx.input(|i|i.key_pressed(egui::Key::Escape)) { ctx.data_mut(|d| d.insert_temp(id, library)); }
 }
 
-fn prompt_sized(ui: &mut Ui, accounts: &[Seat], text: &mut String, rows: usize, hint: &str, paste: Option<String>, height: Option<f32>) {
-    use egui::text::{CCursor, CCursorRange, CharIndex};
-    use egui::TextBuffer;
+fn prompt_viewport(
+    ui: &mut Ui, text: &mut String, rows: usize, hint: &str, height: Option<f32>,
+    interactive: bool, prepare: impl FnOnce(&mut Ui, egui::Id),
+) -> egui::text_edit::TextEditOutput {
     let measured = egui::Id::unique("station.image-tools.prompt.height");
     let height = if rows == 3 && height.is_some() {
         Some(ui.data(|d| d.get_temp::<f32>(measured)).unwrap_or(76.))
@@ -1823,6 +1846,64 @@ fn prompt_sized(ui: &mut Ui, accounts: &[Seat], text: &mut String, rows: usize, 
         } else {
             ui.scope_id().with(("session-prompt", rows))
         };
+        if interactive { prepare(ui, id); }
+        let mut edit = egui::TextEdit::multiline(text).interactive(interactive).id(id).desired_rows(rows.max(5)).desired_width(f32::INFINITY).hint_text(hint);
+        if let Some(h) = height { edit = edit.min_size(vec2(0., h)); }
+        if rows == 3 {
+            let bg = ui.visuals().text_edit_bg_color.unwrap_or(ui.visuals().extreme_bg_color);
+            edit = edit.desired_rows(1).frame(egui::Frame::NONE.fill(bg).inner_margin(5).corner_radius(3));
+        }
+        edit.show(ui) });
+    let field = viewport.inner;
+    if rows == 3 {
+        // Keep the outline on the viewport even when the text scrolls.
+        let rect = viewport.inner_rect.intersect(field.response.rect);
+        let stroke = if field.response.has_focus() {
+            ui.visuals().selection.stroke
+        } else {
+            ui.style().interact(&field.response).bg_stroke
+        };
+        ui.painter().rect_stroke(rect, 3., stroke, egui::StrokeKind::Inside);
+    }
+    if interactive && rows == 3 && height.is_some() && !ui.is_sizing_pass() {
+        let target = (field.galley.size().y + 10.).ceil().clamp(76., 164.);
+        if height != Some(target) {
+            ui.data_mut(|d| d.insert_temp(measured, target));
+            ui.ctx().request_repaint();
+        }
+    }
+    field
+}
+
+#[test]
+fn image_prompt_replay_keeps_submit_position() {
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let ctx = egui::Context::default();
+        ctx.set_theme(theme);
+        for mut draft in [String::new(), "line\n".repeat(20), "short".to_owned()] {
+            let before = draft.clone();
+            let mut baseline = 0.;
+            for (step, live) in [true, true, false, true, false].into_iter().enumerate() {
+                let mut y = 0.;
+                let mut input = egui::RawInput::default();
+                if !live { input.events.push(egui::Event::Text("85".into())); }
+                let _ = ctx.run_ui(input, |ui| {
+                    ui.set_width(280.);
+                    prompt_viewport(ui, &mut draft, 3, "Edit", Some(76.), live, |_, _| assert!(live));
+                    y = ui.button("Submit").rect.top();
+                });
+                if step == 1 { baseline = y; }
+                if step > 1 { assert_eq!(y, baseline); }
+                assert_eq!(draft, before);
+            }
+        }
+    }
+}
+
+fn prompt_sized(ui: &mut Ui, accounts: &[Seat], text: &mut String, rows: usize, hint: &str, paste: Option<String>, height: Option<f32>) {
+    use egui::text::{CCursor, CCursorRange, CharIndex};
+    use egui::TextBuffer;
+    let mut field = prompt_viewport(ui, text, rows, hint, height, true, |ui, id| {
         if rows == 3 {
             let active = id.with("active");
             if ui.data(|d| d.get_temp::<bool>(active).unwrap_or(false)) {
@@ -1845,31 +1926,7 @@ fn prompt_sized(ui: &mut Ui, accounts: &[Seat], text: &mut String, rows: usize, 
                 }
             });
         }
-        let mut edit = egui::TextEdit::multiline(text).id(id).desired_rows(rows.max(5)).desired_width(f32::INFINITY).hint_text(hint);
-        if let Some(h) = height { edit = edit.min_size(vec2(0., h)); }
-        if rows == 3 {
-            let bg = ui.visuals().text_edit_bg_color.unwrap_or(ui.visuals().extreme_bg_color);
-            edit = edit.desired_rows(1).frame(egui::Frame::NONE.fill(bg).inner_margin(5).corner_radius(3));
-        }
-        edit.show(ui) });
-    let mut field = viewport.inner;
-    if rows == 3 {
-        // Keep the outline on the viewport even when the text scrolls.
-        let rect = viewport.inner_rect.intersect(field.response.rect);
-        let stroke = if field.response.has_focus() {
-            ui.visuals().selection.stroke
-        } else {
-            ui.style().interact(&field.response).bg_stroke
-        };
-        ui.painter().rect_stroke(rect, 3., stroke, egui::StrokeKind::Inside);
-    }
-    if rows == 3 && height.is_some() && !ui.is_sizing_pass() {
-        let target = (field.galley.size().y + 10.).ceil().clamp(76., 164.);
-        if height != Some(target) {
-            ui.data_mut(|d| d.insert_temp(measured, target));
-            ui.ctx().request_repaint();
-        }
-    }
+    });
     if rows == 3 {
         let response = &field.response;
         let id = response.id;
@@ -2182,6 +2239,36 @@ fn creator_with_two_batches_and_no_document() {
         assert_eq!((desk.jobs.len(), desk.studio_reference.len()), (2, 1));
         assert!(path.is_file());
         std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn creator_first_frame_wraps_providers_and_keeps_generate_visible() {
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        for (width, height) in [(365., 620.), (250., 350.), (438., 625.)] {
+            let ctx = egui::Context::default();
+            ctx.set_theme(theme);
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(width);
+                let top = ui.cursor().top();
+                let mut last = top;
+                creator_form(ui, height, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for name in ["OpenAI", "Doubao", "Qianwen Image", "Volcano Plan", "Grok", "Gemini", "FLUX", "Tencent Hunyuan"] {
+                            let r = creator_provider(ui, &mut false, name);
+                            assert!(r.rect.height() <= ui.spacing().interact_size.y + 2.);
+                            assert!(r.rect.right() <= ui.max_rect().right() + 1.);
+                            last = r.rect.top();
+                        }
+                    });
+                    ui.add_space(1000.);
+                });
+                assert!(last > top);
+                let button = ui.add_sized([width, GENERATE_HEIGHT], egui::Button::new("Generate"));
+                assert!(button.rect.bottom() <= top + height + 1.);
+                assert!(button.rect.height() >= GENERATE_HEIGHT - 1.);
+            });
+        }
     }
 }
 

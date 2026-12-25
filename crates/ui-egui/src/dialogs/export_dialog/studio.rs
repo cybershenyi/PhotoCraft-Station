@@ -735,9 +735,6 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 open(path.parent().unwrap_or(path))
             }
             if let Some(st) = app.session.active() {
-                if ui.button("设为 300 ppi · 保留像素尺寸").clicked() {
-                    what = Some(5);
-                }
                 let count = st.doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, photocraft_doc::LayerContent::Text(_))).count();
                 ui.horizontal(|ui| {
                     ui.label("文字层数");
@@ -887,9 +884,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
     }
     if let Some(action) = what {
-        app.delivery.message = if action == 5 {
-            app.run("image.imageSize", json!({"resolution":300,"resample":"none"})).map(|_| ())
-        } else if action == 4 {
+        app.delivery.message = if action == 4 {
             app.delivery.visible = false;
             workshop::color_master(app, [0.; 9])
                 .and_then(|_| crate::panel_docking::show_panel(app, "properties", Some(true)))

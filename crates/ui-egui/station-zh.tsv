@@ -85,3 +85,41 @@
 	Bits/Pixel	位深度
 @id	export.folderNeeded	当前版本不支持将多个尺寸导出至文件夹，请逐个导出
 	Exporting several sizes at once needs a folder, which this build can't write to; export one size at a time	当前版本不支持将多个尺寸导出至文件夹，请逐个导出
+@id	sizing.imageSizeTitle	图像大小
+@id	sizing.canvasSizeTitle	画布大小
+@id	sizing.imageSize	图像大小
+@id	sizing.sizeWas	{size}（原为{old}）
+@id	sizing.dimensions	尺寸
+@id	sizing.dimensionsValue	{width}×{height}
+@id	sizing.currentSize	当前大小
+@id	sizing.newSize	新大小
+@id	sizing.width	宽度
+@id	sizing.height	高度
+@id	sizing.resolution	分辨率
+@id	sizing.widthUnit	宽度单位
+@id	sizing.heightUnit	高度单位
+@id	sizing.printResolution	设为 300 ppi · 保留像素尺寸
+@id	sizing.resolutionUnit	分辨率单位
+@id	sizing.resample	重新采样
+@id	sizing.resampleMethod	重新采样方法
+@id	sizing.scaleStyles	缩放样式
+@id	sizing.relative	相对
+@id	sizing.anchor	定位点
+@id	sizing.extension	画布扩展颜色
+@id	sizing.resampleOff	启用重新采样后才能更改像素尺寸。
+@id	sizing.tooLarge	每边须为 1 至 {max} 像素。
+@id	sizing.automatic	自动
+@id	sizing.preserveDetails	保留细节
+@id	sizing.bicubicSmoother	两次立方较平滑（放大）
+@id	sizing.bicubicSharper	两次立方较锐利（缩小）
+@id	sizing.bicubic	两次立方（平滑渐变）
+@id	sizing.nearestNeighbor	邻近（硬边缘）
+@id	sizing.bilinear	两次线性
+@id	sizing.lanczos	Lanczos（锐利）
+@id	sizing.foreground	前景色
+@id	sizing.background	背景色
+@id	sizing.white	白色
+@id	sizing.black	黑色
+@id	sizing.gray	灰色
+@id	sizing.other	其他
+@id	sizing.transparent	透明

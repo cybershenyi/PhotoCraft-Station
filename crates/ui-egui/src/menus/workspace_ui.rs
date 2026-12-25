@@ -48,8 +48,9 @@ pub struct Workspaces {
 }
 
 /// The built-in workspaces as (id, English name), in menu order (the catalog's Window › Workspace rows).
-const BUILTIN: [(&str, &str); 6] = [
+const BUILTIN: [(&str, &str); 7] = [
     ("essentials", "Essentials"),
+    ("author", "Author Recommended Layout"),
     ("photography", "Photography"),
     ("painting", "Painting"),
     ("pixelArt", "Pixel Art"),
@@ -212,6 +213,13 @@ fn restore_extras(app: &mut PhotocraftApp, id: &str) {
     });
 }
 
+fn show_author_strip(app: &mut PhotocraftApp, id: &str) {
+    #[cfg(any(target_os = "macos", windows))]
+    if id == "author" {
+        crate::export_dialog::studio::workspace::author_strip(app);
+    }
+}
+
 /// Makes workspace `id` current: its layout replaces the live one, its captured extras are restored, the dock's
 /// layout is remembered. The host's chrome flags (menu bar, rail) stay as the host has them. A built-in workspace
 /// takes the toolbar's current width in tool columns over (#13045); a saved one keeps its own.
@@ -219,12 +227,13 @@ pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
     let toolbar_steps = toolbar_steps(&app.ui.docking);
     let locked = app.workspaces.set.locked;
     app.workspaces.set.select(id, std::sync::Arc::make_mut(&mut app.ui.docking)).map_err(refused)?;
-    if let Some(steps) = toolbar_steps.filter(|_| app.workspaces.set.builtin.iter().any(|w| w.id == id)) {
+    if let Some(steps) = toolbar_steps.filter(|_| id != "author" && app.workspaces.set.builtin.iter().any(|w| w.id == id)) {
         let action = craft::behavior::dock::Action::set_column_steps(crate::panels::registry::TOOLBAR.to_owned(), steps);
         // A workspace whose toolbar is closed or not in a column keeps its own toolbar.
         let _ = std::sync::Arc::make_mut(&mut app.ui.docking).apply(action, locked, |panel: &String| crate::panels::registry::permissions(panel));
     }
     restore_extras(app, id);
+    show_author_strip(app, id);
     crate::dock::persist(app);
     store(app);
     Ok(())
@@ -297,6 +306,7 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
     if command == WorkspaceCommands::Reset {
         let current = app.workspaces.set.current.clone();
         restore_extras(app, &current);
+        show_author_strip(app, &current);
         // The options bar is host chrome rather than a dock panel, so the workspace reset does not
         // restore it with the saved docking layout.
         app.ui.panels.options_bar = true;
@@ -379,7 +389,7 @@ impl SwitcherPick {
 pub(crate) fn switcher_entries(set: &WorkspaceSet<String>) -> Vec<Entry<SwitcherPick>> {
     let row = |w: &NamedWorkspace<String>| Entry::new(SwitcherPick::Workspace(w.id.clone()), w.name.clone()).checked(set.current == w.id);
     let mut builtin: Vec<&NamedWorkspace<String>> = set.builtin.iter().collect();
-    builtin.sort_by_cached_key(|w| w.name.to_lowercase());
+    builtin.sort_by_cached_key(|w| (match w.id.as_str() { "essentials" => 0, "author" => 1, _ => 2 }, w.name.to_lowercase()));
     let mut rows: Vec<Entry<SwitcherPick>> = builtin.into_iter().map(|w| Entry::new(SwitcherPick::Workspace(w.id.clone()), crate::i18n::tr(crate::i18n::current(), &w.name).to_owned()).checked(set.current == w.id)).collect();
     if !set.saved.is_empty() {
         rows.push(Entry::separator());

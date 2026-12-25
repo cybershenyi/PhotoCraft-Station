@@ -389,16 +389,20 @@ impl<'a> Para<'a> {
         for ri in self.si0..self.si_end {
             self.push_run_piece(&mut b, ri);
         }
-        if !env.vertical && self.ps.mixed_gap>0 {
+        if !env.vertical && (self.ps.mixed_gap>0 || self.ps.punctuation_compression>0) {
             let han=|c:char|matches!(c as u32,0x3400..=0x4dbf|0x4e00..=0x9fff|0x20000..=0x323af);
             let mut chars=self.ptext.char_indices().peekable();
             let mut ri=self.si0;
             while let Some((i,c))=chars.next(){
                 let Some(&(j,next))=chars.peek() else{break};
-                if (han(c)&&next.is_ascii_alphanumeric()) || (c.is_ascii_alphanumeric()&&han(next)){
+                let mixed = (han(c)&&next.is_ascii_alphanumeric()) || (c.is_ascii_alphanumeric()&&han(next));
+                let adjustment = if mixed { f32::from(self.ps.mixed_gap)/100.0 } else {
+                    -super::cjk_lines::compression(c, next, self.ps.punctuation_compression)
+                };
+                if adjustment != 0. {
                     while ri+1<self.si_end && self.to_ptext(env.run_starts[ri+1])<=i{ri+=1;}
                     let st=&env.styles[ri];
-                    let spacing=(st.tracking/1000.0+f32::from(self.ps.mixed_gap)/100.0)*st.size_pt*env.k;
+                    let spacing=(st.tracking/1000.0+adjustment)*st.size_pt*env.k;
                     b.push(StyleProperty::LetterSpacing(spacing),i..j);
                 }
             }
@@ -460,7 +464,13 @@ impl<'a> Para<'a> {
             layout.set_text_indent(self.first_indent / self.break_scale, parley::IndentOptions::default());
         }
         let Some(a) = &env.area else {
-            layout.break_all_lines(self.avail.map(|a| a / self.break_scale));
+            let width = self.avail.map(|a| a / self.break_scale);
+            layout.break_all_lines(width);
+            if !env.vertical && (self.ps.kinsoku != 0 || self.ps.hanging_punctuation != 0)
+                && let Some(width) = width
+            {
+                super::cjk_lines::adjust(layout, &self.ptext, &self.ps, width, self.first_indent / self.break_scale);
+            }
             return (Vec::new(), false);
         };
         // Plan every row with the paragraph's real line metrics (its tallest font and

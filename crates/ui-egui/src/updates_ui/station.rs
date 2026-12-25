@@ -143,18 +143,19 @@ impl Updates {
     fn received(&mut self, result: Result<Vec<Release>, ()>, version: &str) {
         self.queue.clear();
         let manual = std::mem::take(&mut self.manual);
-        let Some(local) = number(version) else { return };
-        let mut releases = result.unwrap_or_default().into_iter().filter(|r| !r.draft && number(&r.tag_name).is_some()).collect::<Vec<_>>();
+        let nightly = version.split_once("-nightly.").map(|(base, _)| base);
+        let Some(local) = number(nightly.unwrap_or(version)) else { return };
+        let mut releases = result.unwrap_or_default().into_iter().filter(|r| !r.draft && !r.prerelease && number(&r.tag_name).is_some()).collect::<Vec<_>>();
         releases.sort_by_key(|r| number(&r.tag_name));
-        let cached = self.history.announced.as_ref();
-        if !self.history.seen.iter().any(|v| number(v) == Some(local.clone()))
+        let cached = self.history.announced.as_ref().filter(|r| !r.draft && !r.prerelease);
+        if nightly.is_none() && !self.history.seen.iter().any(|v| number(v) == Some(local.clone()))
             && let Some(current) = releases.iter().chain(cached).find(|r| number(&r.tag_name).as_ref() == Some(&local))
             && current.body.as_ref().is_some_and(|b| !b.trim().is_empty())
         {
             self.queue.push_back(Notice::Installed(current.clone()));
         }
-        match releases.into_iter().rev().find(|r| !r.prerelease) {
-            Some(latest) if number(&latest.tag_name).is_some_and(|v| v > local) => {
+        match releases.pop() {
+            Some(latest) if number(&latest.tag_name).is_some_and(|v| v > local || (nightly.is_some() && v == local)) => {
                 if manual || cached.is_none_or(|r| number(&r.tag_name) != number(&latest.tag_name)) {
                     self.queue.push_back(Notice::Available(latest));
                 }
@@ -299,6 +300,20 @@ mod tests {
         u.received(Ok(vec![next]), "0.24.6.4.010");
         assert!(u.queue.is_empty());
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn nightly_is_manual_download_only() {
+        for manual in [false, true] {
+            let mut u = Updates { manual, ..Default::default() };
+            let mut next = release("studio-v0.24.6.9");
+            next.prerelease = true;
+            u.received(Ok(vec![release("studio-v0.24.6.9-nightly.20261226"), next, release("v0.24.6.7")]), "0.24.6.8");
+            assert!(!u.queue.iter().any(|n| matches!(n, Notice::Available(_) | Notice::Installed(_))));
+        }
+        let mut u = Updates::default();
+        u.received(Ok(vec![release("studio-v0.24.6.9")]), "0.24.6.9-nightly.20261226");
+        assert!(matches!(u.queue.front(), Some(Notice::Available(_))));
     }
 
     #[test]

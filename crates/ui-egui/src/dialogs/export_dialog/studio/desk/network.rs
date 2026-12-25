@@ -375,6 +375,8 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
     };
     let request = agent().post(url).header("Content-Type", mime);
     let request = if base==GEMINI{request.header("x-goog-api-key",key.trim())}else if base==BFL{request.header("x-key",key.trim())}else if key.trim().is_empty() { request } else { request.header("Authorization", format!("Bearer {}", key.trim())) };
+    let submitted = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let started = Instant::now();
     let mut response = request.config().http_status_as_error(false).build().send(data.as_slice()).map_err(error)?;
     drop(data);
     let status = response.status().as_u16();
@@ -396,7 +398,8 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
     }
     let data = response.body_mut().with_config().limit(LIMIT).read_to_vec().map_err(error)?;
     let v: Value = serde_json::from_slice(&data).map_err(|_| "回复格式错误")?;
-    let usage = v["usageMetadata"]["totalTokenCount"].as_u64().or_else(||v["usage"]["total_tokens"].as_u64()).or_else(|| v["usage"]["output_tokens"].as_u64());
+    let tokens = receipt::Tokens::read(&v);
+    let usage = tokens.total;
     if describe || !seat.image {
         let text = v["choices"][0]["message"]["content"].as_str().ok_or("缺少文本")?.chars().take(24000).collect();
         return Ok(Reply { images: vec![], text, usage, dimensions: None, cost: None });
@@ -410,6 +413,7 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
     let items = normalized.as_ref().or_else(||v["data"].as_array()).or_else(||v["choices"][0]["message"]["images"].as_array()).or_else(|| v["output"]["choices"][0]["message"]["content"].as_array()).ok_or("服务未返回图像")?;
     let mut images = Vec::new();
     let mut sizes = Vec::new();
+    let mut returned_bytes = Vec::new();
     for (n, item) in items
         .iter()
         .filter(|p| p.get("image_url").is_some() || p.get("image").is_some() || p.get("url").is_some() || p.get("b64_json").is_some())
@@ -420,6 +424,7 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
         let dims=image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().map_err(|_|"图像格式错误")?.into_dimensions().map_err(|_|"图像尺寸无效")?;
         if dims.0==0 || dims.1==0 || u64::from(dims.0)*u64::from(dims.1)>36_000_000 {return Err("返回图像尺寸超限".into());}
         sizes.push(dims);
+        returned_bytes.push(bytes.len());
         if let Some(geometry) = &frame {
             let pic = image::load_from_memory(&bytes).map_err(|_|"无法读取返图")?.to_rgba8();
             bytes = pixels::png(&geometry.restore(&pic)?)?;
@@ -430,7 +435,24 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
         return Err("服务未返回可用图像".into());
     }
     let dimensions = Some(output_dimensions(requested.as_deref(), &sizes));
-    Ok(Reply { images, text: String::new(), usage, dimensions, cost: price::estimate(seat, &v, inputs, &sizes) })
+    let seconds = started.elapsed().as_secs_f32();
+    let cost = price::estimate(seat, &v, inputs, &sizes);
+    let mut sent: Vec<_> = inputs.iter().map(|bytes| {
+        image::ImageReader::new(std::io::Cursor::new(bytes.as_slice())).with_guessed_format().ok()?.into_dimensions().ok()
+    }).collect();
+    if let (Some(first), Some(geometry)) = (sent.first_mut(), &frame) {
+        *first = Some(geometry.size);
+    }
+    for ((path, &returned), bytes) in images.iter().zip(&sizes).zip(returned_bytes) {
+        let info = receipt::Receipt {
+            submitted: submitted.clone(), seconds, model: seat.model.clone(), inputs: sent.clone(),
+            requested: requested.clone(), returned, bytes, count: images.len(), tokens, cost: cost.clone(),
+        };
+        if let Err(error) = info.save(path) {
+            log::warn!("Could not save generation details: {error}");
+        }
+    }
+    Ok(Reply { images, text: String::new(), usage, dimensions, cost })
 }
 
 #[cfg(test)]

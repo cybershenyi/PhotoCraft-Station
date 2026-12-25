@@ -130,6 +130,9 @@ fn perturbed_para() -> ParagraphStyle {
         direction: TextDirection::Rtl,
         hyphenate: true,
         mixed_gap: 100,
+        kinsoku: 2,
+        punctuation_compression: 2,
+        hanging_punctuation: 2,
         auto_height: true,
         style_sheet: None,
     }

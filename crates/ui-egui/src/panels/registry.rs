@@ -454,13 +454,25 @@ fn legacy_group(key: &str) -> Group<String> {
 /// end dock of two columns (from the window edge inward: the expanded groups, then the column of icons Photoshop keeps
 /// beside the canvas), and each floating panel in its own window. The built-in workspaces close what they do not show,
 /// so every closed panel keeps the place it comes back to.
-fn full_layout(essentials: bool) -> Layout<String> {
-    let toolbar = Column::new(vec![Group::new(vec![TOOLBAR.to_owned()], 0)]).with_steps(1);
+fn full_layout(name: &str) -> Layout<String> {
+    let essentials = name == "Essentials";
+    let author = name == "Author Recommended Layout";
+    let toolbar = Column::new(vec![Group::new(vec![TOOLBAR.to_owned()], 0)]).with_steps(if author { 2 } else { 1 });
     let expanded = Column::new(EXPANDED_GROUPS.iter().map(|key| legacy_group(key)).collect());
     let icons =
         Column::new(LEGACY_GROUPS.iter().map(|(key, _)| *key).filter(|key| !EXPANDED_GROUPS.contains(key)).map(legacy_group).collect()).with_iconic(true);
     #[cfg(any(target_os = "macos", windows))]
-    let (expanded, icons) = if essentials {
+    let (expanded, icons) = if author {
+        // The dock lists columns from the outer edge toward the canvas.
+        let tabs = |names: &[&str]| Group::new(names.iter().map(|s| s.to_string()).collect(), 0);
+        let mut image = tabs(&["studioImage"]);
+        image.height = Some(694.);
+        let mut type_tools = tabs(&["character", "paragraph", "color"]);
+        type_tools.height = Some(358.);
+        (Column::new(vec![image, tabs(&["properties", "actions"]), tabs(&["history", "layerComps"])]).with_width(313.),
+         Column::new(vec![type_tools, legacy_group("layers"), tabs(&["swatches", "gradients", "patterns", "adjustments"]),
+             legacy_group("navigator"), legacy_group("brushes")]).with_width(300.))
+    } else if essentials {
         let tabs = |names: &[&str], active| Group::new(names.iter().map(|s| s.to_string()).collect(), active);
         (Column::new(vec![tabs(&["character","paragraph","color","properties"],3), legacy_group("layers"),
             tabs(&["swatches","gradients","patterns","adjustments"],0)]),
@@ -474,7 +486,7 @@ fn full_layout(essentials: bool) -> Layout<String> {
         Axis::X,
         SplitSize::FixedFirst(152.),
         Node::tabs(vec!["studioStrip".to_owned()], 0),
-        if essentials {canvas} else {Node::split(Axis::X, SplitSize::FixedSecond(283.), canvas, Node::tabs(vec!["studioImage".to_owned()], 0))},
+        if essentials || author {canvas} else {Node::split(Axis::X, SplitSize::FixedSecond(283.), canvas, Node::tabs(vec!["studioImage".to_owned()], 0))},
     );
     let beside = Node::split(Axis::X, SplitSize::Ratio(0.8), canvas, Node::dock(DockEdge::End, vec![expanded, icons]));
     let root = Node::split(Axis::X, SplitSize::FixedFirst(TOOLBAR_DOCK_WIDTH), Node::dock(DockEdge::Start, vec![toolbar]), beside);
@@ -507,6 +519,10 @@ fn preset_panels(name: &str) -> Vec<&'static str> {
         LEGACY_GROUPS.iter().filter(|(key, _)| groups.contains(key)).flat_map(|(_, panels)| panels.iter().copied()).filter(|panel| *panel != "brushSettings"),
     );
     #[cfg(any(target_os = "macos", windows))]
+    if name == "Author Recommended Layout" {
+        return vec![TOOLBAR, "character", "paragraph", "color", "layers", "channels", "paths", "studioImage", "properties", "actions"];
+    }
+    #[cfg(any(target_os = "macos", windows))]
     if name == "Essentials" {
         return vec![TOOLBAR,"character","paragraph","color","properties","layers","channels","paths","history","actions","studioImage"];
     }
@@ -521,11 +537,11 @@ fn preset_panels(name: &str) -> Vec<&'static str> {
 pub(crate) fn preset(name: &str) -> Workspace<String> {
     let shown = preset_panels(name);
     let closes = PANELS.iter().map(|panel| panel.id).filter(|id| !shown.contains(id)).map(|id| Action::close(id.to_owned()));
-    let mut workspace = Workspace::new(full_layout(name == "Essentials"));
+    let mut workspace = Workspace::new(full_layout(name));
     // The built-in layout holds every registered panel once and each of them may close, so a refusal does not arise; the
     // full layout with every panel shown is the fallback.
     if workspace.apply_all(closes, false, |panel: &String| permissions(panel)).is_err() {
-        workspace = Workspace::new(full_layout(name == "Essentials"));
+        workspace = Workspace::new(full_layout(name));
     }
     workspace
 }

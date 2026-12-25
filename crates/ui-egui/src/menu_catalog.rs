@@ -782,6 +782,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Window", "Arrange"], "---", None, "---"),
     (&["Window", "Arrange"], "New Window", None, "window.arrange.newWindowForDocument"),
     (&["Window", "Workspace"], "Essentials", None, "window.workspace.essentials"),
+    (&["Window", "Workspace"], "Author Recommended Layout", None, "window.workspace.author"),
     (&["Window", "Workspace"], "Photography", None, "window.workspace.photography"),
     (&["Window", "Workspace"], "Painting", None, "window.workspace.painting"),
     (&["Window", "Workspace"], "Pixel Art", None, "window.workspace.pixelArt"),

@@ -39,6 +39,15 @@ pub(super) struct Task {
     pub thumbnail: Option<TextureHandle>,
     pub submitted: String,
 }
+impl Draft {
+    pub(super) fn editable_prompt(&self) -> &str {
+        if self.mode == 0 {
+            self.prompt.strip_prefix("移除选区内的主体，保留其他区域。补充要求：").unwrap_or("")
+        } else {
+            &self.prompt
+        }
+    }
+}
 impl Task {
     pub(super) fn in_history(&self, studio: bool, inline: bool, document: Option<u64>) -> bool {
         self.draft.studio_batch.is_some() == studio
@@ -179,8 +188,9 @@ impl Desk {
         let mut mask = None;
         let mut selection = None;
         let mut area = None;
-        let text = if create { &self.studio_prompt } else { &self.prompt }.trim();
+        let text = if create { &self.studio_prompt } else if mode == 0 { &self.remove_prompt } else { &self.prompt }.trim();
         let prompt = match mode {
+            0 if !text.is_empty() => format!("移除选区内的主体，保留其他区域。补充要求：{text}"),
             0 => "移除选区内的主体，依据环境自然补全背景，保留其他区域。".to_owned(),
             1 if text.is_empty() && st.is_some_and(|v| v.doc.selection.is_some()) => "移除选区内容，补全背景。".to_owned(),
             3 if preserve.is_some() => {

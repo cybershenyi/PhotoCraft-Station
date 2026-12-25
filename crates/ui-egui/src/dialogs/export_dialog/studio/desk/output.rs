@@ -6,14 +6,18 @@ fn details(path: &Path) -> Option<String> {
     let reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
     let kind = reader.format()?.extensions_str().first()?.to_uppercase();
     let (w, h) = reader.into_dimensions().ok()?;
-    let size = if bytes >= 1_000_000 {
+    let size = file_size(bytes);
+    Some(format!("{w} × {h} px  ·  {kind}  ·  {size}"))
+}
+
+pub(super) fn file_size(bytes: u64) -> String {
+    if bytes >= 1_000_000 {
         format!("{:.2} MB", bytes as f64 / 1e6)
     } else if bytes >= 1000 {
         format!("{:.1} KB", bytes as f64 / 1e3)
     } else {
         format!("{bytes} B")
-    };
-    Some(format!("{w} × {h} px  ·  {kind}  ·  {size}"))
+    }
 }
 
 fn beside(source: &Path, dir: &Path, name: &str) -> Result<PathBuf, String> {
@@ -43,7 +47,12 @@ fn beside(source: &Path, dir: &Path, name: &str) -> Result<PathBuf, String> {
 
 pub(super) fn actions(ui: &mut Ui, source: &Path, tasks: &[Task], cache: &mut Option<(PathBuf, String)>, notice: &mut String, extra: impl FnOnce(&mut Ui)) {
     if cache.as_ref().is_none_or(|(p, _)| p != source) {
-        *cache = Some((source.to_owned(), details(source).unwrap_or_else(|| "图像信息不可用".into())));
+        let mut info = details(source).unwrap_or_else(|| "图像信息不可用".into());
+        if let Some(receipt) = receipt::Receipt::load(source) {
+            let zh = crate::i18n::current().code().starts_with("zh");
+            info = format!("{}\n{} {info}", receipt.describe(zh), if zh { "本地文件" } else { "Local file" });
+        }
+        *cache = Some((source.to_owned(), info));
         notice.clear();
     }
     if let Some((_, info)) = cache {

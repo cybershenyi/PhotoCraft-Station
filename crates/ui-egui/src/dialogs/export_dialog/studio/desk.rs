@@ -18,6 +18,7 @@ mod gpt;
 mod network;
 mod panels;
 mod output;
+mod receipt;
 mod sizes;
 mod prompt;
 use area::{Area, Range};
@@ -196,6 +197,7 @@ pub(super) struct Desk {
     zoom: Option<PreviewImage>,
     mode: usize,
     prompt: String,
+    remove_prompt: String,
     prompt_edit_frame: Option<u64>,
     studio_prompt: String,
     studio_models: Vec<Vec<String>>,

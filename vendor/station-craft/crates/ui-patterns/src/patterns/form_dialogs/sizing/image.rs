@@ -210,6 +210,11 @@ impl<'a> ImageSize<'a> {
                 kit.refusal(ui, now);
                 kit.sides(ui, &mut state.size);
                 kit.resolution(ui, &mut state.size);
+                if crate::contract::clicked(&crate::buttons::Button::new(words.print_resolution.clone()).id_salt("print-300").show(ui)) {
+                    state.size.resampling(false);
+                    state.size.set_resolution_unit(UnitKind::PixelsPerInch);
+                    state.size.set_resolution(300.0);
+                }
 
                 if !ui.is_sizing_pass() && overlay::drawing_top_modal(ui.ctx()) {
                     let owner = ui.scope_id().with("resample-keys");

@@ -575,6 +575,18 @@ pub(super) fn ellipsize(ui:&Ui,name:&str,width:f32)->String {
     }
     "…".into()
 }
+pub(crate) fn author_strip(app: &mut PhotocraftApp) {
+    initialize(app);
+    let w = &mut app.delivery.workspace;
+    w.rail = true;
+    w.bottom = false;
+    w.right = false;
+    w.large = false;
+    w.columns = false;
+    w.width = 152.;
+    w.persist();
+}
+
 pub(crate) fn fixed_canvas(app:&mut PhotocraftApp, ui:&mut Ui) {
     initialize(app);
     let mut canvas = ui.available_rect_before_wrap();

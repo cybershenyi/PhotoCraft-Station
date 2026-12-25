@@ -156,32 +156,33 @@ impl Desk {
         self.switch_account(i);
     }
 
+    const ACCOUNT_ICONS: [&'static [u8]; 8] = [
+        include_bytes!("openai.webp"),
+        include_bytes!("seed.webp"),
+        include_bytes!("qwen.webp"),
+        include_bytes!("relay.webp"),
+        include_bytes!("grok.webp"),
+        include_bytes!("gemini.webp"),
+        include_bytes!("flux.webp"),
+        include_bytes!("hunyuan.webp"),
+    ];
+
+    pub(super) fn avatar_index(&self, i: usize) -> usize {
+        let count = Self::ACCOUNT_ICONS.len();
+        self.seats[i].avatar.filter(|&v| v < count).unwrap_or(if i < count { i } else { 3 })
+    }
+
+    pub(super) fn account_avatar(&mut self, ctx: &egui::Context, index: usize) -> TextureHandle {
+        self.textures.entry(100 + index).or_insert_with(|| {
+            let img = image::load_from_memory(Self::ACCOUNT_ICONS[index]).unwrap_or_default()
+                .resize_to_fill(100, 100, image::imageops::FilterType::Lanczos3).to_rgba8();
+            pixels::texture(ctx, "account-avatar", &img)
+        }).clone()
+    }
+
     pub(super) fn accounts(&mut self, ui: &mut Ui) {
         self.load();
-        let icons: [&[u8]; 8] = [
-            include_bytes!("openai.webp"),
-            include_bytes!("seed.webp"),
-            include_bytes!("qwen.webp"),
-            include_bytes!("relay.webp"),
-            include_bytes!("grok.webp"),
-            include_bytes!("gemini.webp"),
-            include_bytes!("flux.webp"),
-            include_bytes!("hunyuan.webp"),
-        ];
-        let textures: Vec<_> = icons
-            .iter()
-            .enumerate()
-            .map(|(j, bytes)| {
-                self.textures
-                    .entry(100 + j)
-                    .or_insert_with(|| {
-                        let img = image::load_from_memory(bytes).unwrap_or_default().resize_to_fill(100, 100, image::imageops::FilterType::Lanczos3).to_rgba8();
-                        pixels::texture(ui.ctx(), "account-avatar", &img)
-                    })
-                    .clone()
-            })
-            .collect();
-        let avatar_for = |i: usize| self.seats[i].avatar.filter(|&v| v < 8).unwrap_or(if i < 8 { i } else { 3 });
+        let textures: Vec<_> = (0..Self::ACCOUNT_ICONS.len()).map(|j| self.account_avatar(ui.ctx(), j)).collect();
         let mut pick = None;
         let mut add = false;
         let ids=self.tabs();
@@ -190,14 +191,10 @@ impl Desk {
             ui.spacing_mut().button_padding = vec2(7., 5.);
             for (pos,&i) in ids.iter().enumerate() {
                 let seat=&self.seats[i];
-                let image = egui::Image::new((textures[avatar_for(i)].id(), vec2(25., 25.))).corner_radius(13.);
-                let custom = !seat.base.is_empty() && !seat.plan() && seat.base != Seat::preset(i).base && matches!(i,0..=2|4..=7);
+                let image = egui::Image::new((textures[self.avatar_index(i)].id(), vec2(25., 25.))).corner_radius(13.);
                 let mut label = seat.title(i);
                 if label.chars().count() > 16 {
                     label = format!("{}…", label.chars().take(15).collect::<String>());
-                }
-                if custom {
-                    label = format!("自定义 · {label}");
                 }
                 // Let the row wrap whole tabs, even when only a few pixels remain.
                 let r = ui.add(
@@ -276,7 +273,7 @@ impl Desk {
     }
     fn credentials(&mut self, ui: &mut Ui, textures: &[TextureHandle]) {
         let i = self.index;
-        let avatar = self.seats[i].avatar.filter(|&v| v < 8).unwrap_or(if i < 8 { i } else { 3 });
+        let avatar = self.avatar_index(i);
         let tex = &textures[avatar];
         let s = &mut self.seats[i];
         ui.horizontal_wrapped(|ui| {
@@ -499,10 +496,12 @@ impl Desk {
                 }
             });
         });
-        let test = ui
-            .add_enabled(self.models_rx.is_none() && s.valid() && !matches!(s.base.trim_end_matches('/'), QWEN_PLAN|BFL|HY), Button::new(crate::i18n::station("连通性测试")))
-            .on_hover_text("检查接口，不发起付费生图")
-            .clicked();
+        let enabled = self.models_rx.is_none() && s.valid() && !matches!(s.base.trim_end_matches('/'), QWEN_PLAN|BFL|HY);
+        let test = ui.horizontal(|ui| {
+            ui.add_enabled(enabled, Button::new(crate::i18n::station("连通性测试")))
+                .on_hover_text("检查接口，不发起付费生图")
+                .clicked()
+        }).inner;
         if test {
             self.query_models(true);
         }

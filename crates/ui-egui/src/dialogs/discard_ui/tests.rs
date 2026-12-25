@@ -936,3 +936,12 @@ fn close_all_qualifies_the_live_origin_after_prompting_another_tab() {
         }
     }
 }
+
+#[test]
+fn related_close_orders_children_before_parents_without_duplicates() {
+    let (a, b, c, d) = (DocId(1), DocId(2), DocId(3), DocId(4));
+    let links = [(b, c), (a, b), (a, b), (d, DocId(5))];
+    assert_eq!(close_stack(a, &links), vec![a, b, c]);
+    assert_eq!(close_stack(b, &links), vec![b, c]);
+    assert_eq!(close_stack(c, &links), vec![c]);
+}

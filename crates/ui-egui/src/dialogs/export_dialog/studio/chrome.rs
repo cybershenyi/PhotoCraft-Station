@@ -150,7 +150,30 @@ pub(crate) fn appearance(host: &'static str, preferred: &str, display: &str, cur
         ui.spacing_mut().button_padding = vec2(5., 2.);
         ui.spacing_mut().interact_size.y = 24.;
         ui.spacing_mut().item_spacing.x = 5.;
-        let scale = ui.button(zoom).on_hover_text(if en { "UI scale" } else { crate::i18n::station("界面缩放") });
+        let caption = match lang {
+            "zh-hans" => "简中",
+            "zh-hant" => "繁中",
+            "en" => "EN",
+            _ => crate::i18n::current().name(),
+        };
+        // The two hosts can coexist. Anchor each menu inward from its own button.
+        let popup = language_popup(host);
+        let draw_scale = |ui: &mut Ui| ui.button(zoom).on_hover_text(if en { "UI scale" } else { crate::i18n::station("界面缩放") });
+        let draw_theme = |ui: &mut Ui| ui.button((theme_icon(), if en { "Theme" } else { crate::i18n::station("主题") }));
+        let draw_language = |ui: &mut Ui| ui.add(Button::new(language_caption(lang, caption)).selected(egui::Popup::is_id_open(ui.ctx(), popup)))
+            .on_hover_text(crate::i18n::station("主界面语言"));
+        // Preserve the visual order when the welcome header starts at the right edge.
+        let (scale, theme_button, button) = if ui.layout().main_dir == egui::Direction::RightToLeft {
+            let language = draw_language(ui);
+            ui.add_space(8.);
+            let switch = draw_theme(ui);
+            (draw_scale(ui), switch, language)
+        } else {
+            let scale = draw_scale(ui);
+            let switch = draw_theme(ui);
+            ui.add_space(8.);
+            (scale, switch, draw_language(ui))
+        };
         egui::Popup::menu(&scale).id(egui::Id::unique(("station-scale", host)))
             .align(egui::emath::RectAlign::BOTTOM_END).show(|ui| {
             ui.strong(if en { "UI scale" } else { crate::i18n::station("界面缩放") });
@@ -161,7 +184,6 @@ pub(crate) fn appearance(host: &'static str, preferred: &str, display: &str, cur
                 }
             }
         });
-        let theme_button = ui.button((theme_icon(), if en { "Theme" } else { crate::i18n::station("主题") }));
         egui::Popup::menu(&theme_button).id(egui::Id::unique(("station-theme", host)))
             .align(egui::emath::RectAlign::BOTTOM_END).show(|ui| {
             for (name, choice) in [
@@ -181,17 +203,6 @@ pub(crate) fn appearance(host: &'static str, preferred: &str, display: &str, cur
                 }
             }
         });
-        ui.add_space(8.);
-        let caption = match lang {
-            "zh-hans" => "简中",
-            "zh-hant" => "繁中",
-            "en" => "EN",
-            _ => crate::i18n::current().name(),
-        };
-        // The two hosts can coexist. Anchor each menu inward from its own button.
-        let popup = language_popup(host);
-        let button = ui.add(Button::new(language_caption(lang, caption)).selected(egui::Popup::is_id_open(ui.ctx(), popup)))
-            .on_hover_text(crate::i18n::station("主界面语言"));
         egui::Popup::menu(&button)
             .id(popup)
             .align(egui::emath::RectAlign::BOTTOM_END)
@@ -503,27 +514,21 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
             back = r.clicked();
         }
         let room = (ui.available_width() - inset).max(1.);
-        let gap = (room - d.home.controls_width - 1.).max(0.);
-        let start = ui.cursor().min + vec2(if d.home.controls_width > 0. {gap} else {0.}, 0.);
-        let bounds = egui::Rect::from_min_size(start, vec2(room, 28.));
-        let controls = ui.scope_builder(egui::UiBuilder::new().max_rect(bounds)
-            .layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true)), |ui| {
-            if ui.button(crate::i18n::station("快捷键")).clicked() {
-                command = Some("edit.keyboardShortcuts");
-            }
-            if ui.button(crate::i18n::station("面板布局")).clicked() { d.manage = true; }
+        // Anchor appearance first. Only the controls to its left may wrap as disk stats arrive.
+        let bounds = egui::Rect::from_min_size(ui.cursor().min, vec2(room, 28.));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(bounds)
+            .layout(egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true)), |ui| {
+            appearance_change = appearance("home", &app.session.prefs().interface.language, scale, &theme, ui);
+            ui.separator();
+            d.home.scratch.show(ui);
             if ui.button(crate::i18n::station("暂存盘")).clicked() {
                 command = Some("edit.preferences.scratchDisks");
             }
-            d.home.scratch.show(ui);
-            ui.separator();
-            appearance_change = appearance("home", &app.session.prefs().interface.language, scale, &theme, ui);
+            if ui.button(crate::i18n::station("面板布局")).clicked() { d.manage = true; }
+            if ui.button(crate::i18n::station("快捷键")).clicked() {
+                command = Some("edit.keyboardShortcuts");
+            }
         });
-        let actual = controls.response.rect.width();
-        if (actual - d.home.controls_width).abs() > 0.5 {
-            d.home.controls_width = actual;
-            ui.ctx().request_discard("align welcome controls");
-        }
     });
     egui::ScrollArea::vertical().id_salt("studio-welcome").show(ui, |ui| {
         ui.add_space(top);
@@ -545,7 +550,7 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
                     ui.add_space(10.);
                     let intro = ui.vertical(|ui| {
                         ui.label(RichText::new(crate::i18n::station("PhotoCraft Station 图像编辑器")).font(crate::theme::semibold(30.)).strong());
-                        ui.label(crate::i18n::station("开源桌面修图工具 · 用图层、蒙版和文字编辑 PSD，借助 AI 修图并批量交付成片。"));
+                        ui.label(crate::i18n::station("开源桌面修图工具"));
                         ui.horizontal_wrapped(|ui| {
                             ui.weak(crate::i18n::station("基于"));
                             ui.hyperlink_to("PhotoCraft", "https://github.com/storytold/photocraft");
@@ -684,7 +689,12 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
                             if item.clicked(){
                                 recent_action=Some(craft::ui::shell::StartAction::OpenRecent(path.to_owned()));
                             }
-                        }}else if let Some(action)=d.home.grid(ui,&files,folder){recent_action=Some(action);}
+                        }} else {
+                            let fill = thumbnail_fill(colors.canvas, colors.dark);
+                            if let Some(action) = d.home.grid(ui, &files, folder, fill) {
+                                recent_action = Some(action);
+                            }
+                        }
                     });
                 });
             });
@@ -791,9 +801,9 @@ impl ScratchMeter {
         if let Some((available, total)) = self.space {
             let used = total.saturating_sub(available) as f32 / total as f32;
             let color = if used >= 0.9 { ui.visuals().warn_fg_color } else { ui.visuals().hyperlink_color };
+            ui.label(format!("{} {}", crate::i18n::station("可用"), amount(available)));
             ui.add(egui::ProgressBar::new(used).desired_width(90.).desired_height(8.).fill(color))
                 .on_hover_text(format!("{}\n{} {:.0}%", dir.display(), crate::i18n::station("磁盘已用"), used * 100.));
-            ui.label(format!("{} {}", crate::i18n::station("可用"), amount(available)));
         } else {
             ui.weak(crate::i18n::station(if self.pending.is_some() { "读取中…" } else { "容量未知" })).on_hover_text(dir.display().to_string());
         }
@@ -805,14 +815,17 @@ pub(super) struct Home {
     history_open: bool,
 
     thumb: f32,
-    controls_width: f32,
     scratch: ScratchMeter,
     logo: Option<egui::TextureHandle>,
     files: HashMap<String, Option<egui::TextureHandle>>,
     pending: Option<(String, std::sync::mpsc::Receiver<Option<egui::ColorImage>>)>,
 }
+fn thumbnail_fill(canvas: Color32, dark: bool) -> Color32 {
+    if dark { canvas.lerp_to_gamma(Color32::BLACK, 0.28) } else { Color32::TRANSPARENT }
+}
+
 impl Home {
-    fn grid(&mut self, ui: &mut Ui, paths: &[String], folder: bool) -> Option<craft::ui::shell::StartAction> {
+    fn grid(&mut self, ui: &mut Ui, paths: &[String], folder: bool, fill: Color32) -> Option<craft::ui::shell::StartAction> {
         use craft::ui::shell::StartAction;
         self.files.retain(|k, _| paths.contains(k));
         if let Some((path, rx)) = &self.pending {
@@ -852,7 +865,7 @@ impl Home {
                     let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
                     pin_item(&r,&file,false);
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title.as_ref()));
-                    let bg = if r.hovered() || r.has_focus() { ui.visuals().selection.bg_fill } else { ui.visuals().extreme_bg_color };
+                    let bg = if r.hovered() || r.has_focus() { ui.visuals().selection.bg_fill } else { fill };
                     ui.painter().rect_filled(rect, 6., bg);
                     if let Some(Some(tex)) = self.files.get(path) {
                         let v = tex.size_vec2();

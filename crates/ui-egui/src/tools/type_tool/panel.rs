@@ -197,19 +197,51 @@ fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     // PhotoCraft's layout does not hyphenate (#6710): the check box stays hidden.
     let out = ParagraphControls::new(tl!("Paragraph"), &shown).unit(unit).point_text(values::point_text(app)).vertical(vertical).hyphenate(false).show(ui);
     values::apply_paragraph_events(app, &out.edits);
-    if let Some(layer) = app.session.active().and_then(|st| st.doc.layer(st.active_layer?))
-        && let photocraft_doc::LayerContent::Text(t) = &layer.content
-    {
-        let mut gap = t.paragraphs.first().map_or(0, |p| p.style.mixed_gap);
-        let prefix = if ui.ctx().fonts_mut(|fonts| fonts.has_glyphs(&egui::FontId::proportional(12.), "中西文间距")) {
-            "中西文间距  "
-        } else {
-            "CJK spacing  "
-        };
-        if ui.add(egui::DragValue::new(&mut gap).range(0..=100).prefix(prefix).suffix("%")).changed() {
-            let _ = app.run("type.setStyle", serde_json::json!({"mixedGap":gap}));
-        }
-    }
+    let (_, paras) = values::target_styles(app);
+    let zh = crate::i18n::current().code().starts_with("zh");
+    let first = paras.first().cloned().unwrap_or_default();
+    ui.separator();
+    ui.add_enabled_ui(target(app).is_some() && !vertical, |ui| {
+        let width = (ui.available_width() - if zh { 94. } else { 148. }).clamp(85., 185.);
+        egui::Grid::new(ui.id().with("asian_paragraph")).num_columns(2).spacing([10., 6.]).show(ui, |ui| {
+            for (index, (key, label, options)) in [
+                ("kinsoku", "避头尾法则", ["默认", "基本禁则", "严格禁则"]),
+                ("punctuationCompression", "标点挤压", ["无", "相邻标点", "紧凑"]),
+                ("hangingPunctuation", "中文标点溢出", ["无", "常规", "强制"]),
+            ].into_iter().enumerate() {
+                let get = |p: &photocraft_doc::text::ParagraphStyle| match index {
+                    0 => p.kinsoku,
+                    1 => p.punctuation_compression,
+                    _ => p.hanging_punctuation,
+                };
+                let current = get(&first);
+                let mixed = paras.iter().any(|p| get(p) != current);
+                let options = if zh { options } else {
+                    [["Default", "Basic", "Strict"], ["None", "Adjacent", "Compact"], ["None", "Regular", "Forced"]][index]
+                };
+                ui.label(if zh { label } else { ["Kinsoku", "Compression", "Hanging punctuation"][index] });
+                egui::ComboBox::from_id_salt(key).width(width).truncate()
+                    .selected_text(if mixed { "—" } else { options[current.min(2) as usize] })
+                    .show_ui(ui, |ui| {
+                        for (i, text) in options.into_iter().enumerate() {
+                            if ui.selectable_label(!mixed && i == current as usize, text).clicked() {
+                                values::station_edit(app, json!({(key): i}));
+                            }
+                        }
+                    });
+                ui.end_row();
+            }
+            ui.label(if zh { "中西文间距" } else { "CJK spacing" });
+            let mut gap = first.mixed_gap;
+            let mixed = paras.iter().any(|p| p.mixed_gap != gap);
+            let drag = egui::DragValue::new(&mut gap).range(0..=100).suffix("%");
+            let drag = if mixed { drag.custom_formatter(|_, _| "—".into()) } else { drag };
+            if ui.add_sized([width, ui.spacing().interact_size.y], drag).changed() {
+                values::station_edit(app, json!({"mixedGap":gap}));
+            }
+            ui.end_row();
+        });
+    });
 }
 
 /// Type Options: anti-aliasing and orientation of the whole layer (the Type menu's commands).
