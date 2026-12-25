@@ -275,8 +275,8 @@ _=>""};}
     }
 }
 const TOOLS: [(&str, &str); 10] = [
-    ("studioStrip", "OneStep"),
     ("studioNotes", "图钉"),
+    ("studioStrip", "OneStep"),
     ("studioCreate", "AI 创作台"),
     ("studioDeal", "AI发牌手"),
     ("studioWords", "大爆炸"),
@@ -349,6 +349,8 @@ impl Shortcuts {
             for (i, &(id, label)) in TOOLS.iter().take(count).enumerate() {
                 let label = if id == "studioStrip" { strip_name() } else { crate::i18n::station(label) };
                 let icon = match id {
+                    "studioNotes" => self.icons.get(1),
+                    "studioStrip" => self.icons.get(0),
                     "studioWords" => self.icons.get(5),
                     "proof" => self.icons.get(if self.selected[i] { 8 } else { 7 }),
                     "studioProof" => self.icons.get(10),
@@ -370,7 +372,6 @@ impl Shortcuts {
                     if matches!(id, "proof" | "studioProof") { img.tint(ui.visuals().text_color()) } else { img }
                 });
                 let mut button = Button::opt_image_and_text(image, text).selected(self.selected[i]);
-                if id=="studioStrip" && label=="一步" && show_label {button=button.min_size(vec2(78.,24.));}
                 if id == "studioNotes" {
                     let width = [34., 40., 56., 72.][self.level as usize];
                     button = button.min_size(vec2(width, 24.));
@@ -384,15 +385,6 @@ impl Shortcuts {
                     }
                     let size = ctx.content_rect().size();
                     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("pcs-tool-anchor",id)), (rect, size)));
-                }
-                if id=="studioNotes" {
-                    let frame=ui.ctx().cumulative_frame_nr();
-                    // Only file drops use the extra space, especially below the toolbar.
-                    let drop_zone = egui::Rect::from_min_max(
-                        response.rect.min - vec2(70., 22.),
-                        response.rect.max + vec2(76., 64.),
-                    ).intersect(ui.ctx().content_rect());
-                    ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("station-pin-drop"),(drop_zone,frame)));
                 }
                 if id == "redact" {
                     if response.secondary_clicked() { self.action = Some("redact-settings"); }
@@ -885,6 +877,108 @@ pub(super) fn reference(app: &mut PhotocraftApp, ui: &mut Ui) {
     }
 }
 
+#[derive(Clone, Copy, Debug, Hash, PartialEq)]
+enum PinTool {
+    Rotate,
+    Open,
+    Close,
+    Resize,
+}
+
+fn pin_tool(ui: &mut Ui, center: egui::Pos2, tool: PinTool) -> egui::Response {
+    use egui::{Color32, CursorIcon, Rect, Sense, Shape, Stroke};
+    let hit = Rect::from_center_size(center, vec2(26., 26.));
+    let resize = tool == PinTool::Resize;
+    let response = ui.interact(hit, ui.scope_id().with(tool), if resize { Sense::drag() } else { Sense::click() }).on_hover_cursor(if resize {
+        CursorIcon::ResizeNwSe
+    } else {
+        CursorIcon::PointingHand
+    });
+    let active = response.hovered() || response.is_pointer_button_down_on() || response.has_focus();
+    let dark = ui.visuals().dark_mode;
+    let bg = if active {
+        if tool == PinTool::Close { Color32::from_rgb(211, 55, 65) } else { Color32::from_rgb(0, 109, 209) }
+    } else if dark {
+        Color32::from_rgba_unmultiplied(33, 36, 42, 232)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 237)
+    };
+    let ink = if dark || active { Color32::WHITE } else { Color32::from_rgb(39, 47, 58) };
+    let p = ui.painter();
+    let disk = hit.shrink(2.);
+    p.add(egui::Shadow { offset: [0, 1], blur: 6, spread: 0, color: Color32::from_black_alpha(44) }.as_shape(disk, 11));
+    p.circle(center, 11., bg, Stroke::new(0.6, ink.gamma_multiply(0.19)));
+    let pen = Stroke::new(1.5, ink);
+    let line = |points: &[(f32, f32)]| {
+        p.add(Shape::line(points.iter().map(|&(x, y)| center + vec2(x, y)).collect(), pen));
+    };
+    let labels = match tool {
+        PinTool::Rotate => {
+            p.add(Shape::line(
+                (0..=28)
+                    .map(|i| {
+                        let t = 0.22 + i as f32 * 5.23 / 28.;
+                        center + vec2(t.cos(), t.sin()) * 5.
+                    })
+                    .collect(),
+                pen,
+            ));
+            line(&[(3.2, -6.8), (3.4, -3.6), (-0.1, -3.4)]);
+            ("顺时针旋转", "Rotate clockwise")
+        }
+        PinTool::Open => {
+            line(&[(-1., -5.), (-5., -5.), (-5., 5.), (5., 5.), (5., 1.)]);
+            line(&[(0., -5.), (5., -5.), (5., 0.)]);
+            line(&[(5., -5.), (-0.8, 0.8)]);
+            ("在编辑器中打开", "Open in editor")
+        }
+        PinTool::Close => {
+            line(&[(-4., -4.), (4., 4.)]);
+            line(&[(-4., 4.), (4., -4.)]);
+            ("关闭", "Close")
+        }
+        PinTool::Resize => {
+            line(&[(-4.6, -0.6), (-4.6, -4.6), (-0.6, -4.6)]);
+            line(&[(0.6, 4.6), (4.6, 4.6), (4.6, 0.6)]);
+            line(&[(-4.5, -4.5), (4.5, 4.5)]);
+            ("拖动缩放", "Drag to resize")
+        }
+    };
+    response.on_hover_text(if crate::i18n::current().code().starts_with("zh") { labels.0 } else { labels.1 })
+}
+
+fn pin_zone(ctx: &egui::Context) -> Option<egui::Rect> {
+    let button = button_rect(ctx, "studioNotes")?;
+    Some(egui::Rect::from_min_max(button.min - vec2(112., 44.), button.max + vec2(112., 100.)).intersect(ctx.content_rect()))
+}
+
+pub(crate) fn pin_drag_preview(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    if !ctx.input(|i| !i.raw.hovered_files.is_empty() && i.raw.hovered_files.iter().all(|file| file.path.as_ref().is_none_or(|path| image::ImageFormat::from_path(path).is_ok()))) || app.dialog_open() {
+        return;
+    }
+    let Some(zone) = pin_zone(ctx) else { return };
+    let Some(pos) = app.cursor_pos(ctx) else { return };
+    if !zone.expand(42.).contains(pos) {
+        return;
+    }
+    let active = zone.contains(pos);
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("pcs-pin-preview")));
+    let color = if ctx.global_style().visuals.dark_mode { egui::Color32::from_rgb(92, 189, 255) } else { egui::Color32::from_rgb(0, 106, 202) };
+    let r = zone.shrink(2.);
+    p.rect_filled(r, 6., color.gamma_multiply(if active { 0.16 } else { 0.06 }));
+    let path = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+    p.extend(egui::Shape::dashed_line(&path, egui::Stroke::new(if active { 2.5 } else { 1.5 }, color), 8., 5.));
+    let label = match (active, crate::i18n::current().code().starts_with("zh")) {
+        (true, true) => "松开固定参考图",
+        (false, true) => "拖到框内固定参考图",
+        (true, false) => "Drop to pin",
+        (false, false) => "Drag here to pin",
+    };
+    let badge = egui::Rect::from_center_size(r.center(), vec2(146., 30.));
+    p.rect_filled(badge, 15., egui::Color32::from_rgb(0, 96, 178));
+    p.text(r.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(13.), egui::Color32::WHITE);
+}
+
 // Each pin owns its viewport. Closing a pin never changes a document.
 pub(super) fn float_pins(app:&mut PhotocraftApp,ctx:&egui::Context){
     let w=&mut app.delivery.workspace;
@@ -900,16 +994,16 @@ pub(super) fn float_pins(app:&mut PhotocraftApp,ctx:&egui::Context){
         let min=(86./size.x.max(size.y)).min(max);
         if pin.zoom==0.{pin.zoom=fit((screen*0.5).min(vec2(400.,440.)));}
         pin.zoom=pin.zoom.clamp(min,max);
-        let bounds=size*pin.zoom+vec2(16.,30.);
+        let bounds=(size*pin.zoom).max(vec2(94.,44.))+vec2(32.,40.);
         let mut remove=false;
         let builder=egui::ViewportBuilder::default().with_title(&pin.name)
-            .with_decorations(false).with_transparent(true).with_resizable(false)
+            .with_decorations(false).with_transparent(true).with_has_shadow(false).with_resizable(false)
             .with_inner_size(bounds).with_window_level(egui::WindowLevel::AlwaysOnTop);
         let id=egui::ViewportId::from_hash_of(("pcs-floating-pin",pin.key));
         let _=ctx.try_show_viewport_immediate(id,builder,|ui,class|{
             if class==egui::ViewportClass::EmbeddedWindow{return;}
             remove=ui.input(|i|i.viewport().close_requested());
-            let origin=ui.ctx().content_rect().min+vec2(8.,21.);
+            let origin=ui.ctx().content_rect().min+vec2(16.,22.)+((bounds-vec2(32.,40.))-size*pin.zoom)*0.5;
             let now=ui.input(|i|i.time);
             let mut rect=egui::Rect::from_min_size(origin,size*pin.zoom);
             if let Some(t)=pin.closing{
@@ -918,7 +1012,9 @@ pub(super) fn float_pins(app:&mut PhotocraftApp,ctx:&egui::Context){
                 rect=egui::Rect::from_center_size(rect.center(),rect.size()*k);
                 ui.ctx().request_repaint();
             }
-            for i in 1..7{ui.painter().rect_filled(rect.translate(vec2(0.,2.)).expand(i as f32),2.,egui::Color32::from_black_alpha(17));}
+            ui.painter().add(egui::Shadow {
+                offset: [0, 3], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(40),
+            }.as_shape(rect, 3));
         let mut mesh = egui::Mesh::with_texture(pin.image.id());
         let corners = [egui::pos2(0.,0.),egui::pos2(1.,0.),egui::pos2(1.,1.),egui::pos2(0.,1.)];
         for (i, point) in [rect.left_top(),rect.right_top(),rect.right_bottom(),rect.left_bottom()].into_iter().enumerate() {
@@ -938,22 +1034,25 @@ pub(super) fn float_pins(app:&mut PhotocraftApp,ctx:&egui::Context){
             if head.clicked(){pin.closing=Some(now);ui.ctx().request_repaint();}
             if body.drag_started()||head.drag_started(){ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);}
             if ui.input(|i|i.pointer.hover_pos().is_some()){
-                let mut tool=|x:f32,label:&str|ui.put(egui::Rect::from_min_size(egui::pos2(x,rect.top()+4.),vec2(24.,24.)),Button::new(label)).clicked();
-                if tool(rect.left()+4.,"↻"){pin.turns=(pin.turns+1)%4;ctx.request_repaint_of(egui::ViewportId::ROOT);}
-                if tool(rect.right()-56.,"↗"){open=Some((pin.name.clone(),pin.source.clone(),pin.turns));}
-                if tool(rect.right()-28.,"×"){pin.closing=Some(now);ui.ctx().request_repaint();}
-                let handle=egui::Rect::from_min_size(rect.max-vec2(19.,19.),vec2(19.,19.));
-                ui.painter().line_segment([handle.left_bottom(),handle.right_top()],egui::Stroke::new(2.,egui::Color32::GRAY));
-                let grip=ui.interact(handle,ui.scope_id().with("resize"),egui::Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+                let top = rect.top()+18.;
+                let left = rect.left().min(rect.center().x-47.)+18.;
+                let right = rect.right().max(rect.center().x+47.)-18.;
+                let stacked = rect.width()<116. && rect.height()>105.;
+                let open_at = if stacked { egui::pos2(right,top+28.) } else { egui::pos2(right-28.,top) };
+                let rotate_at = egui::pos2(left,top);
+                if pin_tool(ui,rotate_at,PinTool::Rotate).clicked(){pin.turns=(pin.turns+1)%4;ctx.request_repaint_of(egui::ViewportId::ROOT);}
+                if pin_tool(ui,open_at,PinTool::Open).clicked(){open=Some((pin.name.clone(),pin.source.clone(),pin.turns));}
+                if pin_tool(ui,egui::pos2(right,top),PinTool::Close).clicked(){pin.closing=Some(now);ui.ctx().request_repaint();}
+                let grip=pin_tool(ui,rect.max-vec2(6.,6.),PinTool::Resize);
                 let delta=ui.input(|i|i.events.iter().map(|e|match e{
                     egui::Event::MouseWheel{unit,delta,..}=>delta.y/if *unit==egui::MouseWheelUnit::Point{60.}else{1.},_=>0.
                 }).sum::<f32>());
                 let mut z=pin.zoom*1.12_f32.powf(delta)*ui.input(|i|i.zoom_delta());
-                if grip.dragged()&&let Some(p)=grip.interact_pointer_pos(){z=(p-origin).dot(size)/size.length_sq();}
+                if grip.dragged()&&let Some(p)=grip.interact_pointer_pos(){z=(p+vec2(6.,6.)-origin).dot(size)/size.length_sq();}
                 z=z.clamp(min,max);
                 if (z-pin.zoom).abs()>0.00001{
                     pin.zoom=z;
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(size*z+vec2(16.,30.)));
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize((size*z).max(vec2(94.,44.))+vec2(32.,40.)));
                     ctx.request_repaint_of(egui::ViewportId::ROOT);
                 }
             }
@@ -1069,8 +1168,8 @@ fn pin_result(app:&mut PhotocraftApp,ctx:&egui::Context,result:super::ImageInput
     }
 }
 pub(crate) fn pin_drop(app:&mut PhotocraftApp,ctx:&egui::Context,at:Option<egui::Pos2>,files:&[craft::ui::runtime::drag::OsFile])->bool {
-    let hit=ctx.data(|d|d.get_temp::<(egui::Rect,u64)>(egui::Id::new("station-pin-drop")));
-    if !hit.is_some_and(|(r,n)|n+1>=ctx.cumulative_frame_nr() && at.is_some_and(|p|r.contains(p))) {return false;}
+    if app.dialog_open() || !pin_zone(ctx).zip(at).is_some_and(|(r,p)|r.contains(p))
+        || files.is_empty() || !files.iter().all(|file|file.path.as_ref().is_some_and(|path|image::ImageFormat::from_path(path).is_ok())) {return false;}
     for file in files{
         if let Some(path)=file.path.as_deref(){pin_result(app,ctx,super::open_pin(path.to_owned()));}
     }

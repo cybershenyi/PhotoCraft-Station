@@ -509,13 +509,8 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
                 command = Some("edit.preferences.scratchDisks");
             }
             d.home.scratch.show(ui);
-            // The title bar remains visible over Home. Expose a single, stable
-            // language target, falling back to Home only without that bar.
-            if !app.ui.panels.menu_bar || ui.ctx().content_rect().width() <= 730. {
-                ui.separator();
-                ui.label("UI 缩放");
-                appearance_change = appearance("home", &app.session.prefs().interface.language, scale, &theme, ui);
-            }
+            ui.separator();
+            appearance_change = appearance("home", &app.session.prefs().interface.language, scale, &theme, ui);
         });
         let actual = controls.response.rect.width();
         if (actual - d.home.controls_width).abs() > 0.5 {

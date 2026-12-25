@@ -472,6 +472,10 @@ impl PhotocraftApp {
     /// gradients) always go to their libraries. A native drop carries an absolute path, read in
     /// bounded reads (#375); a drop without a path carries its bytes.
     pub(crate) fn open_dropped(&mut self, ctx: &egui::Context, files: Vec<OsFile>, to: DropTo) {
+        if matches!(to, DropTo::Slot(_)) {
+            let at = self.cursor_pos(ctx);
+            if crate::export_dialog::studio::workspace::pin_drop(self, ctx, at, &files) { return; }
+        }
         // Files dragged in from another app's window bring PhotoCraft to the front and give it the keyboard, as
         // Photoshop does, instead of leaving it behind the source (#5687). A drop on a floating panel's window
         // brings the main window.

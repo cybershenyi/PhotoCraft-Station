@@ -1,5 +1,21 @@
 # PhotoCraft Station 更新日志
 
+## 0.24.6.8 · macOS 和 Windows
+
+### 编辑与工作区
+
+- 改善 OpenAI 返图与选区的对齐。
+- 扩大图钉拖放范围，拖入图片时显示虚线提示。
+- 欢迎页支持切换语言和界面缩放。
+- 部分界面优化。
+
+### Editing and workspace
+
+- Improved alignment of OpenAI edits with the selection.
+- Enlarged the pin drop zone and added a dashed outline when dragging images.
+- Change language and UI scale from the welcome screen.
+- Minor UI improvements.
+
 ## 0.24.6.7 · macOS 和 Windows
 
 ### AI 工具

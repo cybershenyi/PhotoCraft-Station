@@ -74,7 +74,10 @@ impl Desk {
         if configuring {
             scroll = scroll.max_height((ui.available_height() - 56.).max(40.));
         }
-        if id=="studioImage" { scroll=scroll.max_height((ui.available_height()-40.).max(12.)); }
+        if id == "studioImage" {
+            // Keep submit directly below short content, reserving its row on overflow.
+            scroll = scroll.auto_shrink([false, true]).max_height((ui.available_height() - 40.).max(12.));
+        }
         scroll.show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(5., if id == "studioImage" { 3. } else { 5. });
             ui.spacing_mut().interact_size.y = 23.;
@@ -1813,7 +1816,7 @@ fn prompt_sized(ui: &mut Ui, accounts: &[Seat], text: &mut String, rows: usize, 
     let height = if rows == 3 && height.is_some() {
         Some(ui.data(|d| d.get_temp::<f32>(measured)).unwrap_or(76.))
     } else { height };
-    let mut field = egui::ScrollArea::vertical().max_height(height.unwrap_or(180.)).auto_shrink([false,height.is_none()]).show(ui,|ui| {
+    let viewport = egui::ScrollArea::vertical().max_height(height.unwrap_or(180.)).auto_shrink([false,height.is_none()]).show(ui,|ui| {
         // The dock may rebuild the flyout under a different parent scope.
         let id = if rows == 3 {
             egui::Id::unique("station.image-tools.prompt")
@@ -1844,9 +1847,24 @@ fn prompt_sized(ui: &mut Ui, accounts: &[Seat], text: &mut String, rows: usize, 
         }
         let mut edit = egui::TextEdit::multiline(text).id(id).desired_rows(rows.max(5)).desired_width(f32::INFINITY).hint_text(hint);
         if let Some(h) = height { edit = edit.min_size(vec2(0., h)); }
-        edit.show(ui) }).inner;
+        if rows == 3 {
+            let bg = ui.visuals().text_edit_bg_color.unwrap_or(ui.visuals().extreme_bg_color);
+            edit = edit.desired_rows(1).frame(egui::Frame::NONE.fill(bg).inner_margin(5).corner_radius(3));
+        }
+        edit.show(ui) });
+    let mut field = viewport.inner;
+    if rows == 3 {
+        // Keep the outline on the viewport even when the text scrolls.
+        let rect = viewport.inner_rect.intersect(field.response.rect);
+        let stroke = if field.response.has_focus() {
+            ui.visuals().selection.stroke
+        } else {
+            ui.style().interact(&field.response).bg_stroke
+        };
+        ui.painter().rect_stroke(rect, 3., stroke, egui::StrokeKind::Inside);
+    }
     if rows == 3 && height.is_some() && !ui.is_sizing_pass() {
-        let target = (field.galley.size().y + 8.).ceil().clamp(76., 164.);
+        let target = (field.galley.size().y + 10.).ceil().clamp(76., 164.);
         if height != Some(target) {
             ui.data_mut(|d| d.insert_temp(measured, target));
             ui.ctx().request_repaint();

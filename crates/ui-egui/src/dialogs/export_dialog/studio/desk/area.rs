@@ -259,58 +259,87 @@ pub(super) fn register(pic:RgbaImage, reference:&RgbaImage,area:Area)->RgbaImage
     // until confidence is sufficient, then sample it directly in one pass.
     let scaled;
     let probe=if (rw,rh)==(w,h){&pic}else{
-        scaled=image::imageops::resize(&pic,w,h,image::imageops::FilterType::Triangle);
+        scaled=if rw%w==0 && rh%h==0 {
+            image::imageops::thumbnail(&pic,w,h)
+        } else {
+            image::imageops::resize(&pic,w,h,image::imageops::FilterType::Triangle)
+        };
         &scaled
     };
     let grey=|im:&RgbaImage,x:i32,y:i32|{let p=im.get_pixel(x as u32,y as u32);(p[0] as i32+2*p[1] as i32+p[2] as i32)/4};
     let mut samples=Vec::new();
     let (cx,cy)=(w as i32/2,h as i32/2);
-    for j in 1..48 {for i in 1..48 {
-        let (x,y)=((i*w as i32/48).min(w as i32-2),(j*h as i32/48).min(h as i32-2));
+    // A sparse regular grid often falls between the strokes of text
+    // or misses all the texture in a narrow context band.
+    let grid = 96.min(w.min(h) as i32);
+    for j in 1..grid {for i in 1..grid {
+        let (x,y)=((i*w as i32/grid).min(w as i32-2),(j*h as i32/grid).min(h as i32-2));
         if area.input!=area.edit{
             let (u,v)=(x+area.input.x0,y+area.input.y0);
             if (area.edit.x0..area.edit.x1).contains(&u)&&(area.edit.y0..area.edit.y1).contains(&v){continue;}
-        }else if (10..38).contains(&j)&&(10..38).contains(&i){continue;}
+        }else if (grid/5..grid-grid/5).contains(&j)&&(grid/5..grid-grid/5).contains(&i){continue;}
         let v=grey(reference,x,y);
         if (v-grey(reference,x+1,y)).abs()+(v-grey(reference,x,y+1)).abs()>9 && reference.get_pixel(x as _,y as _)[3]>180 {
             samples.push((x,y,v,usize::from(x>=cx)+2*usize::from(y>=cy)));
         }
     }}
     if samples.len()<36{return pic;}
-    let score=|z:i32,dx:i32,dy:i32|{
+    let step = samples.len().div_ceil(1000);
+    let samples:Vec<_> = samples.into_iter().step_by(step).collect();
+    let score=|zx:i32,zy:i32,dx:i32,dy:i32|{
         let mut q=[0i32;4];
         for &(x,y,v,k) in &samples{
-            let (a,b)=(x+((x-cx)*z+((x-cx)*z).signum()*500)/1000+dx,y+((y-cy)*z+((y-cy)*z).signum()*500)/1000+dy);
+            let (a,b)=(x+((x-cx)*zx+((x-cx)*zx).signum()*500)/1000+dx,y+((y-cy)*zy+((y-cy)*zy).signum()*500)/1000+dy);
             q[k]+=if a<0||b<0||a>=w as i32||b>=h as i32{60}else{(v-grey(probe,a,b)).abs().min(60)};
         }
         (q.iter().sum::<i32>(),q)
     };
-    let (baseline,before)=score(0,0,0);
+    let (baseline,before)=score(0,0,0,0);
     if baseline<samples.len() as i32*3{return pic;}
     let mut best=(baseline,0,0,0);
     let radius=(w.max(h) as i32/64).clamp(9,18);
     for z in [0,-5,5,-10,10,-15,15,-20,20] {for dy in -radius..=radius {for dx in -radius..=radius {
-        let n=score(z,dx,dy).0;
+        let n=score(z,z,dx,dy).0;
         if n<best.0{best=(n,z,dx,dy);}
     }}}
     // Refine scale in 0.1% steps: half-percent quantization is several
     // pixels at the edges of a 4K frame.
     let (_,coarse,x0,y0)=best;
     for z in coarse-4..=coarse+4 {for dy in y0-2..=y0+2 {for dx in x0-2..=x0+2 {
-        let n=score(z,dx,dy).0;
+        let n=score(z,z,dx,dy).0;
         if n<best.0{best=(n,z,dx,dy);}
     }}}
-    let (n,z,dx,dy)=best;
-    let (_,after)=score(z,dx,dy);
+    // Model output may drift by different amounts along the two axes.
+    // Fit each axis separately, retaining a common scale unless the
+    // independent fit reduces the error by a meaningful amount.
+    let (initial,z,dx,dy)=best;
+    let mut fit=(initial,z,z,dx,dy);
+    for stride in [5,1] {
+        for horizontal in [true,false] {
+            let (_,zx,zy,tx,ty)=fit;
+            for offset in -4..=4 {for delta in -3..=3 {
+                let (a,b,x,y)=if horizontal {
+                    (zx+offset*stride,zy,tx+delta,ty)
+                } else {
+                    (zx,zy+offset*stride,tx,ty+delta)
+                };
+                if a.abs().max(b.abs())>35 {continue;}
+                let error=score(a,b,x,y).0;
+                if error<fit.0 {fit=(error,a,b,x,y);}
+            }}
+        }
+    }
+    let (n,zx,zy,dx,dy)=if fit.0*10<initial*9 {fit} else {(initial,z,z,dx,dy)};
+    let (_,after)=score(zx,zy,dx,dy);
     // Reject ambiguous evidence (a single changed object, flat gradients, repeated textures).
     if n*4>=baseline*3||n>20*samples.len() as i32||
         (0..4).filter(|&k|after[k]*5<before[k]*4).count()<3{return pic;}
     for sy in -radius..=radius {for sx in -radius..=radius {
-        if (sx-dx).abs().max((sy-dy).abs())>2 && score(z,sx,sy).0 <= n + samples.len() as i32 {return pic;}
+        if (sx-dx).abs().max((sy-dy).abs())>2 && score(zx,zy,sx,sy).0 <= n + samples.len() as i32 {return pic;}
     }}
     RgbaImage::from_fn(w,h,|x,y|{
-        let a=x as f32+(x as f32-cx as f32)*z as f32/1000.+dx as f32;
-        let b=y as f32+(y as f32-cy as f32)*z as f32/1000.+dy as f32;
+        let a=x as f32+(x as f32-cx as f32)*zx as f32/1000.+dx as f32;
+        let b=y as f32+(y as f32-cy as f32)*zy as f32/1000.+dy as f32;
         let a=(a+0.5)*rw as f32/w as f32-0.5;
         let b=(b+0.5)*rh as f32/h as f32-0.5;
         image::imageops::interpolate_bilinear(&pic,a,b).unwrap_or_else(||*reference.get_pixel(x,y))
@@ -329,4 +358,22 @@ fn register_before_selection_crop(){
         assert_eq!(a.fit(&register(shifted.clone(),&base,a)),a.fit(&base));
         assert_eq!(register(base.clone(),&base,a),base);
     }
+}
+
+
+#[test]
+fn register_independent_axis_drift() {
+    let canvas = Rect::new(0,0,400,300);
+    let edit = Rect::new(90,70,310,230);
+    let area = Area { canvas, edit, input:canvas, selected:edit };
+    let pattern = |x:f32,y:f32| {
+        let v = (127. + 55.*(x*0.31+y*0.17).sin() + 40.*(y*0.43-x*0.09).cos() + 26.*(x*y*0.002).sin()) as u8;
+        image::Rgba([v,v,v,255])
+    };
+    let base=RgbaImage::from_fn(400,300,|x,y|pattern(x as f32,y as f32));
+    let shifted=RgbaImage::from_fn(400,300,|x,y|pattern((x as f32-204.)/1.018+200., (y as f32-147.)/0.986+150.));
+    let restored=area.fit(&register(shifted,&base,area));
+    let expected=area.fit(&base);
+    let error:u64=restored.pixels().zip(expected.pixels()).map(|(a,b)|u64::from(a[0].abs_diff(b[0]))).sum();
+    assert!(error<5*220*160,"mean error {}",error/35200);
 }

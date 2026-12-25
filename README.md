@@ -1,7 +1,7 @@
 <p align="center"><img src="assets/app-icon/studio-fox.png" width="104" alt="PhotoCraft Station 白狐图标"></p>
 <h1 align="center">PhotoCraft Station</h1>
 <p align="center">PhotoCraft Station 是我基于 ArtCraft 的 <a href="https://github.com/storytold/photocraft">PhotoCraft</a> 改进的开源图像编辑器。<br>由我独立维护，支持 <strong>Windows 和 macOS</strong>。</p>
-<p align="center"><a href="https://github.com/cybershenyi/PhotoCraft-Station/releases/download/studio-v0.24.6.7/PhotoCraft-Station-0.24.6.7-macOS-arm64.dmg"><strong>下载 Mac 版（Apple 芯片）</strong></a>　 · 　<a href="https://github.com/cybershenyi/PhotoCraft-Station/releases/download/studio-v0.24.6.7/PhotoCraft-Station-0.24.6.7-windows-x64.zip"><strong>下载 Windows 版（x64）</strong></a>　 · 　<a href="https://github.com/cybershenyi/PhotoCraft-Station/releases">更新日志</a></p>
+<p align="center"><a href="https://github.com/cybershenyi/PhotoCraft-Station/releases/download/studio-v0.24.6.8/PhotoCraft-Station-0.24.6.8-macOS-arm64.dmg"><strong>下载 Mac 版（Apple 芯片）</strong></a>　 · 　<a href="https://github.com/cybershenyi/PhotoCraft-Station/releases/download/studio-v0.24.6.8/PhotoCraft-Station-0.24.6.8-windows-x64.zip"><strong>下载 Windows 版（x64）</strong></a>　 · 　<a href="https://github.com/cybershenyi/PhotoCraft-Station/releases">更新日志</a></p>
 
 我在 PhotoCraft 原版基础上做了 **数十项改进**，解决了不少修图时反复碰到的痛点，也加了不少我自己用着特别爽的功能。很多优化藏在操作细节里，有些功能则有了它的名字，比如「AI发牌手」「大爆炸」和 一步（OneStep）（大量灵感来源于 SmartisanOS）。
 

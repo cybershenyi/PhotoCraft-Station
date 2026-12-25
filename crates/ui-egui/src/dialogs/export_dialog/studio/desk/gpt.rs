@@ -46,10 +46,12 @@ impl Frame {
         let (x, y) = self.origin;
         let (rw, rh) = image.dimensions();
         let ratio = |a: u32, b: u32| (rw as f64 * b as f64 / (rh as f64 * a as f64) - 1.).abs();
+        // Some endpoints return the unpadded input dimensions. A near-match
+        // in aspect ratio must not cause the margins to be removed twice.
+        if (rw, rh) == (w, h) && (rw, rh) != self.size {
+            return Ok(image.clone());
+        }
         if ratio(self.size.0, self.size.1) > 0.03 {
-            if (w, h) == (rw, rh) {
-                return Ok(image.clone());
-            }
             return Err("返图比例与请求不符，未覆盖原图。请扩大参考区域后重试".into());
         }
         // Integer replication inverses exactly without bleeding padding into edge pixels.
@@ -197,6 +199,13 @@ mod tests {
         }).sum();
         // Triangle in both directions loses about 27 levels on these bands.
         assert!(error < 236 * 16, "total error: {error}");
+    }
+
+    #[test]
+    fn unpadded_response_keeps_edges() {
+        let src = RgbaImage::from_fn(330, 186, |x,y| Rgba([x as u8,y as u8,0,255]));
+        let frame = Frame { padded: (346,196), origin: (8,5), content: (330,186), size: (1384,784) };
+        assert_eq!(frame.restore(&src).unwrap(), src);
     }
 
     #[test]
