@@ -21,6 +21,10 @@ impl Tokens {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Receipt {
+    #[serde(default)]
+    pub avatar: Option<usize>,
+    #[serde(default)]
+    pub provider: String,
     pub submitted: String,
     pub seconds: f32,
     pub model: String,

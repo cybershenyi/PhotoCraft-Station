@@ -286,7 +286,8 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         Tool::PerspectiveCrop => crate::perspective_crop_ui::options(app, ui),
         Tool::Gradient => crate::gradient_ui::bar(app, ui),
         tool if is_type_tool(tool) => {
-            let center_y=crate::type_tool::options_bar(app,ui);
+            let center_y = ui.max_rect().intersect(ui.clip_rect()).center().y;
+            crate::type_tool::options_bar(app, ui);
             if app.ui.text_edit.is_some() && ui.ctx().content_rect().width()>=1120. {
                 ui.add_space(4.);
                 let mut action = |ok: bool| {

@@ -464,6 +464,8 @@ impl eframe::App for PhotocraftApp {
             ui.ctx().data_mut(|d|d.remove::<(String,f64,String)>(notice));
         }
         self.ui_frame(ui, frame);
+        // The framework releases deferred plain copies at the end of the UI pass.
+        crate::type_tool::rich_clipboard::flush(self);
         #[cfg(any(target_os = "macos", windows))]
         crate::export_dialog::studio::show(self, ui.ctx());
     }

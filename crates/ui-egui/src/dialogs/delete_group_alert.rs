@@ -49,11 +49,13 @@ pub fn intercept(app: &mut PhotocraftApp, command: &str, params: &Value) -> Opti
     let (group, name) = target_group(app, params)?;
     let state = app.session.active()?;
     let tag = PendingGroupDelete { doc: state.doc.id.0, group: group.0, selected: state.selected_layers().iter().map(|id| id.0).collect() };
-    let prompt = StandardPrompt::custom(crate::i18n::fmt(tl!("Delete the group “{group}” and its contents or delete only the group?"), &[("group", &name)]))
-        .title(tl!("Delete Group").to_owned())
-        .button(PromptChoice::Proceed, tl!("Group and Contents").to_owned())
-        .button(PromptChoice::Alternate, tl!("Group Only").to_owned())
-        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+    let zh = crate::i18n::current().code().starts_with("zh");
+    let prompt = StandardPrompt::custom(if zh { format!("要删除组“{name}”及其内容，还是仅删除组并保留其中的图层？") }
+        else { crate::i18n::fmt(tl!("Delete the group “{group}” and its contents or delete only the group?"), &[("group", &name)]) })
+        .title(if zh { "删除图层组".to_owned() } else { tl!("Delete Group").to_owned() })
+        .button(PromptChoice::Proceed, if zh { "删除组及内容".to_owned() } else { tl!("Group and Contents").to_owned() })
+        .button(PromptChoice::Alternate, if zh { "仅删除组".to_owned() } else { tl!("Group Only").to_owned() })
+        .button(PromptChoice::Cancel, if zh { "取消".to_owned() } else { tl!("Cancel").to_owned() })
         .tag(tag);
     Some(match alerts::open_prompt(app, prompt) {
         Ok(id) => Ok(json!({"dialog": id.value(), "confirmationPending": true})),

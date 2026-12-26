@@ -1335,6 +1335,37 @@ pub fn specs() -> Vec<CommandSpec> {
             },
         },
         CommandSpec {
+            id: "type.pasteSelectedText",
+            label: "Paste Text into Selected Layers",
+            menu: &[],
+            shortcut: None,
+            params: r#"{"text":str}"#,
+            enabled: has_format_target,
+            journal: true,
+            run: |s, p| {
+                let text = norm_text(p["text"].as_str().ok_or_else(|| bad("type.pasteSelectedText","expected text"))?);
+                let mut ids = format_targets(s, &Value::Null)?;
+                let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+                ids.retain(|id| !doc.effective_locks(*id).all);
+                if ids.is_empty() || text.is_empty() { return Ok(json!({"changed":0})); }
+                let names: Vec<_> = ids.iter().map(|id| typed_name(s,*id)).collect();
+                s.edit("Paste Text", |doc, _| {
+                    let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
+                    for (&id, name) in ids.iter().zip(&names) {
+                        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+                        let auto = is_auto_named(l, name.as_deref());
+                        let LayerContent::Text(t) = &mut l.content else { continue };
+                        let end = t.text.len();
+                        replace_text(t, 0, end, &text);
+                        refresh_at(dpi, format, t);
+                        if auto { l.name = layer_name(&text); }
+                    }
+                    Ok(())
+                })?;
+                Ok(json!({"changed":ids.len()}))
+            },
+        },
+        CommandSpec {
             id: "type.setStyle",
             label: "Set Type Style",
             menu: &[],

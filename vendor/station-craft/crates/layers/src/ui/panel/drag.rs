@@ -85,6 +85,16 @@ pub(super) fn host_place<K: Clone + PartialEq>(
 ) -> Option<(K, LayerPosition)> {
     let (remaining, to) = landing(order, mv);
     let parent = mv.parent.as_ref().map(|key| key.layer().clone());
+    // Expanded effects are displayed between a group header and its first child.
+    // The child identifies the inner edge even if the list reports the outer parent.
+    if let Some(previous) = to.checked_sub(1).and_then(|at| remaining.get(at))
+        && sub_row_group(previous).is_some()
+        && let Some(LayerRowKey::Layer(child)) = remaining.get(to).copied()
+        && parent_of(child).as_ref() == Some(previous.layer())
+        && !mv.keys.contains(&LayerRowKey::Layer(previous.layer().clone()))
+    {
+        return Some((previous.layer().clone(), LayerPosition::Into));
+    }
     // A place beside a layer's effects or Smart Filter rows is below that layer. The list lays those rows under the
     // layer as its children, so the place has the layer as `parent` when it is above or between them.
     let sub_row_owner = [to.checked_sub(1).and_then(|at| remaining.get(at)), remaining.get(to)]
@@ -307,4 +317,17 @@ pub(super) fn stacking_event<T: LayerTree>(tree: &T, command: LayersPanelCommand
     }
     let drop = LayerDrop::Layers(LayerMove::new(layers, target, position, false));
     Some(LayersEvent::Drop(EditEvent::set(Mixed::Mixed, drop, label, None)))
+}
+
+#[test]
+fn station_effects_gap_enters_group_only_before_its_first_child() {
+    use LayerRowKey::{Effects, Layer};
+    let rows = [Layer(1), Effects(1, None), Effects(1, Some(0)), Effects(1, Some(1)), Layer(2), Layer(3), Layer(4)];
+    let parent = |id: &i32| (*id == 2).then_some(1);
+    let mut mv = ReorderMove::new(Layer(4), vec![Layer(4)], 4, false);
+    assert_eq!(host_place(&mv, &rows, &parent, false), Some((1, LayerPosition::Into)));
+    mv.parent = Some(Layer(1));
+    assert_eq!(host_place(&mv, &rows, &parent, false), Some((1, LayerPosition::Into)));
+    mv.parent = None;
+    assert_eq!(host_place(&mv, &rows, &|_| None, false), Some((1, LayerPosition::After)));
 }

@@ -102,9 +102,14 @@ pub(super) fn models(base: &str, key: &str) -> Result<Vec<String>, String> {
     let mut response=if base==GEMINI{req.header("x-goog-api-key",key)}else{req.header("Authorization",format!("Bearer {key}"))}.call().map_err(error)?;
     let raw = response.body_mut().with_config().limit(2 * 1024 * 1024).read_to_vec().map_err(error)?;
     let json: Value = serde_json::from_slice(&raw).map_err(|_| "模型列表无法读取")?;
+    parse_model_list(base, &json)
+}
+
+fn parse_model_list(base: &str, json: &Value) -> Result<Vec<String>, String> {
+    let unavailable = "未获取到在线模型列表，仍可使用已配置的模型。";
     let list: Vec<_> = json[if base==GEMINI {"models"}else{"data"}]
         .as_array()
-        .ok_or("缺少模型列表")?
+        .ok_or(unavailable)?
         .iter()
         .filter_map(|v| if base==GEMINI{v["name"].as_str()?.strip_prefix("models/").filter(|s|s.contains("image")||s.contains("banana"))}else{v["id"].as_str()})
         .filter(|s| s.len() <= 255 && !s.to_ascii_lowercase().contains("claude"))
@@ -112,7 +117,7 @@ pub(super) fn models(base: &str, key: &str) -> Result<Vec<String>, String> {
         .map(str::to_string)
         .collect();
     if list.is_empty() {
-        return Err("没有可用模型".into());
+        return Err(unavailable.into());
     }
     Ok(list)
 }
@@ -445,6 +450,7 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
     }
     for ((path, &returned), bytes) in images.iter().zip(&sizes).zip(returned_bytes) {
         let info = receipt::Receipt {
+            avatar: seat.avatar, provider: seat.name.clone(),
             submitted: submitted.clone(), seconds, model: seat.model.clone(), inputs: sent.clone(),
             requested: requested.clone(), returned, bytes, count: images.len(), tokens, cost: cost.clone(),
         };
@@ -458,6 +464,12 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
 #[cfg(test)]
 mod station_tests{
     use super::*;
+    #[test]
+    fn missing_catalog_is_not_a_save_error() {
+        let base = "https://dashscope.aliyuncs.com/api/v1";
+        assert_eq!(parse_model_list(base, &json!({"output":{}})).unwrap_err(), "未获取到在线模型列表，仍可使用已配置的模型。");
+        assert_eq!(parse_model_list(base, &json!({"data":[{"id":"qwen-image"}]})).unwrap(), ["qwen-image"]);
+    }
     #[test]
     fn native_image_routes(){
         for (id,suffix) in [(0,"/images/generations"),(1,"/images/generations"),(2,"/services/aigc/multimodal-generation/generation"),(4,"/images/edits"),(5,"/models/gemini-3.1-flash-image:generateContent"),(6,"/flux-2-pro"),(7,"/wand/hunyuan-image/generation")]{

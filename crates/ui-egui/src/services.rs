@@ -621,6 +621,7 @@ pub struct Services {
     /// Native HTML with a plain-text fallback for text-layer selections.
     pub clipboard_set_rich: Option<Box<dyn FnMut(String,String)->bool>>,
     /// Used only to identify the last selection copied by this instance.
+    pub clipboard_get_text: Option<Box<dyn FnMut() -> Option<String>>>,
     pub clipboard_get_html: Option<Box<dyn FnMut()->Option<String>>>,
     /// True when the last `clipboard_get_image` read had no clipboard to read, as in a Flatpak on
     /// Wayland (#5031), rather than a clipboard that holds no image. `None` where that can't happen.

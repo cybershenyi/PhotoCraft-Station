@@ -4,7 +4,7 @@ use craft::text::ui::type_bar::TypeBar;
 
 /// Photoshop's Type options bar: the members of the type tool, shown inside the host's options `Bar`, which adds
 /// the commit and cancel buttons while a type session is open.
-pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> f32 {
+pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let character = values::bar_character_values(app);
     let paragraph = values::paragraph_values(app);
     let families = fonts::families();
@@ -35,7 +35,6 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> f32 {
             app.ui.status_error = true;
         }
     }
-    out.response.rect.center().y
 }
 
 /// Character and paragraph style at the selection, caret, or first run of selected layers.

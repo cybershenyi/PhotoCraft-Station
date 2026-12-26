@@ -99,7 +99,7 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut Ui) {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     handle(ui, doc, id, Some(i));
-                    changed |= ui.checkbox(&mut f.enabled, LABELS[f.kind as usize]).changed();
+                    changed |= crate::export_dialog::studio::station_check(ui, &mut f.enabled, LABELS[f.kind as usize]).changed();
                     if ui.small_button("复制").clicked() {
                         state.source = Some((doc, id, Some(i)))
                     }

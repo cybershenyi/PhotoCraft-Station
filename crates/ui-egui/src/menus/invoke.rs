@@ -648,6 +648,15 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
             crate::transform_tool::begin_selection(app, ctx).map(|_| transform_reply(app))
         }
         "edit.paste" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
+            if app.ui.text_edit.is_none() && !ctx.egui_wants_keyboard_input()
+                && app.session.active().is_some_and(|st| st.selected_layers().iter()
+                    .filter(|id| st.doc.layer(**id).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_))))
+                    .take(2).count() == 2)
+                && let Some(text) = app.services.clipboard_get_text.as_mut().and_then(|read| read())
+                && !text.is_empty()
+            {
+                return app.run("type.pasteSelectedText", serde_json::json!({"text":text}));
+            }
             // The engine centres on an active selection first. Without one, a visible in-app
             // copy keeps its origin and anything else is centred in the view.
             app.import_os_clipboard()?;

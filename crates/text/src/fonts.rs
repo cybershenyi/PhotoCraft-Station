@@ -3,6 +3,8 @@
 //! installed fonts read from the craft font Catalog ([`catalog`]), user-registered font data, and
 //! PostScript-name lookup for PSD import.
 
+mod legacy_gb;
+
 use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashSet;
@@ -292,6 +294,19 @@ impl FontDb {
         db
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_face_file(&mut self, path: std::path::PathBuf, legacy: &HashSet<std::path::PathBuf>) {
+        if legacy.contains(&path)
+            && std::fs::metadata(&path).is_ok_and(|m| m.len() <= 32 * 1024 * 1024)
+            && let Ok(data) = std::fs::read(&path)
+            && let Some(bytes) = legacy_gb::unicode_copy(&data)
+            && !self.register_bytes(Blob::new(Arc::new(bytes)), None).is_empty()
+        {
+            return;
+        }
+        self.fcx.collection.load_fonts_from_paths([path]);
+    }
+
     /// Registers the installed fonts of the [`installed_catalog`] (its first scan finishes here).
     /// Font files are memory-mapped lazily by fontique when a face is first used.
     pub fn load_system_fonts(&mut self) {
@@ -320,8 +335,9 @@ impl FontDb {
         self.catalog_seen = catalog.generation();
         let faces = catalog.faces();
         // One call per file: fontique's directory scan is much slower on large folders.
+        let legacy = legacy_gb_files(&faces);
         for path in new_font_files(faces.iter().filter(|f| is_installed_face(f)), &mut self.installed) {
-            self.fcx.collection.load_fonts_from_paths([path]);
+            self.load_face_file(path, &legacy);
         }
         // Faces without a file (a suitcase font, added bytes) load from the Catalog. The
         // Catalog is the source, so they register without the mirror back into it.
@@ -414,8 +430,9 @@ impl FontDb {
         if update.files.is_empty() && update.unfiled.is_empty() {
             return;
         }
+        let legacy = legacy_gb_files(&catalog.faces());
         for (key, path) in update.files {
-            self.fcx.collection.load_fonts_from_paths([path]);
+            self.load_face_file(path, &legacy);
             self.installed.insert(key);
         }
         self.register_unfiled(catalog, update.unfiled.iter());
@@ -812,6 +829,7 @@ const MAX_COLLECTION_AXES: usize = 4096;
 /// Validates `blob` before handing it to `fontique`, deduplicating repeated TTC table-directory
 /// offsets and rejecting collections with excessive faces or variation axes.
 fn sanitize_font_blob(blob: Blob<u8>) -> Option<Blob<u8>> {
+    let blob = legacy_gb::unicode_copy(blob.as_ref()).map(|b| Blob::new(Arc::new(b))).unwrap_or(blob);
     let data = blob.as_ref();
     if data.len() > 256 * 1024 * 1024 {
         return None;
@@ -1086,6 +1104,13 @@ fn is_installed_face(face: &craft_font_catalog::FaceInfo) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn installed_font_files() -> Vec<std::path::PathBuf> {
     new_font_files(installed_catalog().faces().iter().filter(|f| is_installed_face(f)), &mut HashSet::new())
+}
+
+// Avoid opening every installed font twice. The catalog identifies the face even after a file rename.
+#[cfg(not(target_arch = "wasm32"))]
+fn legacy_gb_files(faces: &[craft_font_catalog::FaceInfo]) -> HashSet<std::path::PathBuf> {
+    faces.iter().filter(|face| face.postscript_name.as_deref()==Some("HeitiCSEG-Medium-GB") || face.family=="文鼎CS中黑")
+        .filter_map(|face|face.path.clone()).collect()
 }
 
 /// The files of `faces` whose canonical path isn't in `seen` yet (each added to it), in order,

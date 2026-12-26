@@ -92,6 +92,18 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut panel = LayersPanel::new(tree).settings(settings).thumbnails(&thumbs, &source).filter(Bind::bound(&mut filter)).document(st.doc.id);
     #[cfg(any(target_os = "macos", windows))]
     if inline_export { panel = panel.filter_bar(false); }
+    #[cfg(any(target_os = "macos", windows))]
+    if let Some(status) = crate::export_dialog::studio::pending_layer(app, st.doc.id.0) {
+        panel = panel.before_rows(move |ui| {
+            egui::Frame::new().fill(ui.visuals().selection.bg_fill.gamma_multiply(0.28)).inner_margin(5).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(egui::Spinner::new().size(17.));
+                    ui.add(egui::Label::new(&status).truncate()).on_hover_text(&status);
+                });
+            });
+        });
+    }
     if !holds_menu {
         panel = panel.row_menu(|target| layers_tree::row_menu_rows(app, tree, target));
     }

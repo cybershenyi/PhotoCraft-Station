@@ -45,18 +45,48 @@ fn beside(source: &Path, dir: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub(super) fn actions(ui: &mut Ui, source: &Path, tasks: &[Task], cache: &mut Option<(PathBuf, String)>, notice: &mut String, extra: impl FnOnce(&mut Ui)) {
-    if cache.as_ref().is_none_or(|(p, _)| p != source) {
-        let mut info = details(source).unwrap_or_else(|| "图像信息不可用".into());
-        if let Some(receipt) = receipt::Receipt::load(source) {
-            let zh = crate::i18n::current().code().starts_with("zh");
-            info = format!("{}\n{} {info}", receipt.describe(zh), if zh { "本地文件" } else { "Local file" });
-        }
-        *cache = Some((source.to_owned(), info));
+pub(super) type FileInfo = (PathBuf, String, Option<receipt::Receipt>);
+pub(super) fn refresh(source: &Path, cache: &mut Option<FileInfo>, notice: &mut String) {
+    if cache.as_ref().is_none_or(|(p, ..)| p != source) {
+        *cache = Some((source.to_owned(), details(source).unwrap_or_else(|| "图像信息不可用".into()), receipt::Receipt::load(source)));
         notice.clear();
     }
-    if let Some((_, info)) = cache {
-        ui.label(info.as_str());
+}
+
+pub(super) fn actions(
+    ui: &mut Ui,
+    source: &Path,
+    tasks: &[Task],
+    cache: &mut Option<FileInfo>,
+    notice: &mut String,
+    compact_info: bool,
+    extra: impl FnOnce(&mut Ui),
+) {
+    refresh(source, cache, notice);
+    if let Some((_, info, receipt)) = cache {
+        let zh = crate::i18n::current().code().starts_with("zh");
+        let full = receipt.as_ref().map_or_else(|| info.clone(), |r| format!("{}\n{} {info}", r.describe(zh), if zh { "本地文件" } else { "Local file" }));
+        if compact_info {
+            if let Some(r) = receipt {
+                let tokens = r.tokens.total.map_or_else(|| "—".into(), |n| n.to_string());
+                let cost = r.cost.as_deref().unwrap_or("—");
+                for line in [
+                    format!("{}  ·  {:.1} s  ·  Token {tokens}  ·  {cost}", r.submitted, r.seconds),
+                    format!(
+                        "{}  →  {}×{} px  ·  {info}",
+                        r.inputs.first().copied().flatten().map_or_else(|| "—".into(), |(w, h)| format!("{w}×{h} px")),
+                        r.returned.0,
+                        r.returned.1
+                    ),
+                ] {
+                    ui.add(egui::Label::new(RichText::new(line).small().weak()).truncate()).on_hover_text(&full);
+                }
+            } else {
+                ui.small(info.as_str());
+            }
+        } else {
+            ui.small(full);
+        }
     }
     let draft = tasks.iter().find(|t| t.images.iter().any(|p| p == source)).map(|t| &t.draft);
     let directory = draft.and_then(|d| d.directory.as_deref());

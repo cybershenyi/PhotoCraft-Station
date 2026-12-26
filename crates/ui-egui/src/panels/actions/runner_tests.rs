@@ -2344,3 +2344,55 @@ fn a_recorded_artboard_from_layers_step_keeps_its_background_through_its_editor(
     assert_eq!((stored["background"].as_str(), stored["color"].as_str()), (Some("custom"), Some("#00ff00")), "Record Again keeps the stored step's values");
     assert_eq!(only_artboard_background(&app), green, "Record Again makes the custom artboard");
 }
+
+#[test]
+fn station_text_action_portable_size_and_group() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let doc = json!({"width":400,"height":240,"background":"white"});
+    app.run("file.new", doc.clone()).unwrap();
+    app.sync_views();
+    app.run("actions.record", json!({})).unwrap();
+    let id = app.run("type.create", json!({"text":"Sample","size":14,"x":30,"y":80})).unwrap()["layer"].clone();
+    app.run("type.setStyle", json!({"layers":[id],"size":32,"metricsAsShown":true,"coalesce":"type:42"})).unwrap();
+    for command in ["select.all","layer.align.horizontalCenters","select.deselect","layer.groupLayers"] {
+        app.run(command, json!({})).unwrap();
+    }
+    app.run("layer.layerStyle.replace", json!({"effects":[{"kind":"colorOverlay","params":{"color":"#fa4200"}}]})).unwrap();
+    app.run("actions.stop", json!({})).unwrap();
+    let saved = pairs(&app, 0);
+    assert_eq!(saved.len(), 7);
+    assert!(saved[1].1.get("layers").is_none(), "{saved:?}");
+    for legacy in [false, true] {
+        if legacy {
+            edit_actions(&mut app, |actions| actions[0].steps[1].params["layers"] = json!([777]));
+        }
+        app.run("file.new", doc.clone()).unwrap();
+        app.sync_views();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let result = app.run("actions.play", json!({"action":0})).unwrap();
+        assert_eq!(result["ran"], 7, "{result}");
+        let st = app.session.active().unwrap();
+        assert!(st.doc.layer(st.active_layer.unwrap()).unwrap().is_group());
+        assert!(st.doc.walk().iter().any(|(_,_,layer)| matches!(&layer.content, photocraft_doc::LayerContent::Text(t) if t.char_runs()[0].style.size_pt == 32.)));
+    }
+}
+
+#[test]
+fn station_batch_paste_undo() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width":400,"height":240})).unwrap();
+    app.sync_views();
+    let a = app.run("type.create", json!({"text":"Alpha","size":12,"x":10,"y":30})).unwrap()["layer"].as_u64().unwrap();
+    let b = app.run("type.create", json!({"text":"Beta","size":28,"x":20,"y":90})).unwrap()["layer"].as_u64().unwrap();
+    app.run("layer.select", json!({"layer":a,"mode":"add"})).unwrap();
+    app.services.clipboard_get_text = Some(Box::new(|| Some("Hello".to_owned())));
+    crate::menus::invoke_unguarded(&mut app, &egui::Context::default(), "edit.paste", json!({})).unwrap();
+    let texts = |app: &PhotocraftApp| [a,b].map(|id| {
+        let l = app.session.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap();
+        let photocraft_doc::LayerContent::Text(t) = &l.content else {panic!()};
+        t.text.clone()
+    });
+    assert_eq!(texts(&app), ["Hello","Hello"]);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(texts(&app), ["Alpha","Beta"]);
+}

@@ -186,6 +186,7 @@ pub(super) struct Desk {
     // Keep only the saved character count for this account, never fill the editor from Keychain.
     key_status: Option<(String, usize)>,
     session_keys: HashMap<String, String>,
+    model_feedback: String,
     models_rx: Option<(usize, String, Receiver<Result<Vec<String>, String>>)>,
     textures: HashMap<usize, TextureHandle>,
     message: String,
@@ -204,7 +205,7 @@ pub(super) struct Desk {
     studio_providers: HashMap<usize, bool>,
     studio_quantity: u8,
     studio_reference: Vec<Reference>,
-    file_info: Option<(PathBuf, String)>,
+    file_info: Option<output::FileInfo>,
     save_notice: String,
     studio_history: bool,
     studio_batch: usize,
@@ -507,7 +508,7 @@ impl Desk {
                 ui.label("文档已切换或修改，请重新整理");
                 return None;
             }
-            ui.checkbox(&mut self.group_names, "将相邻同类图层编组（仅顶层）");
+            crate::export_dialog::studio::station_check(ui, &mut self.group_names, "将相邻同类图层编组（仅顶层）");
             if ui.button("确认应用 · 一步撤销").clicked() {
                 let names = std::mem::take(&mut self.names);
                 return Some(json!({"doc":doc.id.0,"revision":rev,"changes":names,"group":self.group_names}));

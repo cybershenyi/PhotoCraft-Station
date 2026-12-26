@@ -135,7 +135,28 @@ pub(super) fn show_body<T: LayerTree>(
                 Some(shorten(lo))
             } else { None }
         } else { None };
-        let row = build_row(cx, key, label).cells(item.cells()).state(item.row.clone());
+        let row = build_row(cx, key, label);
+        let row = if matches!(key, LayerRowKey::Effects(..)) {
+            // Sub-rows start their toggle at the name column. Keep its centre and
+            // tree indentation while removing the full layer eye's extra padding.
+            let mut cells = item.cells().to_vec();
+            if let Some((_, eye)) = cells.iter_mut().find(|(column, _)| column == &EYE) {
+                let inset = (eye.width() - 16.0).max(0.0) * 0.5;
+                *eye = eye.shrink2(egui::vec2(inset, 0.0));
+                let eye_x = eye.center().x;
+                if let Some((_, name)) = cells.iter_mut().find(|(column, _)| column == &NAME) {
+                    if eye_x < name.center().x {
+                        name.min.x += inset;
+                    } else {
+                        name.max.x -= inset;
+                    }
+                }
+            }
+            row.cells(&cells)
+        } else {
+            row.cells(item.cells())
+        };
+        let row = row.state(item.row.clone());
         match rows.rows().get(item.at) {
             Some(shown) if shown.has_children => row.depth(shown.paint_depth).group(shown.open),
             Some(shown) => row.depth(shown.paint_depth),

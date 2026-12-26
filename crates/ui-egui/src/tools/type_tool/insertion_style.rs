@@ -146,8 +146,12 @@ pub(super) fn stored_chars(text: &str) -> usize {
 
 /// Replace and style the inserted characters atomically, including paste and a composition's marked text.
 pub(super) fn replace(app: &mut PhotocraftApp, start: usize, end: usize, text: &str, kind: EditKind) -> bool {
+    let rich = if kind == EditKind::Pasted { super::rich_clipboard::pasted(app, text) } else { None };
+    replace_with_styles(app, start, end, text, kind, rich)
+}
+
+pub(super) fn replace_with_styles(app: &mut PhotocraftApp, start: usize, end: usize, text: &str, kind: EditKind, rich: Option<serde_json::Value>) -> bool {
     let Some(ed) = app.ui.text_edit.clone() else { return false };
-    let rich=if matches!(kind,EditKind::Pasted){super::rich_clipboard::pasted(app,text)}else{None};
     let pending = pending(app).cloned().or_else(|| pending_across_deletion(app, start, end, kind)).filter(|_|rich.is_none());
     let caret = start.saturating_add(stored_chars(text));
     let mut params = json!({"layer": ed.layer, "replace": {"start": start, "end": end, "text": text}, "coalesce": ed.session});

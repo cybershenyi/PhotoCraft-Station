@@ -193,6 +193,8 @@ pub const PASTEBOARD_MOVE_MENU: &[Row] = &[
 /// selected characters. Only the Convert row the edited text's shape allows is listed. The layer
 /// rows (Rasterize Type, Create Work Path, Convert to Shape, the orientation) stay in the type
 /// layer menu.
+const PASTE_PLAIN: &str = "type.pastePlainText";
+
 macro_rules! type_edit_menu {
     ($($convert:expr),*) => {
         &[
@@ -201,6 +203,7 @@ macro_rules! type_edit_menu {
             Some(("Cut", "edit.cut")),
             Some(("Copy", "edit.copy")),
             Some(("Paste", "edit.paste")),
+            Some(("Paste as Plain Text", PASTE_PLAIN)),
             Some(("Clear", EDIT_CLEAR)),
             None,
             Some(("Check Spelling…", "edit.checkSpelling")),
@@ -244,6 +247,7 @@ pub const TYPE_MASK_EDIT_MENU: &[Row] = &[
     Some(("Cut", "edit.cut")),
     Some(("Copy", "edit.copy")),
     Some(("Paste", "edit.paste")),
+    Some(("Paste as Plain Text", PASTE_PLAIN)),
     Some(("Select All", "select.all")),
     None,
     Some(("Check Spelling…", "edit.checkSpelling")),
@@ -1685,7 +1689,7 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
             return match command {
                 SPELLING_NONE => false,
                 c if is_spelling(menu, c) => app.ui.text_edit.is_some(),
-                FAUX_BOLD | FAUX_ITALIC => app.ui.text_edit.is_some(),
+                FAUX_BOLD | FAUX_ITALIC | PASTE_PLAIN => app.ui.text_edit.is_some(),
                 // #19575: Clear deletes the selected characters; with only a caret it greys.
                 EDIT_CLEAR if listed(menu, EDIT_CLEAR) => crate::type_tool::selected_range(app).is_some(),
                 c if indexed_antialias_row(app, c) => false,
@@ -2139,6 +2143,12 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str) -> Result<
             p[if bold { "fauxBold" } else { "fauxItalic" }] = json!(on);
             app.run("type.setStyle", p)?;
         }
+        "edit.copy" | "edit.cut" if app.ui.text_edit.is_some() => {
+            crate::type_tool::rich_clipboard::copy_selection(app, command == "edit.cut")?;
+        }
+        "edit.paste" | PASTE_PLAIN if app.ui.text_edit.is_some() => {
+            crate::type_tool::rich_clipboard::paste_selection(app, command == PASTE_PLAIN)?;
+        }
         // #19575: Clear deletes the selected characters as the Delete key does; the edit stays live.
         EDIT_CLEAR if app.ui.text_edit.is_some() => clear_selected_text(app)?,
         _ => {
@@ -2266,14 +2276,27 @@ pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>>
         out.push(Entry::new(command.clone(), point_label(command)).enabled(available(app, menu, command)));
         out.push(Entry::separator());
     }
+    // Keep style commands available in the character panel and command dispatcher.
+    let mut hidden_group = false;
     for row in rows(menu) {
+        if matches!(menu.kind, MenuKind::TypeEdit { .. } | MenuKind::TypeLayer { .. })
+            && row.is_some_and(|(_, id)| id.starts_with("type.antiAlias.") || matches!(id, FAUX_BOLD | FAUX_ITALIC))
+        {
+            hidden_group = true;
+            continue;
+        }
+        if std::mem::take(&mut hidden_group) && row.is_none() {
+            continue;
+        }
         let Some((label, command)) = *row else {
             out.push(Entry::separator());
             continue;
         };
         let shown = row_label(app, menu, label, command);
         // The same label as Edit › Fade (#13803).
-        let text = if shown == "Fade…" {
+        let text = if command == PASTE_PLAIN && crate::i18n::current().code().starts_with("zh") {
+            "粘贴为纯文本".to_owned()
+        } else if shown == "Fade…" {
             crate::menus::fade_label(app)
         } else {
             match shown {

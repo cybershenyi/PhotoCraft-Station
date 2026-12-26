@@ -5,7 +5,7 @@ pub(crate) mod stories;
 
 use craft_behavior::{EditEvent, EditEvents, IconId};
 use craft_theme::ControlSize;
-use craft_ui::buttons::ToggleButton;
+use super::filter::kind_button::KindButton;
 use craft_ui::contract::{Bind, Entry, Gap, NoValue, Outcome, Props as _, RowAlign, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec};
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
@@ -194,9 +194,8 @@ impl<'a> BlendRows<'a> {
                                 None
                             };
                             let name = name.clone();
-                            let button = ToggleButton::new(name.clone(), Bind::given(held.get(kind) || included))
-                                .icon(IconId::new(icon))
-                                .icon_only()
+                            let button = KindButton::new(name.clone(), Bind::given(held.get(kind) || included), IconId::new(icon))
+                                .lock_slot()
                                 .size(ControlSize::Sm)
                                 .enabled(live && reason.is_none())
                                 .tooltip(TooltipSpec::new(name).disabled_text(reason.map_or_else(|| no_layer.clone(), |reason| reason.clone())));

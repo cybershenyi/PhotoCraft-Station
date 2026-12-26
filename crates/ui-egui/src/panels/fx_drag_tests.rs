@@ -19,7 +19,7 @@ fn harness() -> (Harness<'static, Box<PhotocraftApp>>, LayerId, LayerId) {
     s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff8000"})).unwrap();
     let b = s.execute("layer.new.layer", json!({"name": "b"})).unwrap()["layer"].as_u64().unwrap();
     // Tall enough that the Layers panel shows every row of the sample, the last effect row included.
-    let mut h = Harness::builder().with_size(vec2(1440.0, 1200.0)).with_max_steps(64).build_eframe(move |cc| {
+    let mut h = Harness::builder().allow_missing_glyphs().with_size(vec2(1440.0, 1200.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
     });
@@ -96,4 +96,38 @@ fn right_clicking_an_effect_row_offers_create_layer_for_that_layer() {
     let names: Vec<&str> = st.doc.layers.iter().map(|l| l.name.as_str()).collect();
     assert!(names.contains(&"a's Drop Shadow") && names.contains(&"a's Color Overlay"), "{names:?}");
     assert!(h.query_by_label("Create Layer").is_none(), "the menu closed");
+}
+
+#[test]
+fn station_effect_eyes_toggle_the_corresponding_row() {
+    use crate::theme::AppTheme;
+    let (mut h, a, _) = harness();
+    let ctx = h.ctx.clone();
+    for (name, theme) in [("light", AppTheme::pro_light()), ("dark", AppTheme::pro())] {
+        h.state_mut().set_theme(&ctx, theme);
+        h.run_steps(5);
+        if let Ok(dir) = std::env::var("PCS_SCREENSHOTS") {
+            h.render().unwrap().save(format!("{dir}/eyes-{name}.png")).unwrap();
+        }
+        for label in ["Effects", "Color Overlay"] {
+            for expected in [false, true] {
+                // The accessibility cell is in the main column. Pointer clicks
+                // target the indented eyes painted one and two tree steps in.
+                let eye = h.get_by_label(&format!("Visibility {label}")).rect();
+                let steps = if label == "Effects" { 1.0 } else { 2.0 };
+                let pos = eye.center() + vec2(28.0 + steps * 16.0, 0.0);
+                h.hover_at(pos);
+                h.run_steps(2);
+                for pressed in [true, false] {
+                    h.event(egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+                    h.run_steps(2);
+                }
+                h.run_steps(4);
+                let fx = &h.state().session.active().unwrap().doc.layer(a).unwrap().effects;
+                assert_eq!(fx.enabled, label != "Effects" || expected, "{name} {label} {pos:?}");
+                assert_eq!(fx.items[1].enabled(), label != "Color Overlay" || expected);
+                assert!(fx.items[0].enabled());
+            }
+        }
+    }
 }

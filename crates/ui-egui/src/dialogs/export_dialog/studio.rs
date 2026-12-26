@@ -8,6 +8,14 @@ pub(crate) mod chrome;
 mod cutout;
 mod redaction;
 mod desk;
+
+pub(crate) fn has_pending_layer(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| app.delivery.desk.has_pending_layer(st.doc.id.0))
+}
+
+pub(crate) fn pending_layer(app: &PhotocraftApp, document: u64) -> Option<String> {
+    app.delivery.desk.pending_layer(document)
+}
 pub(crate) use desk::external_selection;
 mod library;
 mod labels;
@@ -162,8 +170,18 @@ fn output_root(app: &mut PhotocraftApp) -> Result<PathBuf, String> {
 
 pub(super) fn export_receipt(app: &mut PhotocraftApp, saved: &str, count: usize, fields: &serde_json::Map<String, Value>) {
     let format = super::s_fmt(fields).to_uppercase();
-    let quality = if format == "JPG" { super::n(fields, "quality", 85.).round() as u8 } else { 0 };
-    let mut detail = if quality > 0 { format!("JPEG {quality}") } else { format };
+    let quality = match format.as_str() {
+        "JPG" => super::n(fields, "quality", 85.).clamp(1., 100.) as u8,
+        "WEBP" if !super::lossless(fields) => super::n(fields, "quality", 85.).clamp(1., 100.) as u8,
+        _ => 0,
+    };
+    let mut detail = match format.as_str() {
+        "JPG" => format!("JPEG · 画质 {quality}%"),
+        "WEBP" if quality > 0 => format!("WebP · 画质 {quality}%"),
+        "WEBP" => "WebP 无损".to_owned(),
+        "PNG" => "PNG 无损".to_owned(),
+        _ => format,
+    };
     if count > 1 { detail.push_str(&format!(" · 已导出 {count} 个文件")); }
     app.delivery.proof.detail = detail;
     reveal_png(app, PathBuf::from(saved));
@@ -282,7 +300,7 @@ fn deliver(app: &mut PhotocraftApp, close: bool) -> Result<(), String> {
     }
     let image = last.ok_or("没有可导出的页面")?;
     if count > 1 { app.ui.status = format!("已导出 {count} 个画板"); }
-    app.delivery.proof.detail=format!("{} · sRGB · 无个人元数据{}",if ext=="jpg"{format!("JPEG {}",app.delivery.jpeg)}else{"PNG 无损".to_owned()},if saved.as_ref().is_some_and(|p|p.extension().is_some_and(|e|e=="pcraft")){" · 液化已存入 .pcraft"}else{""});
+    app.delivery.proof.detail=format!("{} · sRGB · 无个人元数据{}",if ext=="jpg"{format!("JPEG · 画质 {}%",app.delivery.jpeg)}else{"PNG 无损".to_owned()},if saved.as_ref().is_some_and(|p|p.extension().is_some_and(|e|e=="pcraft")){" · 液化已存入 .pcraft"}else{""});
     reveal_png(app, image);
     app.delivery.quality = if ext == "jpg" { app.delivery.jpeg } else { 0 };
     app.delivery.renaming = false;
@@ -327,6 +345,23 @@ impl ArchiveKeys {
 pub(crate) use surfaces::quality_shortcut;
 
 pub(crate) fn keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    // Bare F2 is reserved for Actions, even when unassigned or held down.
+    if !crate::prefs_ui::shortcuts_open(app) {
+        raw.events.retain(|event| {
+            let egui::Event::Key { key: egui::Key::F2, pressed, modifiers, repeat, .. } = event else { return true };
+            if !modifiers.is_none() { return true; }
+            if *pressed && !repeat && raw.focused && !ctx.text_edit_focused() && app.ui.text_edit.is_none() && !app.dialog_open() {
+                use photocraft_engine::actions_cmds::ActionsExt;
+                let prefs = app.session.prefs();
+                let bound = app.session.actions().list.actions().iter()
+                    .map(|action| crate::actions::shortcut_id(&action.name))
+                    .find(|id| prefs.shortcuts.get(id).is_some_and(|k| k.eq_ignore_ascii_case("F2"))
+                        || prefs.alternate_shortcuts.get(id).is_some_and(|keys| keys.iter().any(|k| k.eq_ignore_ascii_case("F2"))));
+                if let Some(id) = bound { crate::shortcut_dispatch::dispatch(app, ctx, &id); }
+            }
+            false
+        });
+    }
     if crate::prefs_ui::shortcuts_open(app) || app.delivery.desk.close_preview(raw)
         || ctx.text_edit_focused() || app.ui.text_edit.is_some() || app.dialog_open() || !raw.focused
     {
@@ -354,20 +389,6 @@ pub(crate) fn keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui:
             app.opacity_keys = Default::default();
             ctx.request_repaint();
             return false;
-        }
-        // Action and layer lists also use F2 for inline renaming. Resolve
-        // an explicitly bound action before either list can consume the event.
-        if let egui::Event::Key { key: egui::Key::F2, pressed: true, modifiers, repeat, .. } = event
-            && modifiers.is_none()
-        {
-            use photocraft_engine::actions_cmds::ActionsExt;
-            let bound = app.session.actions().list.actions().iter()
-                .map(|action| crate::actions::shortcut_id(&action.name))
-                .find(|id| app.session.prefs().shortcuts.get(id).is_some_and(|k| k.eq_ignore_ascii_case("F2")));
-            if let Some(id) = bound {
-                if !repeat { crate::shortcut_dispatch::dispatch(app, ctx, &id); }
-                return false;
-            }
         }
         if let egui::Event::Key { key: egui::Key::F11, pressed: true, modifiers, repeat, .. } = event
             && *modifiers == egui::Modifiers::SHIFT
@@ -397,11 +418,16 @@ pub(crate) fn keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui:
 fn open(path: &Path) {
     let _ = std::process::Command::new(if cfg!(windows) {"explorer.exe"} else {"/usr/bin/open"}).arg(path).spawn();
 }
-fn rename(src: &Path, name: &str) -> Result<PathBuf, String> {
+fn checked_stem(name: &str) -> Result<&str, String> {
     let name = name.trim();
     if name.is_empty() || name.contains(['/', ':', '\\']) || name.chars().any(char::is_control) || matches!(name, "." | "..") {
         return Err("请输入合法文件名".into());
     }
+    Ok(name)
+}
+
+fn rename(src: &Path, name: &str) -> Result<PathBuf, String> {
+    let name = checked_stem(name)?;
     let mut file_name = std::ffi::OsString::from(name);
     if let Some(ext) = src.extension() {
         file_name.push(".");
@@ -823,7 +849,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
                             } else {
                                 format!("{:.1} KB", meta.len() as f64 / 1024.)
                             },
-                            if d.quality == 0 { p.extension().unwrap_or_default().to_string_lossy().to_uppercase() } else { format!("JPEG {}", d.quality) }
+                            {
+                                let format = p.extension().unwrap_or_default().to_string_lossy().to_uppercase();
+                                if d.quality == 0 { format } else { format!("{format} · 画质 {}%", d.quality) }
+                            }
                         ));
                     }
                     ui.horizontal(|ui| {
@@ -1210,6 +1239,8 @@ fn open_pin(path:PathBuf)->ImageInput{
 }
 
 struct TabEdit {
+    anchor: egui::Pos2,
+    original: String,
     id: photocraft_doc::DocId,
     path: String,
     stem: String,
@@ -1217,10 +1248,33 @@ struct TabEdit {
     first: bool,
 }
 
+fn tab_archive_psd(app: &mut PhotocraftApp, name: &str) -> Result<PathBuf, String> {
+    let name = checked_stem(name)?;
+    let root = app.delivery.dirs[1].trim();
+    if !Path::new(root).is_absolute() { return Err("请设置归档目录".into()); }
+    let day = archive_day(root, &today()?);
+    let st = app.session.active().ok_or("请先打开文档")?;
+    if st.doc.size.width.max(st.doc.size.height) > 30000 { return Err("尺寸超出 PSD 限制，请另存为 PSB".into()); }
+    let dest = unused_export_path(&day, name, "psd", |_| false);
+    let path = dest.to_str().ok_or("归档路径无效")?;
+    if !photocraft_engine::file_cmds::holds_at(&st.doc, path) {
+        return Err("当前项目无法无损保存为 PSD".into());
+    }
+    crate::app::ensure_memory_to_save(&st.doc, path)?;
+    let (bytes, warnings) = app.services.export.as_ref().ok_or("缺少导出器")?(&st.doc, path, &app.save_settings())?;
+    if !warnings.is_empty() { return Err(warnings.join(" / ")); }
+    if bytes.is_empty() { return Err("PSD 数据为空".into()); }
+    std::fs::create_dir_all(day).map_err(|e| e.to_string())?;
+    app.services.write_new.as_mut().ok_or("缺少文件写入服务")?(path, &bytes)?;
+    app.delivery.last_saved.remember(path);
+    Ok(dest)
+}
+
 fn tab_edit(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    if let Some((id, path)) = ctx.data_mut(|d| d.remove_temp::<(u64, String)>(egui::Id::unique("fox-tab-rename"))) {
+    if let Some((id, path, anchor)) = ctx.data_mut(|d| d.remove_temp::<(u64, String, egui::Pos2)>(egui::Id::unique("fox-tab-rename"))) {
         let stem = Path::new(&path).file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        app.delivery.tab_edit = Some(TabEdit { id: photocraft_doc::DocId(id), path, stem, error: String::new(), first: true });
+        let original = ctx.data_mut(|d| d.get_temp_mut_or_insert_with(egui::Id::unique("fox-initial-name").with(id), || stem.clone()).clone());
+        app.delivery.tab_edit = Some(TabEdit { anchor, original, id: photocraft_doc::DocId(id), path, stem, error: String::new(), first: true });
     }
     let Some(mut edit) = app.delivery.tab_edit.take() else { return };
     if !app.session.active().is_some_and(|s| s.doc.id == edit.id && s.path.as_ref() == Some(&edit.path)) {
@@ -1230,10 +1284,19 @@ fn tab_edit(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let mut accept = false;
     let mut cancel = false;
     let en = crate::i18n::current().code() == "en";
-    egui::Modal::new(egui::Id::unique("fox-rename-dialog")).show(ctx, |ui| {
+    let mut save_psd = false;
+    let configured = Path::new(app.delivery.dirs[1].trim()).is_absolute();
+    let modal_id = egui::Id::unique("fox-rename-dialog");
+    let screen = ctx.content_rect();
+    let width = (screen.width() - 32.).clamp(180., 380.);
+    let left = (edit.anchor.x - width / 2.).clamp(screen.left(), (screen.right() - width - 16.).max(screen.left()));
+    let top = (edit.anchor.y + 5.).min(screen.bottom() - 125.).max(screen.top());
+    let area = egui::Modal::default_area(modal_id).anchor(egui::Align2::LEFT_TOP, egui::pos2(left, top) - screen.min);
+    egui::Modal::new(modal_id).area(area).show(ctx, |ui| {
+        ui.set_width(width);
         ui.heading(if en { "Rename file" } else { "重命名文件" });
         ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut edit.stem).desired_width(280.));
+            let r = ui.add(egui::TextEdit::singleline(&mut edit.stem).desired_width(width - 120.));
             if edit.first {
                 r.request_focus();
                 edit.first = false;
@@ -1244,6 +1307,12 @@ fn tab_edit(app: &mut PhotocraftApp, ctx: &egui::Context) {
                     state.store(ctx, r.id);
                 }
             }
+            if ui.button(if en { "Reset" } else { "重置" }).clicked() {
+                edit.stem.clone_from(&edit.original);
+                edit.error.clear();
+                edit.first = true;
+                r.request_focus();
+            }
             if let Some(ext) = src.extension() {
                 ui.label(format!(".{}", ext.to_string_lossy()));
             }
@@ -1253,19 +1322,37 @@ fn tab_edit(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         ui.horizontal(|ui| {
             cancel = ui.button(if en { "Cancel" } else { "取消" }).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if configured {
+                save_psd = ui.button(if en { "Save PSD" } else { "保存 PSD" })
+                    .on_hover_text(if en { "Save a copy in the archive folder" } else { "按输入名称另存到归档目录，保留原文件" }).clicked();
+            }
             accept = ui.button(if en { "Rename" } else { "重命名" }).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter));
         });
     });
     if cancel {
         return;
     }
-    if accept && crate::jobs_ui::save_progress(app, edit.id).is_none() {
+    if (accept || save_psd) && crate::jobs_ui::save_progress(app, edit.id).is_none() {
         let name = edit.stem.trim();
         let name = if Path::new(name).extension().zip(src.extension()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b)) {
             Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or(name)
         } else {
             name
         };
+        if save_psd {
+            let name = Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("psd"))
+                .then(|| Path::new(name).file_stem().and_then(|n| n.to_str())).flatten().unwrap_or(name);
+            match tab_archive_psd(app, name) {
+                Ok(dest) => {
+                    app.ui.status = format!("{} · {}", if en { "PSD saved" } else { "已保存 PSD" }, dest.display());
+                    app.ui.status_error = false;
+                    return;
+                }
+                Err(error) => edit.error = error,
+            }
+            app.delivery.tab_edit = Some(edit);
+            return;
+        }
         match rename(src, name) {
             Ok(path) => {
                 let new = path.to_string_lossy().into_owned();
@@ -1406,4 +1493,62 @@ pub(crate) fn expand_canvas(app:&mut PhotocraftApp){
     app.delivery.desk.expand_canvas();
     initialize(app);
     if let Err(e)=crate::panel_docking::show_panel(app,"studioImage",Some(true)){app.delivery.message=e;}
+}
+
+#[test]
+fn station_tab_archive_and_reset() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 80, "height": 40})).unwrap();
+    let path = dir.path().join("original.jpg").to_string_lossy().into_owned();
+    let st = app.session.active_mut().unwrap();
+    st.path = Some(path.clone());
+    let id = st.doc.id.0;
+    assert!(tab_archive_psd(&mut app, "new").is_err());
+    app.delivery.dirs[1] = dir.path().to_string_lossy().into_owned();
+    app.services.export = Some(Box::new(|_, _, _| Ok((b"test".to_vec(), vec![]))));
+    app.services.write_new = Some(Box::new(|p, bytes| std::fs::write(p, bytes).map_err(|e| e.to_string())));
+    assert!(tab_archive_psd(&mut app, "../bad").is_err());
+    let copy = tab_archive_psd(&mut app, "new").unwrap();
+    assert!(copy.starts_with(dir.path()) && copy.ends_with("new.psd"));
+    assert_ne!(copy, tab_archive_psd(&mut app, "new").unwrap());
+    assert_eq!(app.session.active().unwrap().path.as_deref(), Some(path.as_str()));
+    let mut h = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900., 650.))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| tab_edit(app, ui.ctx()), app);
+    h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("fox-tab-rename"), (id, path, egui::pos2(240., 100.))));
+    h.run_steps(4);
+    h.state_mut().delivery.tab_edit.as_mut().unwrap().stem = "changed".into();
+    h.run_steps(2);
+    let reset = if crate::i18n::current().code() == "en" { "Reset" } else { "重置" };
+    h.get_by_label(reset).click();
+    h.run_steps(3);
+    assert_eq!(h.state().delivery.tab_edit.as_ref().unwrap().stem, "original");
+    for (name, visuals) in [("light", egui::Visuals::light()), ("dark", egui::Visuals::dark())] {
+        h.ctx.set_visuals(visuals);
+        h.run_steps(3);
+        if let Ok(dir) = std::env::var("PCS_SCREENSHOTS") {
+            h.render().unwrap().save(format!("{dir}/rename-{name}.png")).unwrap();
+        }
+    }
+}
+
+fn station_check<'a>(ui: &mut egui::Ui, checked: &'a mut bool, label: impl egui::IntoAtoms<'a>) -> egui::Response {
+    if !*checked { return ui.checkbox(checked, label); }
+    let saved = ui.visuals().widgets.clone();
+    let accent = ui.visuals().selection.bg_fill;
+    let mark = if accent.intensity() > 0.58 { egui::Color32::BLACK } else { egui::Color32::WHITE };
+    let old_text = ui.visuals().override_text_color;
+    let text = ui.visuals().text_color();
+    let v = ui.visuals_mut();
+    v.override_text_color = Some(text);
+    let w = &mut v.widgets;
+    for state in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+        state.bg_fill = accent;
+        state.fg_stroke.color = mark;
+    }
+    let response = ui.checkbox(checked, label);
+    ui.visuals_mut().widgets = saved;
+    ui.visuals_mut().override_text_color = old_text;
+    response
 }

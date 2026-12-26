@@ -95,7 +95,10 @@ impl Proof {
                 {
                     self.receipt_paths.retain(|old|old!=p && old.is_file());
                     self.receipt_paths.push(p.to_owned());
-                    let msg=serde_json::to_string(&self.receipt_paths).map_err(|e|e.to_string())?;
+                    let msg=serde_json::to_string(&serde_json::json!({
+                        "paths": &self.receipt_paths,
+                        "detail": &self.detail
+                    })).map_err(|e|e.to_string())?;
                     if prior.stdin.as_mut().is_some_and(|pipe|writeln!(pipe,"{msg}").is_ok()){
                         self.recent=Some(prior);
                         self.detail.clear();
@@ -192,7 +195,7 @@ impl Proof {
     pub(super) fn edit(&mut self, ui: &mut Ui) {
         self.init();
         let old = (self.enabled, self.style.clone());
-        ui.checkbox(&mut self.enabled, crate::i18n::station("审稿水印"));
+        crate::export_dialog::studio::station_check(ui, &mut self.enabled, crate::i18n::station("审稿水印"));
         ui.weak(crate::i18n::station("显示在画布及 F10、F12 成品中。PSD 和单层导出保持原样。"));
         ui.separator();
         ui.strong(crate::i18n::station("内置样式"));

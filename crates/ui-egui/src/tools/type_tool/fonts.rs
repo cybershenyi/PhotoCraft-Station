@@ -249,7 +249,7 @@ pub(crate) fn finish_font_state(app: &mut PhotocraftApp, state: FontSourceState)
 fn associated(family: &str, query: &str) -> bool {
     const NAMES: &[(&str, &str)] = &[
         ("mtnewdigitaldisplay", "美团 美团新数字体"), ("meituan","美团"), ("mtfin","美团"), ("美团新数字体","美团 mtnewdigitaldisplay"),
-        ("misans", "小米 米家 红米 后来者 总有机会"),
+        ("misans", "小米 xiaomi redmi 米家 红米 后来者 总有机会"),
         ("opposans", "欧珀 绿厂 黑厂 一加"),
         ("harmonyos", "华为 遥遥领先 永远追不上 鸿蒙 花厂 hm hongmeng"),
         ("huaweisans", "华为 遥遥领先 永远追不上 花厂"),
@@ -343,19 +343,16 @@ pub(super) fn search_field(app: &mut PhotocraftApp, ui: &mut egui::Ui, compact: 
             ui.ctx().data_mut(|d|d.insert_temp(key,map.clone()));
             map
         });
-        if term.is_empty() && !app.ui.recent_fonts.is_empty() {
-            ui.weak(crate::i18n::station("最近使用"));
-            for name in app.ui.recent_fonts.iter().take(10) {
-                if ui.selectable_label(false,name.as_str()).clicked(){pick=Some(name.clone());ui.close();}
-            }
-            ui.separator();
-        }
         let synonyms:Vec<_>=include_str!("../../station-fonts.tsv").lines().filter_map(|v|v.split_once('\t'))
             .filter(|(_,keys)|keys.to_lowercase().contains(&term)).map(|(name,_)|name.to_lowercase()).collect();
         let mut found: Vec<_> = names.iter().filter(|n| term.is_empty() || rank(n,&term)<3 ||
             synonyms.iter().any(|s|n.to_lowercase().contains(s.as_str())) ||
             links.iter().any(|(k,v)|k.contains(&term)&&v.contains(n))).collect();
-        found.sort_by_cached_key(|n|rank(n,&term));
+        if term.is_empty() {
+            found.sort_by_cached_key(|name| app.ui.recent_fonts.iter().position(|n| n == *name).unwrap_or(usize::MAX));
+        } else {
+            found.sort_by_cached_key(|n| rank(n, &term));
+        }
         if term.starts_with("vivo") {
             if let Some(index) = found.iter().position(|name| name.eq_ignore_ascii_case("vivo Sans SC VF")) {
                 found[..=index].rotate_right(1);
@@ -374,26 +371,31 @@ pub(super) fn search_field(app: &mut PhotocraftApp, ui: &mut egui::Ui, compact: 
             pick=found.get(ix).map(|v|(*v).clone());
             ui.close();
         }
+        let expanded_id = id.with("expanded-family");
+        if edit.changed() { ui.ctx().data_mut(|d| d.remove::<String>(expanded_id)); }
+        let expanded = ui.ctx().data(|d| d.get_temp::<String>(expanded_id));
         let mut rows=Vec::new();
         for family in &found {
             rows.push((*family,None));
-            if !term.is_empty() && found.len()<=60 {
+            if expanded.as_ref() == Some(*family) {
                 let mut faces=photocraft_text::fonts::catalog().styles(family);
                 faces.sort_by_key(|f|(!regular(&f.style),f.weight as u16,f.italic));
                 faces.dedup_by(|a,b|a.style==b.style);
                 for f in faces { rows.push((*family,Some((f.style,f.weight as u16,f.italic)))); }
             }
         }
-        let list_height = ui.available_height().clamp(72., 540.);
+        const ROW: f32 = 20.;
+        ui.spacing_mut().item_spacing.y = 1.;
+        let list_height = ui.available_height().clamp(ROW, 20. * (ROW + 1.) - 1.);
         egui::ScrollArea::vertical().id_salt((&term,id)).min_scrolled_height(list_height).max_height(list_height).auto_shrink([false, true])
-            .show_rows(ui, 24., rows.len(), |ui, range| {
+            .show_rows(ui, ROW, rows.len(), |ui, range| {
             for i in range {
                 let (family,face)=&rows[i];
                 let (label,pad)=match face {
                     Some((name,w,_))=>(format!("{name}  ·  {w}"),24.),
                     None=>(display_family(family,english),7.),
                 };
-                let (rect,r)=ui.allocate_exact_size(egui::vec2(ui.available_width(),24.),egui::Sense::click());
+                let (rect,r)=ui.allocate_exact_size(egui::vec2(ui.available_width(),ROW),egui::Sense::click());
                 if !term.is_empty() && face.is_none() && found.get(ix)==Some(family){
                     ui.painter().rect_filled(rect,4.,ui.visuals().selection.bg_fill.gamma_multiply(0.28));
                     if ui.input(|i|i.key_pressed(egui::Key::ArrowDown)||i.key_pressed(egui::Key::ArrowUp)){r.scroll_to_me(None);}
@@ -404,6 +406,25 @@ pub(super) fn search_field(app: &mut PhotocraftApp, ui: &mut egui::Ui, compact: 
                 }
                 ui.painter().with_clip_rect(rect).text(rect.left_center()+egui::vec2(pad,0.),egui::Align2::LEFT_CENTER,
                     &label,egui::FontId::proportional(12.),ui.visuals().text_color());
+                if face.is_none() {
+                    let center = rect.right_center() - egui::vec2(12., 0.);
+                    let open = expanded.as_ref() == Some(*family);
+                    let axis = if open { egui::vec2(0., 1.) } else { egui::vec2(1., 0.) };
+                    let cross = egui::vec2(-axis.y, axis.x);
+                    let base = center - axis * 2.;
+                    for sign in [-1., 1.] {
+                        ui.painter().line_segment([base + cross * (sign * 3.5), center + axis * 2.],
+                            egui::Stroke::new(1.3, ui.visuals().text_color()));
+                    }
+                    if r.clicked() && r.interact_pointer_pos().is_some_and(|p| p.x >= rect.right() - 26.) {
+                        ui.ctx().data_mut(|d| {
+                            if open { d.remove::<String>(expanded_id); }
+                            else { d.insert_temp(expanded_id, (*family).clone()); }
+                        });
+                        edit.request_focus();
+                        continue;
+                    }
+                }
                 if r.on_hover_text(family.as_str()).clicked(){
                     pick=Some((*family).clone());
                     picked_style=face.as_ref().map(|f|f.0.clone());
@@ -463,7 +484,8 @@ pub(crate) fn rank(name:&str,q:&str)->u8{
     let key=normalize(name);
     let local=normalize(&display_family(name,false));
     let q=normalize(q);
-    if local==q || key==q {0}
+    if key == "misans" && matches!(q.as_str(), "米" | "小米" | "米家" | "红米" | "xiaomi" | "redmi" | "mi") {0}
+    else if local==q || key==q {0}
     else if local.starts_with(&q)||key.starts_with(&q){1}
     else if local.contains(&q)||associated(name,&q)||
         (key.starts_with("harmonyossans") && "鸿蒙黑体".contains(&q))||
@@ -479,5 +501,35 @@ pub(crate) fn recent(app:&mut PhotocraftApp,name:&str){
     let dir=crate::export_dialog::studio::config();
     if std::fs::create_dir_all(&dir).is_ok(){
         let _=std::fs::write(dir.join("recent-families.json"),serde_json::to_vec(list).unwrap_or_default());
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", windows)))]
+#[test]
+fn station_misans_first() {
+    for query in ["米", "小米", "xiaomi", "红米", "mi"] {
+        assert!(rank("MiSans", query) < rank("小米兰亭", query));
+        assert!(rank("MiSans", query) < rank("MISANS17", query));
+    }
+    assert!(rank("小米兰亭", "小米兰亭") < rank("MiSans", "小米兰亭"));
+}
+
+#[cfg(all(test, any(target_os = "macos", windows)))]
+#[test]
+fn station_misans_candidate_list_themes() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", serde_json::json!({"width": 200, "height": 100})).unwrap();
+    app.session.edit_prefs(|p| p.type_.show_font_names_in_english = true);
+    let mut h = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(400., 650.))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| search_field(app, ui, None), app);
+    h.get_by_label("Font family").click();
+    h.run_steps(3);
+    for (name, visuals) in [("light", egui::Visuals::light()), ("dark", egui::Visuals::dark())] {
+        h.ctx.set_visuals(visuals);
+        h.run_steps(3);
+        if let Ok(dir) = std::env::var("PCS_SCREENSHOTS") {
+            h.render().unwrap().save(format!("{dir}/fonts-{name}.png")).unwrap();
+        }
     }
 }

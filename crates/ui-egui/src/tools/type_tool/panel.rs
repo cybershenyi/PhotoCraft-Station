@@ -101,7 +101,7 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
         ui.allocate_ui(egui::vec2(w,23.),|ui| {ui.set_width(w);fonts::related_search(app,ui);});
         let current=values::character_values(app);
         let style=current.style.clone().unwrap_or_default();
-        egui::ComboBox::from_id_salt("station-style").width(ui.available_width()).selected_text(&style).show_ui(ui,|ui|{
+        let style_picker = egui::ComboBox::from_id_salt("station-style").width(ui.available_width()).selected_text(&style).show_ui(ui,|ui|{
             for name in values::style_names(app,&current){
                 if ui.selectable_label(style==name,&name).clicked(){
                     app.ui.tool_options.type_style=name.clone();
@@ -109,6 +109,7 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
                 }
             }
         });
+        ui.ctx().accesskit_node_builder(style_picker.response.id, |node| node.set_label(if crate::i18n::current().code().starts_with("zh") { "字体样式" } else { "Font style" }));
     });
     let shown = values::character_values(app);
     #[cfg(any(target_os="macos",windows))]
@@ -135,7 +136,7 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
         ui.spacing_mut().item_spacing.x=3.;
         if anti_alias {
             ui.add_space((ui.available_width() - if zh { 158. } else { 210. }).max(0.));
-            ui.label(if zh {"抗锯齿"}else{"Anti-aliasing"});
+            let aa_label = ui.label(if zh {"抗锯齿"}else{"Anti-aliasing"});
             let width=ui.available_width();
             let words=Env::of(ui).words::<TypeOptionWords>();
             let active=values::anti_alias(app);
@@ -158,7 +159,7 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
                     }
                 }
 
-            }).response.on_hover_text(if zh{"文字抗锯齿"}else{"Anti-aliasing"});
+            }).response.labelled_by(aa_label.id).on_hover_text(if zh{"文字抗锯齿"}else{"Anti-aliasing"});
         }
     });
     #[cfg(any(target_os="macos",windows))]
@@ -219,7 +220,7 @@ fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
                 let options = if zh { options } else {
                     [["Default", "Basic", "Strict"], ["None", "Adjacent", "Compact"], ["None", "Regular", "Forced"]][index]
                 };
-                ui.label(if zh { label } else { ["Kinsoku", "Compression", "Hanging punctuation"][index] });
+                let field_label = ui.label(if zh { label } else { ["Kinsoku", "Compression", "Hanging punctuation"][index] });
                 egui::ComboBox::from_id_salt(key).width(width).truncate()
                     .selected_text(if mixed { "—" } else { options[current.min(2) as usize] })
                     .show_ui(ui, |ui| {
@@ -228,7 +229,7 @@ fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
                                 values::station_edit(app, json!({(key): i}));
                             }
                         }
-                    });
+                    }).response.labelled_by(field_label.id);
                 ui.end_row();
             }
             ui.label(if zh { "中西文间距" } else { "CJK spacing" });

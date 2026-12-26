@@ -19,7 +19,7 @@ mod defaults;
 mod editing;
 pub(crate) mod fonts;
 mod host;
-mod rich_clipboard;
+pub(crate) mod rich_clipboard;
 mod insertion_style;
 mod local_history;
 

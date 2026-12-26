@@ -392,7 +392,7 @@ impl Shortcuts {
                     response.context_menu(|ui| {
                         if id=="studioNotes" && ui.button("固定当前画面").clicked(){self.action=Some("capture-pin");ui.close();}
                         if id=="studioNotes" && ui.button(crate::i18n::station("粘贴参考图")).clicked(){self.action=Some("paste-pin");ui.close();}
-                        if ui.checkbox(&mut self.icons_only, crate::i18n::station("仅显示图标")).changed() {
+                        if crate::export_dialog::studio::station_check(ui, &mut self.icons_only, crate::i18n::station("仅显示图标")).changed() {
                             self.changed = true;
                             ui.close();
                         }

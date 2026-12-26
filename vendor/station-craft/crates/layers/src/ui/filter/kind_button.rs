@@ -1,4 +1,4 @@
-//! The compact, neutral toggles used only by the Kind and Smart Object filters.
+//! The compact, neutral toggles used by the layer filters and lock row.
 
 use craft_behavior::{IconId, Metrics, Sense};
 use craft_theme::{Flags, Resolve as _, Rgba, StateMix, Stateful, States, relative_luminance};
@@ -35,11 +35,20 @@ pub(crate) struct KindButton<'a> {
     common: Common,
     value: Bind<'a, bool>,
     icon: IconId,
+    #[style_key]
+    lock_slot: bool,
 }
 
 impl<'a> KindButton<'a> {
     pub(crate) fn new(label: Label, value: Bind<'a, bool>, icon: IconId) -> Self {
-        Self { common: Common::new(), value, icon }.label(label)
+        Self { common: Common::new(), value, icon, lock_slot: false }.label(label)
+    }
+}
+
+impl KindButton<'_> {
+    pub(crate) fn lock_slot(mut self) -> Self {
+        self.lock_slot = true;
+        self
     }
 }
 
@@ -51,7 +60,7 @@ impl Component for KindButton<'_> {
     type Style = KindButtonStyle;
     type Output = EditResponse<bool>;
 
-    fn style(cx: &StyleCx<'_>, _: KindButtonStyleKey) -> KindButtonStyle {
+    fn style(cx: &StyleCx<'_>, key: KindButtonStyleKey) -> KindButtonStyle {
         let dropdown = cx.dropdown();
         let colors = &cx.tokens.color;
         let clear = cx.color(Rgba::TRANSPARENT);
@@ -76,9 +85,9 @@ impl Component for KindButton<'_> {
             plate_visible: Stateful::new(1.0).off(States::new(0.0, 1.0, 1.0, 1.0)).when(Flags::CHECKED, 1.0),
             press_preview: Stateful::new(0.0).off(States::new(0.0, 0.0, 1.0, 0.0)),
             // These dense filter slots touch at their pitch; the surrounding bar keeps its usual spacing.
-            metrics: Metrics::new().min_size(SLOT_SIZE),
+            metrics: Metrics::new().min_size(if key.lock_slot { Vec2::splat(cx.control().height) } else { SLOT_SIZE }),
             focus: cx.focus_look(),
-            icon: IconLook::new(cx.glyph(), Stateful::new(ink).off(States::new(ink, ink, ink, disabled))),
+            icon: IconLook::new(cx.tokens.size.icon.glyph_md, Stateful::new(ink).off(States::new(ink, ink, ink, disabled))),
         }
     }
 
@@ -95,7 +104,7 @@ impl Component for KindButton<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        cx.join_roving();
+        if !self.lock_slot { cx.join_roving(); }
         if cx.activation().is_some() {
             cx.set(!cx.value().copied().unwrap_or(false));
         }

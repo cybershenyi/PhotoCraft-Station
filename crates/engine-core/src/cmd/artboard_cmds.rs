@@ -1742,3 +1742,38 @@ mod pdf_zip_encoding_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/tests.rs"]
 mod tests;
+
+
+/// Rotate an imported PDF page in its own coordinate system. Preserve the gaps
+/// in the horizontal page strip, including hidden pages, in one undo step.
+pub fn rotate_pdf_page(session: &mut Session, id: LayerId, clockwise: bool) -> Result<()> {
+    use crate::canvas_geom::{Turn, remap_layers, transform_layer_geometry};
+    let turn = if clockwise { Turn::Cw90 } else { Turn::Ccw90 };
+    let shift = session.edit("旋转 PDF 页面", |doc, _| {
+        let page = doc.layer(id).and_then(Layer::artboard).ok_or(EngineError::NoLayer(id))?.rect;
+        let (x, y) = (page.x0, page.y0);
+        let (w, h) = (page.width() as i32, page.height() as i32);
+        let dx = h - w;
+        let origin = Affine::translate(f64::from(x), f64::from(y));
+        let a = origin.mul(&turn.affine(f64::from(w), f64::from(h))).mul(&Affine::translate(-f64::from(x), -f64::from(y)));
+        let map = turn.pixel_map(w,h);
+        let dpi = doc.resolution_dpi;
+        for layer in &mut doc.layers {
+            let Some(board) = layer.artboard() else {continue};
+            let rect = board.rect;
+            if layer.id == id {
+                remap_layers(std::slice::from_mut(layer), &|px,py| {
+                    let (u,v) = map(px-x,py-y);
+                    (u+x,v+y)
+                });
+                transform_layer_geometry(layer,&a,true,dpi);
+            } else if dx != 0 && rect.y0 == y && rect.x0 >= page.x1 {
+                remap_layers(std::slice::from_mut(layer), &|px,py|(px+dx,py));
+                transform_layer_geometry(layer,&Affine::translate(f64::from(dx),0.),true,dpi);
+            }
+        }
+        Ok(fit_canvas(doc))
+    })?;
+    follow_shift(session,shift);
+    Ok(())
+}

@@ -40,6 +40,7 @@ struct Options {
     gamma: f32,
     ink: u8,
     paper: u8,
+    bold: u8,
     fill: bool,
     tint: [u8; 3],
 }
@@ -51,7 +52,7 @@ struct Repair {
 }
 impl Default for Options {
     fn default() -> Self {
-        Self { channel: 0, light: false, black: 0, white: 255, gamma: 1., ink: 0, paper: 0, fill: false, tint: [0; 3] }
+        Self { channel: 0, light: false, black: 0, white: 255, gamma: 1., ink: 0, paper: 0, bold: 0, fill: false, tint: [0; 3] }
     }
 }
 fn gray(c: usize, p: [u8; 4]) -> u8 {
@@ -93,6 +94,35 @@ fn stroke(pic: &mut [u8], width: u32, height: u32, s: &Repair, ratio: f32) {
         }
     }
 }
+// One pass adds the four immediate neighbours. Always sample the previous pass
+// so a stroke cannot bleed along the scan direction. Carry the winning ink colour.
+fn thicken(pic: &mut RgbaImage, radius: u8, coverage: &[u8]) {
+    let w = pic.width() as usize;
+    let h = pic.height() as usize;
+    for _ in 0..radius {
+        let before = pic.clone();
+        let src = before.as_raw();
+        for (i, p) in pic.pixels_mut().enumerate() {
+            let cap = coverage.get(i).copied().unwrap_or(255);
+            if p[3] >= cap {
+                continue;
+            }
+            let x = i % w;
+            let y = i / w;
+            let mut best = i;
+            for j in [if x > 0 { i - 1 } else { i }, if x + 1 < w { i + 1 } else { i }, if y > 0 { i - w } else { i }, if y + 1 < h { i + w } else { i }] {
+                if src[j * 4 + 3] > src[best * 4 + 3] {
+                    best = j;
+                }
+            }
+            if best != i {
+                p.0.copy_from_slice(&src[best * 4..best * 4 + 4]);
+                p[3] = p[3].min(cap);
+            }
+        }
+    }
+}
+
 pub(super) fn start(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
     let st = app.session.active().ok_or("请先打开图片")?;
     let id = st.active_layer.ok_or("请选择图层")?;
@@ -118,8 +148,7 @@ pub(super) fn start(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), 
         histogram: [0; 256],
         auto: [0, 255],
         handle: None,
-        view: std::fs::read_to_string(super::config().join("cutout-view"))
-            .ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|v| *v < 3).unwrap_or(1),
+        view: std::fs::read_to_string(super::config().join("cutout-view")).ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|v| *v < 3).unwrap_or(1),
         output: 0,
         zoom: 0.,
         pan: egui::Vec2::ZERO,
@@ -177,7 +206,8 @@ impl Cutout {
     }
     fn render(&self, proxy: bool) -> Option<(RgbaImage, Vec<u8>)> {
         let src = self.source.as_ref()?;
-        let mut pic = if proxy && src.width().max(src.height()) > 1600 {
+        let bold = self.options.bold > 0 && !(proxy && self.view == 0);
+        let mut pic = if proxy && !bold && src.width().max(src.height()) > 1600 {
             image::imageops::resize(
                 src,
                 ((src.width() as f64 * 1600.) / src.width().max(src.height()) as f64).round().max(1.) as u32,
@@ -196,16 +226,23 @@ impl Cutout {
         for s in &self.strokes {
             stroke(&mut mask, w, h, s, ratio)
         }
+        let mut coverage = Vec::new();
+        if bold && self.selection.is_some() {
+            coverage.reserve(mask.len());
+        }
         for ((x, y, p), m) in pic.enumerate_pixels_mut().zip(mask.iter_mut()) {
             if let Some(sel) = &self.selection {
                 let v = sel.sample_channel(self.rect.x0 + (x as f32 / ratio) as i32, self.rect.y0 + (y as f32 / ratio) as i32, 0);
+                if bold {
+                    coverage.push((v * 255.).round() as u8);
+                }
                 *m = (v * f32::from(*m)).round() as u8
             }
             let alpha = ((u32::from(*m) * u32::from(p[3]) + 127) / 255) as u8;
             if proxy && self.view == 0 {
                 continue;
             }
-            if proxy && self.view == 2 {
+            if !bold && proxy && self.view == 2 {
                 *p = Rgba([alpha, alpha, alpha, 255]);
                 continue;
             }
@@ -213,6 +250,18 @@ impl Cutout {
                 p.0[..3].copy_from_slice(&opt.tint)
             }
             p[3] = alpha;
+        }
+        if bold {
+            thicken(&mut pic, opt.bold, &coverage);
+            for (p, m) in pic.pixels_mut().zip(&mut mask) {
+                *m = p[3];
+                if proxy && self.view == 2 {
+                    *p = Rgba([*m, *m, *m, 255]);
+                }
+            }
+            if proxy && w.max(h) > 1600 {
+                pic = image::DynamicImage::ImageRgba8(pic).thumbnail(1600, 1600).into_rgba8();
+            }
         }
         Some((pic, mask))
     }
@@ -330,6 +379,12 @@ impl Cutout {
         ui.spacing_mut().slider_width = (ui.available_width() - 138.).max(80.);
         ui.add(egui::Slider::new(&mut self.options.ink, 0..=100).text("增强笔迹"));
         ui.add(egui::Slider::new(&mut self.options.paper, 0..=100).text("去除底色"));
+        ui.horizontal(|ui| {
+            ui.label("加粗").on_hover_text("向上下左右扩展笔迹，按原图像素计算");
+            for r in 0..=2 {
+                ui.selectable_value(&mut self.options.bold, r, format!("{r} px"));
+            }
+        });
         ui.separator();
         ui.strong("03    输出");
         ui.horizontal_wrapped(|ui| {
@@ -339,7 +394,7 @@ impl Cutout {
         });
         ui.add_enabled_ui(self.output == 0, |ui| {
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.options.fill, "填充颜色");
+                crate::export_dialog::studio::station_check(ui, &mut self.options.fill, "填充颜色");
                 if ui.button("纯黑").clicked() {
                     self.options.tint = [0; 3];
                     self.options.fill = true
@@ -449,7 +504,7 @@ impl Cutout {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut self.repair, "修补");
+            crate::export_dialog::studio::station_check(ui, &mut self.repair, "修补");
             ui.add_enabled_ui(self.repair, |ui| {
                 ui.selectable_value(&mut self.restore, false, "擦除");
                 ui.selectable_value(&mut self.restore, true, "恢复");
@@ -548,6 +603,24 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bold_keeps_ink_center_color_and_selection() {
+        let mut pic = RgbaImage::from_pixel(7, 7, Rgba([255, 255, 255, 0]));
+        let ink = Rgba([12, 34, 56, 222]);
+        pic.put_pixel(3, 3, ink);
+        let mut cap = [255; 49];
+        cap[23] = 0;
+        cap[25] = 100;
+        thicken(&mut pic, 1, &cap);
+        assert_eq!(*pic.get_pixel(3, 2), ink);
+        assert_eq!(pic.get_pixel(2, 3)[3], 0);
+        assert_eq!(pic.get_pixel(4, 3)[3], 100);
+        assert_eq!(pic.get_pixel(3, 5)[3], 0);
+        thicken(&mut pic, 1, &cap);
+        assert_eq!(*pic.get_pixel(3, 5), ink);
+        assert_eq!(*pic.get_pixel(3, 1), ink);
+        assert_eq!(*pic.get_pixel(3, 3), ink);
+    }
     #[test]
     fn endpoints_and_inversion() {
         for light in [true, false] {

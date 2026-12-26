@@ -293,20 +293,20 @@ impl Desk {
             if let Ok(result) = rx.try_recv()
                 && let Some((i, account, _)) = self.models_rx.take()
             {
-                if self.seats[i].account(i) == account {
+                if self.index == i && self.seats[i].account(i) == account {
                     match result {
                         Ok(_) if self.testing && self.seats[i].base==ARK_PLAN => {
-                            self.message="Agent Plan 已连通，未生成图片，未验证模型额度。".into();
+                            self.model_feedback="Agent Plan 已连通，未生成图片，未验证模型额度。".into();
                         }
                         Ok(list) if self.testing => {
-                            self.message=if list.contains(&self.seats[i].model) {"已连通，模型列表包含当前 ID。尚未验证生图权限。"}else{"已连通，列表未找到当前模型 ID，请核对模型及权限。"} .into();
+                            self.model_feedback=if list.contains(&self.seats[i].model) {"已连通，模型列表包含当前 ID。尚未验证生图权限。"}else{"已连通，列表未找到当前模型 ID，请核对模型及权限。"} .into();
                         }
                         Ok(list) => {
-                            self.message = format!("发现 {} 个模型", list.len());
+                            self.model_feedback = format!("发现 {} 个模型", list.len());
                             for id in list {if !self.seats[i].alternatives.contains(&id){self.seats[i].alternatives.push(id);}}
                             self.persist();
                         }
-                        Err(e) => self.message = e,
+                        Err(e) => self.model_feedback = e,
                     }
                 }
             }
@@ -316,7 +316,8 @@ impl Desk {
                 self.message = "已有八个任务运行中".into();
                 break;
             }
-            let seat = draft.seat.clone();
+            let mut seat = draft.seat.clone();
+            seat.avatar = Some(Self::seat_avatar(&seat, draft.index));
             let i = draft.index;
             let key = self.session_keys.get(&seat.account(i)).cloned();
             let prompt = draft.prompt.clone();

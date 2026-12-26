@@ -46,9 +46,9 @@ fn live_menu(app: &mut PhotocraftApp) -> CanvasToolMenu {
 fn expect_antialias(app: &PhotocraftApp, menu: &CanvasToolMenu, checked: Option<&str>) {
     let entries = entries(app, menu);
     for id in ANTIALIAS {
-        let item = entries.iter().find(|entry| entry.value().is_some_and(|value| value == id)).unwrap_or_else(|| panic!("missing {id}"));
-        assert_eq!(item.is_enabled(), checked.is_some(), "{id} availability");
-        assert_eq!(item.is_checked(), checked == Some(id), "{id} checkmark");
+        assert!(!entries.iter().any(|entry| entry.value().is_some_and(|value| value == id)));
+        assert_eq!(available(app, menu, id), checked.is_some(), "{id} availability");
+        assert_eq!(mode_checked(app, menu, id), checked == Some(id), "{id} checkmark");
     }
 }
 
@@ -102,7 +102,7 @@ fn live_type_antialias_stays_available_in_rgb_8_bit_rgb_32_bit_and_bitmap() {
 }
 
 #[test]
-fn committed_type_context_keeps_its_antialias_controls() {
+fn committed_type_can_change_antialias_outside_compact_menu() {
     let mut app = app(8);
     let layer = app.run("type.create", json!({"text": "Hello", "size": 14, "x": 1, "y": 22})).unwrap()["layer"].clone();
     app.run("type.antiAlias.smooth", json!({"layer": layer})).unwrap();

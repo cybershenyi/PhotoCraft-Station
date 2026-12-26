@@ -106,3 +106,46 @@ fn the_type_mask_edit_keeps_its_own_rows() {
     assert!(listed.contains(&"edit.undo") && listed.contains(&"type.rasterizeTypeLayer"), "the mask edit's rows stay: {listed:?}");
     assert!(!listed.contains(&EDIT_CLEAR), "Clear was measured for type edits only: {listed:?}");
 }
+
+#[test]
+fn compact_type_edit_menu_pastes_source_or_destination_style() {
+    use std::{cell::RefCell, rc::Rc};
+    let (mut app, menu, layer) = editing(Tool::Type, point());
+    let entries = super::entries(&app, &menu);
+    let ids: Vec<_> = entries.iter().filter_map(|e| e.value().map(String::as_str)).collect();
+    assert!(ids.windows(2).any(|pair| pair == ["edit.paste", super::PASTE_PLAIN]));
+    assert!(!ids.iter().any(|id| id.starts_with("type.antiAlias.") || [super::FAUX_BOLD, super::FAUX_ITALIC].contains(id)));
+    let html = Rc::new(RefCell::new(String::new()));
+    let store = html.clone();
+    app.services.clipboard_set_rich = Some(Box::new(move |markup, text| {
+        assert_eq!(text, "H");
+        *store.borrow_mut() = markup;
+        true
+    }));
+    app.services.clipboard_get_html = Some(Box::new(move || Some(html.borrow().clone())));
+    app.services.clipboard_get_text = Some(Box::new(|| Some("H".into())));
+    app.run("type.edit", json!({"layer":layer,"runs":[{"start":0,"end":1,"font":"Example","size":36,"color":"#ff3300"}]})).unwrap();
+    let styles = |app: &PhotocraftApp| crate::type_tool::target_text(app).unwrap().char_runs();
+    let original = styles(&app);
+    assert_eq!(original.len(), 2);
+    let ctx = app.ctx().clone();
+    let ed = app.ui.text_edit.as_mut().unwrap();
+    ed.anchor = 1;
+    ed.caret = 0;
+    choose(&mut app, &ctx, "edit.copy");
+    crate::type_tool::rich_clipboard::flush(&mut app);
+    for (command, expected) in [(super::PASTE_PLAIN, 1), ("edit.paste", 0)] {
+        app.ui.canvas_tool_menu = Some(menu.clone());
+        let ed = app.ui.text_edit.as_mut().unwrap();
+        ed.anchor = 3;
+        ed.caret = 4;
+        choose(&mut app, &ctx, command);
+        assert_eq!(text_of(&app, layer), "HelHo");
+        let runs = styles(&app);
+        let actual = &runs[if expected == 1 { 1 } else { 2 }].style;
+        let source = &original[expected].style;
+        assert_eq!(actual.font_family, source.font_family);
+        assert_eq!(actual.size_pt, source.size_pt);
+        assert_eq!(actual.color, source.color);
+    }
+}

@@ -418,8 +418,11 @@ pub(crate) fn load_thumbnail_image_bounded(path: &str, file_len: u64) -> Option<
     }
 
     // Guard against decompression bombs: bound decoder allocation and dimensions up front
+    let jpeg = ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg");
+    let side = if jpeg { 16384 } else { 4096 };
+    let pixels = if jpeg { 52_000_000 } else { 4096 * 4096 };
     let decode_opts = photocraft_codecs::DecodeOptions {
-        limits: photocraft_codecs::Limits { max_width: 4096, max_height: 4096, max_pixels: 4096 * 4096, max_alloc: 4096 * 4096 * 4 },
+        limits: photocraft_codecs::Limits { max_width: side, max_height: side, max_pixels: pixels, max_alloc: pixels * 4 },
         ..Default::default()
     };
 
@@ -454,8 +457,8 @@ pub(crate) fn load_thumbnail_image_bounded(path: &str, file_len: u64) -> Option<
         && let Ok(img) = photocraft_codecs::decode_with(&bytes, &decode_opts)
     {
         let (w, h) = img.dimensions();
-        // Guard against decompression bombs: don't expand > 4096 images to gigabytes of RGBA
-        if w > 0 && h > 0 && w <= 4096 && h <= 4096 {
+        // Keep total decoded pixels bounded for wide and portrait photos.
+        if w > 0 && h > 0 && u64::from(w) * u64::from(h) <= pixels as u64 {
             let rgba = img.convert(photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8);
             return downsample_rgba(w, h, rgba.data(), 256);
         }
@@ -874,4 +877,17 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
+}
+
+#[cfg(all(test,not(target_arch="wasm32")))]
+#[test]
+fn station_wide_jpeg_thumbnail() {
+    use photocraft_codecs::*;
+    let img = Image::from_raw(6048, 64, ChannelLayout::Rgb, SampleType::U8, vec![100;6048*64*3]).unwrap();
+    let bytes = encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
+    let path = std::env::temp_dir().join(format!("pcs-wide-{}.jpeg",std::process::id()));
+    std::fs::write(&path,&bytes).unwrap();
+    let thumb = load_thumbnail_image_bounded(path.to_str().unwrap(),bytes.len() as u64);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(thumb.unwrap().width(),256);
 }

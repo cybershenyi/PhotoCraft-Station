@@ -12,7 +12,11 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// 1000 × 700 with Board1 holding layer A, and D, a loose layer; `board` picks which is selected. Move tool.
 fn harness(board: bool) -> (H, u64) {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
+    harness_at_width(board, 1400.)
+}
+
+fn harness_at_width(board: bool, width: f32) -> (H, u64) {
+    let mut h = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(width, 900.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 1000, "height": 700, "background": "white"})).unwrap();
@@ -59,4 +63,34 @@ fn a_lock_set_by_a_command_keeps_the_tool() {
     h.run_steps(3);
     assert!(locked(&h, board), "the board locks");
     assert_eq!(h.state().ui.tool, Tool::Move);
+}
+
+#[test]
+fn pdf_turn_only_current_board_from_move_bar() {
+    use crate::theme::AppTheme;
+    let (mut h, _) = harness_at_width(false, 2100.);
+    let app = h.state_mut();
+    app.run("file.new", json!({"name":"pages.pdf","width":340,"height":160,"background":"transparent"})).unwrap();
+    let boards = [0, 120, 240].map(|x| {
+        app.run("layer.new.artboard", json!({"rect":[x,0,100,160],"background":"white"})).unwrap()["layer"].as_u64().unwrap()
+    });
+    app.run("layer.select", json!({"layer":boards[1]})).unwrap();
+    app.ui.tool = Tool::Move;
+    let ctx = app.ctx().clone();
+    for (name, palette, label, width) in [
+        ("dark", AppTheme::pro(), "Rotate 90° Clockwise", 160),
+        ("light", AppTheme::pro_light(), "Rotate 90° Counter Clockwise", 100),
+    ] {
+        h.state_mut().set_theme(&ctx, palette);
+        h.run_steps(6);
+        h.get_by_label("Lock all").hover();
+        h.run_steps(2);
+        if let Ok(dir) = std::env::var("PCS_SCREENSHOTS") {
+            h.render().unwrap().save(format!("{dir}/editor-{name}.png")).unwrap();
+        }
+        h.get_by_label(label).click();
+        h.run_steps(4);
+        let doc = &h.state().session.active().unwrap().doc;
+        assert_eq!(boards.map(|id| doc.layer(photocraft_doc::LayerId(id)).unwrap().artboard().unwrap().rect.width()), [100, width, 100]);
+    }
 }

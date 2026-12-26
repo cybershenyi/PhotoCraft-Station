@@ -71,6 +71,7 @@ impl Desk {
     pub(super) fn switch_account(&mut self, i: usize) {
         self.configured.clear();
         self.key_status = None;
+        self.models_rx = None; self.model_feedback.clear();
         self.index = i;
         self.key.clear();
         self.confirm = false;
@@ -168,11 +169,15 @@ impl Desk {
     ];
 
     pub(super) fn avatar_index(&self, i: usize) -> usize {
+        Self::seat_avatar(&self.seats[i],i)
+    }
+    pub(super) fn seat_avatar(seat:&Seat,i:usize)->usize {
         let count = Self::ACCOUNT_ICONS.len();
-        self.seats[i].avatar.filter(|&v| v < count).unwrap_or(if i < count { i } else { 3 })
+        seat.avatar.filter(|&v| v < count).unwrap_or(if i < count { i } else { 3 })
     }
 
     pub(super) fn account_avatar(&mut self, ctx: &egui::Context, index: usize) -> TextureHandle {
+        let index = if index < Self::ACCOUNT_ICONS.len() { index } else { 3 };
         self.textures.entry(100 + index).or_insert_with(|| {
             let img = image::load_from_memory(Self::ACCOUNT_ICONS[index]).unwrap_or_default()
                 .resize_to_fill(100, 100, image::imageops::FilterType::Lanczos3).to_rgba8();
@@ -381,6 +386,7 @@ impl Desk {
         }
         if old != s.account(i) {
             self.revealed = None;
+            self.models_rx = None; self.model_feedback.clear();
             self.studio_models[i].clear();
             self.studio_providers.remove(&i);
             s.alternatives.clear();
@@ -433,6 +439,7 @@ impl Desk {
         let field = ui.scope_id().with(("api-secret", &account));
         #[cfg(target_os = "macos")]
         if let Some(data) = field_paste(ui, field) {
+            self.models_rx = None; self.model_feedback.clear();
             paste_secret(&mut self.key, &mut self.message, data);
         }
         #[cfg(not(target_os = "macos"))]
@@ -459,6 +466,7 @@ impl Desk {
                 editor = editor.layouter(&mut mask);
             }
             let response = ui.add(editor).accessible_name("API 密钥");
+            if response.changed() { self.models_rx = None; self.model_feedback.clear(); }
             if saved_len > 0 && self.key.is_empty() {
                 response.on_hover_text("留空沿用已保存的密钥");
             }
@@ -467,8 +475,8 @@ impl Desk {
             #[cfg(windows)]
             ui.label(crate::i18n::station("密钥仅在本次会话中使用"));
             #[cfg(target_os = "macos")]
-            ui.checkbox(&mut self.remember, crate::i18n::station("记住新密钥 · 系统钥匙串"));
-            if ui.checkbox(&mut self.confirm, crate::i18n::station("显示")).changed() {
+            crate::export_dialog::studio::station_check(ui, &mut self.remember, crate::i18n::station("记住新密钥 · 系统钥匙串"));
+            if crate::export_dialog::studio::station_check(ui, &mut self.confirm, crate::i18n::station("显示")).changed() {
                 self.revealed = None;
             }
             if self.confirm {
@@ -478,7 +486,8 @@ impl Desk {
                 }
             }
             if ui.button(crate::i18n::station("粘贴")).clicked() {
-                paste_secret(&mut self.key, &mut self.message, None);
+                self.models_rx = None; self.model_feedback.clear();
+            paste_secret(&mut self.key, &mut self.message, None);
                 ui.memory_mut(|m| m.request_focus(field));
                 ui.ctx().request_repaint();
             }
@@ -491,6 +500,7 @@ impl Desk {
                     self.key.clear();
                     self.configured.clear();
                     self.key_status = None;
+                    self.models_rx = None; self.model_feedback.clear();
                     self.message = forget(&id).err().unwrap_or_else(|| crate::i18n::station("此地址的密钥已移除").into());
                     ui.close();
                 }
@@ -502,6 +512,9 @@ impl Desk {
                 .on_hover_text("检查接口，不发起付费生图")
                 .clicked()
         }).inner;
+        if self.testing && !self.model_feedback.is_empty() {
+            ui.weak(crate::i18n::station(&self.model_feedback));
+        }
         if test {
             self.query_models(true);
         }
@@ -510,7 +523,7 @@ impl Desk {
         let i = self.index;
         let s = &self.seats[i];
         self.testing = test;
-        self.message = "正在连接…".into();
+        self.model_feedback = "正在连接…".into();
         let endpoint = s.base.clone();
         let account = s.account(i);
         let session = if self.key.trim().is_empty() { self.session_keys.get(&account).cloned() } else { Some(self.key.trim().to_owned()) };
@@ -532,6 +545,9 @@ impl Desk {
                 ui.spinner();
             }
         });
+        if !self.testing && !self.model_feedback.is_empty() {
+            ui.weak(crate::i18n::station(&self.model_feedback));
+        }
         let mut change = None;
         let button_width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.;
         ui.horizontal_wrapped(|ui| {
@@ -626,7 +642,7 @@ impl Desk {
             }
         });
         if matches!(s.protocol, 1 | 2) {
-            ui.checkbox(&mut s.watermark, crate::i18n::station("添加水印"));
+            crate::export_dialog::studio::station_check(ui, &mut s.watermark, crate::i18n::station("添加水印"));
         }
         if read {
             self.query_models(false);
@@ -641,7 +657,7 @@ impl Desk {
                 if let Err(e) = self.store() {
                     self.message = e;
                 } else if self.message.is_empty() {
-                    self.message = crate::i18n::station("配置已保存 · 尚未验证接口").into();
+                    self.message = crate::i18n::station("配置已保存").into();
                 }
             }
             ui.menu_button(crate::i18n::station("恢复预设"), |ui| {

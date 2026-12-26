@@ -53,7 +53,40 @@ pub(super) fn capture(app:&PhotocraftApp,t:&TextLayer,range:Range<usize>)->Optio
     app.ctx().data_mut(|d|d.insert_temp(id().with("pending"),Some(fragment)));
     Some(html)
 }
-pub(super) fn flush(app:&mut PhotocraftApp){
+pub(crate) fn copy_selection(app: &mut PhotocraftApp, cut: bool) -> Result<(), String> {
+    use craft::text::ui::editor::{EditKind, TextEditorHost};
+    let Some([a, b]) = super::selected_range(app) else { return Ok(()) };
+    let Some(ed) = &app.ui.text_edit else { return Ok(()) };
+    let layer = super::LayerId(ed.layer);
+    let Some(t) = app.session.active().and_then(|st| super::text_layer(&st.doc, layer)) else { return Ok(()) };
+    if capture(app, t, a..b).is_none() { return Ok(()) }
+    let (start, end) = byte_range(&t.text, a, b);
+    app.ctx().copy_text(t.text[start..end].to_owned());
+    if cut && super::LayerHost::new(app, layer).replace(a..b, "", EditKind::Deleted).is_none() {
+        return Err(app.ui.status.clone());
+    }
+    super::focus_editor(app.ctx());
+    Ok(())
+}
+
+pub(crate) fn paste_selection(app: &mut PhotocraftApp, plain: bool) -> Result<(), String> {
+    use craft::text::ui::editor::EditKind;
+    let Some(text) = app.services.clipboard_get_text.as_mut().and_then(|read| read()).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let Some(ed) = &app.ui.text_edit else { return Ok(()) };
+    let (start, end) = (ed.anchor.min(ed.caret), ed.anchor.max(ed.caret));
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let styles = if plain { None } else { pasted(app, &text) };
+    crate::type_transform::finish(app);
+    if !super::insertion_style::replace_with_styles(app, start, end, &text, EditKind::Pasted, styles) {
+        return Err(app.ui.status.clone());
+    }
+    super::focus_editor(app.ctx());
+    Ok(())
+}
+
+pub(crate) fn flush(app:&mut PhotocraftApp){
     let Some(f)=app.ctx().data_mut(|d|d.remove_temp::<Option<Fragment>>(id().with("pending")).flatten()) else{return};
     let Some(set)=app.services.clipboard_set_rich.as_mut() else{return};
     if set(f.html.clone(),f.text.clone()){

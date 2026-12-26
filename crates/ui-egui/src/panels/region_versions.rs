@@ -177,7 +177,14 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             // The platform can report a new monitor profile without running an editor command.
             let monitor =
                 app.session.active().filter(|st| super::layers_tree::uses_thumbnail_display(&st.doc)).map(|_| app.session.color().monitor().content_hash());
-            version(app, (app.canvas_hover_layer, app.session.active_tracked().map(|st| st.revision().count), requests, crop, monitor))
+            // The pending AI row animates without editing the document. Both the dock
+            // and its memoized body must see a new version while that row is visible.
+            let inputs = (app.canvas_hover_layer, app.session.active_tracked().map(|st| st.revision().count), requests, crop, monitor);
+            #[cfg(any(target_os = "macos", windows))]
+            if crate::export_dialog::studio::has_pending_layer(app) {
+                return version(app, (inputs, app.ctx().cumulative_pass_nr()));
+            }
+            version(app, inputs)
         }
         "info" => {
             let crop = crate::crop_ui::info_size(app).map(|size| size.map(f64::to_bits));

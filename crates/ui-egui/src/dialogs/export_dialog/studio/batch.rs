@@ -58,7 +58,7 @@ impl Batch {
         });
         for (_, id, name) in &docs {
             let mut v = self.targets.contains(id);
-            if ui.push_id(id, |ui| ui.checkbox(&mut v, name)).inner.changed() {
+            if ui.push_id(id, |ui| crate::export_dialog::studio::station_check(ui, &mut v, name)).inner.changed() {
                 if v {
                     self.targets.push(*id);
                 } else {
@@ -94,7 +94,7 @@ impl Batch {
         ui.horizontal_wrapped(|ui| {
             ui.strong(&doc.name);
             refresh = ui.button("重新读取").clicked();
-            refresh |= ui.checkbox(&mut self.selected, "限所选文字层").changed();
+            refresh |= crate::export_dialog::studio::station_check(ui, &mut self.selected, "限所选文字层").changed();
         });
         if self.load.0 != now.0 || refresh || self.load == (0, 0) {
             self.rows = doc
@@ -160,7 +160,7 @@ impl Batch {
         for (i, row) in self.rows.iter_mut().enumerate() {
             ui.push_id(row.id, |ui| {
                 ui.separator();
-                ui.checkbox(&mut row.checked, format!("{:02}   {}", i + 1, row.name));
+                crate::export_dialog::studio::station_check(ui, &mut row.checked, format!("{:02}   {}", i + 1, row.name));
                 if row.old != row.value {
                     ui.weak(&row.old);
                 }

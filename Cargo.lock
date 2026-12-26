@@ -7180,6 +7180,7 @@ dependencies = [
  "craft-font-manager",
  "craft-plist",
  "craft-psd",
+ "encoding_rs",
  "flate2",
  "parley",
  "photocraft-color",

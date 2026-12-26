@@ -131,6 +131,16 @@ impl ActionsExt for Session {
 /// entry (Last Filter), a smart filter and the step's dialog never see it.
 pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
     let mut p = p.clone();
+    // Older character-panel recordings stored a single, document-local layer ID.
+    // Match only the panel's signature, leaving authored explicit targets alone.
+    if id == "type.setStyle" && p.get("layer").is_none() && p.get("range").is_none()
+        && p.get("metricsAsShown").and_then(Value::as_bool) == Some(true)
+        && p.get("coalesce").and_then(Value::as_str).is_some_and(|tag| tag.starts_with("type:"))
+        && p.get("layers").and_then(Value::as_array).is_some_and(|ids| ids.len() == 1 && ids[0].is_u64())
+        && let Some(obj) = p.as_object_mut()
+    {
+        obj.remove("layers");
+    }
     if id == "image.adjustments.gradientMap" {
         // Older saved steps could omit the gradient. They meant the plain black-to-white ramp;
         // new steps already store the source used at dispatch.

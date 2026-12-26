@@ -1317,3 +1317,17 @@ fn swap_colors_is_bindable() {
     assert_eq!(h.state().session.tools.foreground, bg);
     assert_eq!(h.state().session.tools.background, fg);
 }
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn station_bound_f2_never_renames_when_unassigned() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let mut raw = egui::RawInput::default();
+    for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+        raw.events.push(egui::Event::Key { key: Key::F2, physical_key: None, pressed: true, repeat: false, modifiers });
+    }
+    crate::export_dialog::studio::keys(h.state_mut(), &ctx, &mut raw);
+    assert_eq!(raw.events.len(), 1);
+    assert!(matches!(raw.events[0], egui::Event::Key { modifiers, .. } if modifiers.shift));
+}

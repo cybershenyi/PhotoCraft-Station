@@ -499,3 +499,53 @@ fn an_axis_change_at_the_caret_keeps_its_value_with_the_chosen_typing_font() {
     assert!(axes.iter().any(|v| v.axis == "wdth" && v.value == 110.0), "the changed axis holds: {axes:?}");
     assert!(axes.iter().any(|v| v.axis == "wght" && v.value == 650.0), "an axis the change left keeps its value: {axes:?}");
 }
+
+#[test]
+fn rich_clipboard_keyboard_and_compact_menu() {
+    use std::{cell::RefCell, rc::Rc};
+    use crate::{canvas_tool_menu as menu, theme::AppTheme};
+    let mut h = Harness::builder().allow_missing_glyphs().with_size(vec2(1600., 1000.)).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Services::default());
+        app.run("file.new", json!({"width": 240, "height": 160})).unwrap();
+        app.sync_views();
+        app.ui.tool = crate::state::Tool::Type;
+        app
+    });
+    let id = text_layer(&mut h, 2, "ABCD");
+    let html = Rc::new(RefCell::new(String::new()));
+    let store = html.clone();
+    h.state_mut().services.clipboard_set_rich = Some(Box::new(move |markup, text| {
+        assert_eq!(text, "CD");
+        *store.borrow_mut() = markup;
+        true
+    }));
+    let reader = html.clone();
+    h.state_mut().services.clipboard_get_html = Some(Box::new(move || Some(reader.borrow().clone())));
+    surrender_focus(&mut h);
+    select(&mut h, [2, 4]);
+    h.event(egui::Event::Copy);
+    h.run_steps(2);
+    assert!(html.borrow().contains(FONTS[1]));
+    select(&mut h, [0, 1]);
+    h.event(egui::Event::Paste("CD".into()));
+    h.run_steps(3);
+    assert_eq!(families(&saved(&h, id)), [FONTS[1], FONTS[1], FONTS[0], FONTS[1], FONTS[1]]);
+    html.borrow_mut().clear();
+    select(&mut h, [3, 3]);
+    h.event(egui::Event::Paste("CD".into()));
+    h.run_steps(3);
+    assert_eq!(&families(&saved(&h, id))[3..5], &[FONTS[0], FONTS[0]]);
+    let ctx = h.ctx.clone();
+    for (name, theme) in [("light", AppTheme::pro_light()), ("dark", AppTheme::pro())] {
+        h.state_mut().set_theme(&ctx, theme);
+        h.run_steps(4);
+        assert!(menu::open(h.state_mut(), crate::state::Tool::Type, menu::MenuKind::TypeEdit { spelling: None },
+            egui::pos2(520., 250.), [60., 80.], None));
+        h.run_steps(3);
+        if let Ok(dir) = std::env::var("PCS_SCREENSHOTS") {
+            h.render().unwrap().save(format!("{dir}/clip-{name}.png")).unwrap();
+        }
+        h.state_mut().ui.canvas_tool_menu = None;
+    }
+}

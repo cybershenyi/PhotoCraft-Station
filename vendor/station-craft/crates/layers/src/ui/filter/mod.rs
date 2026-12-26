@@ -5,7 +5,7 @@
 //! plain code, so a host's control channel can read and set the criteria (PhotoCraft's
 //! `ui.set layerFilter {by, kinds, name, effect, mode, attribute, color, smart}`) without the panel.
 
-mod kind_button;
+pub(super) mod kind_button;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 

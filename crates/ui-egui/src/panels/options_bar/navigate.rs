@@ -33,16 +33,19 @@ fn move_members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     use craft::ui::contract::Props as _;
     use craft::ui::runtime::commands::CommandRef;
 
+    let pdf = multi_page_pdf(app);
     for (icon, label, id) in [
         ("rotate_ccw", tl!("Rotate 90° Counter Clockwise"), "image.imageRotation.90ccw"),
         ("rotate_cw", tl!("Rotate 90° Clockwise"), "image.imageRotation.90cw"),
     ] {
         let enabled = app.session.is_enabled(id) && crate::menus::allows(app, &CommandRef::new(id));
-        if IconButton::new(IconId::new(icon)).label(label).tooltip(label).enabled(enabled).show(ui).clicked()
-            && let Err(error) = crate::menus::invoke(app, ui.ctx(), id, serde_json::json!({}))
-        {
-            app.ui.status = error;
-            app.ui.status_error = true;
+        let hint = if pdf && crate::i18n::current().code().starts_with("zh") { format!("当前页 · {label}") } else { label.to_string() };
+        if IconButton::new(IconId::new(icon)).label(label).tooltip(hint).enabled(enabled).show(ui).clicked() {
+            let result = if pdf { rotate_page(app, id.ends_with(".90cw")) } else { crate::menus::invoke(app, ui.ctx(), id, serde_json::json!({})).map(|_| ()) };
+            if let Err(error) = result {
+                app.ui.status = error;
+                app.ui.status_error = true;
+            }
         }
     }
     Divider::vertical().show(ui);
@@ -114,4 +117,45 @@ fn write_view(app: &mut PhotocraftApp, index: usize, view: &craft::behavior::Can
     if let Some(v) = app.ui.views.get_mut(index) {
         v.set_from(view, ppp);
     }
+}
+
+fn multi_page_pdf(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| {
+        (st.doc.name.to_ascii_lowercase().ends_with(".pdf") || st.path.as_deref().is_some_and(|path| path.to_ascii_lowercase().ends_with(".pdf")))
+            && st.doc.layers.iter().filter(|l| l.artboard().is_some()).nth(1).is_some()
+    })
+}
+
+fn rotate_page(app: &mut PhotocraftApp, clockwise: bool) -> Result<(), String> {
+    let id = app.session.active().and_then(|st| st.active_layer.and_then(|id| st.doc.artboard_of(id))).ok_or("请先选中要旋转的 PDF 页面")?;
+    photocraft_engine::artboard_cmds::rotate_pdf_page(&mut app.session, id, clockwise).map_err(|e| e.to_string())?;
+    app.ui.status_error = false;
+    app.ui.status = "已旋转当前 PDF 页面".into();
+    Ok(())
+}
+
+#[test]
+fn pdf_turn_only_selected_page_and_undo() {
+    use photocraft_doc::LayerId;
+    use serde_json::json;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"name":"pages.PDF","width":340,"height":160,"background":"transparent"})).unwrap();
+    let ids =
+        [0, 120, 240].map(|x| LayerId(app.run("layer.new.artboard", json!({"rect":[x,0,100,160],"background":"white"})).unwrap()["layer"].as_u64().unwrap()));
+    let pages = |a: &PhotocraftApp| ids.map(|id| a.session.active().unwrap().doc.layer(id).unwrap().artboard().unwrap().rect);
+    assert!(multi_page_pdf(&app));
+    app.run("layer.select", json!({"layer":ids[1].0})).unwrap();
+    let before = pages(&app);
+    rotate_page(&mut app, true).unwrap();
+    let after = pages(&app);
+    assert_eq!(after[0], before[0]);
+    assert_eq!((after[1].width(), after[1].height()), (160, 100));
+    assert_eq!((after[2].width(), after[2].height()), (100, 160));
+    assert_eq!(after[2].x0 - after[1].x1, 20);
+    rotate_page(&mut app, false).unwrap();
+    assert_eq!(pages(&app), before);
+    assert!(app.session.undo());
+    assert_eq!(pages(&app), after);
+    assert!(app.session.undo());
+    assert_eq!(pages(&app), before);
 }

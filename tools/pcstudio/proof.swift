@@ -125,6 +125,30 @@ func render() throws {
 }
 
 final class FilePreview: NSImageView, NSDraggingSource {
+    var showHint = false { didSet { if oldValue != showHint { needsDisplay=true } } }
+    var hint = ""
+    var onPress: (() -> Void)?
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .openHand)
+    }
+    private func drawHint() {
+        guard showHint, !tracking, bounds.height >= 32 else { return }
+        let text = NSAttributedString(string:hint, attributes:[
+            .font:NSFont.systemFont(ofSize:12,weight:.medium), .foregroundColor:NSColor.white])
+        let size = text.size()
+        let width = ceil(size.width)+38
+        guard bounds.width >= width+4 else { return }
+        let rect = NSRect(x:floor(bounds.midX-width/2),y:isFlipped ? bounds.height-34 : 8,width:width,height:26)
+        NSColor.black.withAlphaComponent(0.74).setFill()
+        NSBezierPath(roundedRect:rect,xRadius:13,yRadius:13).fill()
+        NSColor.white.setFill()
+        for i in 0..<6 {
+            NSBezierPath(ovalIn:NSRect(x:rect.minX+10+CGFloat(i%2)*4,
+                y:rect.midY-5+CGFloat(i/2)*4,width:2,height:2)).fill()
+        }
+        text.draw(at:NSPoint(x:rect.minX+25,y:floor(rect.midY-size.height/2)))
+    }
     var file:URL?
     var paths = (try? JSONDecoder().decode([String].self,from:Data((ProcessInfo.processInfo.environment["PCS_FILES"] ?? "[]").utf8))) ?? []
     var files:[URL] {
@@ -144,6 +168,7 @@ final class FilePreview: NSImageView, NSDraggingSource {
     }
     }
     override func draw(_ dirtyRect:NSRect) {
+        defer { drawHint() }
         guard let image, !backs.isEmpty else { super.draw(dirtyRect); return }
         let offset:CGFloat = backs.count == 1 ? 14 : 10
         let margin = offset * CGFloat(backs.count)
@@ -163,8 +188,7 @@ final class FilePreview: NSImageView, NSDraggingSource {
             NSGraphicsContext.restoreGraphicsState()
             let fit=AVMakeRect(aspectRatio:card.size,insideRect:rect)
             card.draw(in:fit,from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
-            NSColor.labelColor.withAlphaComponent(0.24).setStroke()
-            NSBezierPath(rect:rect).stroke()
+
         }
     }
     var tracking=false
@@ -174,10 +198,14 @@ final class FilePreview: NSImageView, NSDraggingSource {
     override func mouseDown(with event:NSEvent){
         NSApp.preventWindowOrdering()
         tracking=true
+        NSCursor.closedHand.set()
+        onPress?()
+        needsDisplay=true
     }
     override func mouseUp(with event:NSEvent){
         if tracking,!files.isEmpty {NSWorkspace.shared.activateFileViewerSelecting(files);NSApp.terminate(nil)}
         tracking=false
+        needsDisplay=true
     }
     override func mouseDragged(with event:NSEvent){
         guard tracking,!files.isEmpty,let image else{return}
@@ -186,7 +214,7 @@ final class FilePreview: NSImageView, NSDraggingSource {
         let items=files.reversed().enumerated().map { index,url in
             let item=NSDraggingItem(pasteboardWriter:url as NSURL)
             let shift=CGFloat(min(3,index))*4
-            item.setDraggingFrame(bounds.offsetBy(dx:shift,dy:shift),contents:index==0 ? image : NSWorkspace.shared.icon(forFile:url.path))
+            item.setDraggingFrame(AVMakeRect(aspectRatio:image.size,insideRect:bounds).offsetBy(dx:shift,dy:shift),contents:index==0 ? image : NSWorkspace.shared.icon(forFile:url.path))
             return item
         }
         let session=beginDraggingSession(with:items,event:event,source:self)
@@ -203,67 +231,145 @@ final class FilePreview: NSImageView, NSDraggingSource {
 final class Receipt:NSObject,NSWindowDelegate{
     var panel:NSPanel?
     func windowWillClose(_ notification:Notification){NSApp.terminate(nil)}
+    private let footer = NSView()
+    private let close = NSButton(title:"×",target:nil,action:nil)
+    private struct Update: Decodable {
+        let paths: [String]
+        let detail: String
+    }
+    private var detail = ProcessInfo.processInfo.environment["PCS_DETAIL"] ?? ""
+    private var hovering = false
     private var expanded=false
     private var baseRect=NSRect.zero
     private let image=FilePreview()
     private let label=NSTextField(labelWithString:"")
     private let rename=NSButton(title:"改名",target:nil,action:nil)
     private let preview=NSButton(title:"放大",target:nil,action:nil)
+    private let finder=NSButton(title:"访达",target:nil,action:nil)
     private var editing=false
     private let zh=ProcessInfo.processInfo.environment["PCS_ZH"] != "0"
     private func metadata(_ file:URL, width:CGFloat) -> NSTextField {
         let size=Int64((try? file.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0)
-        var detail=ProcessInfo.processInfo.environment["PCS_DETAIL"] ?? file.pathExtension.uppercased()
-        if !zh {
-            detail=detail.replacingOccurrences(of:"PNG 无损",with:"Lossless PNG")
-                .replacingOccurrences(of:"无个人元数据",with:"No personal metadata")
-                .replacingOccurrences(of:"液化已存入 .pcraft",with:"Liquify saved to .pcraft")
-                .replacingOccurrences(of:"已导出 ([0-9]+) 个文件",with:"$1 files exported",options:.regularExpression)
+        // Read the exported file, never the resized preview or the source document.
+        let source = CGImageSourceCreateWithURL(file as CFURL,nil)
+        let props = source.flatMap { CGImageSourceCopyPropertiesAtIndex($0,0,nil) as? [CFString:Any] } ?? [:]
+        func number(_ key:CFString) -> Double? {
+            guard let n = (props[key] as? NSNumber)?.doubleValue, n.isFinite, n > 0 else { return nil }
+            return n
         }
-        let bytes=NSTextField(wrappingLabelWithString:"")
+        let missing = zh ? "未记录" : "Not recorded"
+        var rows = [String]()
+        if let x = number(kCGImagePropertyPixelWidth), let y = number(kCGImagePropertyPixelHeight) {
+            rows.append("\(Int(x)) × \(Int(y)) px")
+        }
+        func density(_ n: Double) -> String {
+            // PNG stores integer pixels per metre, so 300 ppi may read back as 299.9994.
+            abs(n.rounded()-n) < 0.013 ? String(format:"%.0f",n) : String(format:"%.2f",n)
+        }
+        let x = number(kCGImagePropertyDPIWidth).map(density)
+        let y = number(kCGImagePropertyDPIHeight).map(density)
+        let resolution: String
+        switch (x, y) {
+        case (nil, nil): resolution = missing
+        case let (horizontal?, vertical?) where horizontal == vertical: resolution = horizontal + " ppi"
+        default: resolution = "\(x ?? "—") × \(y ?? "—") ppi"
+        }
+        rows.append((zh ? "分辨率  " : "Resolution  ") + resolution)
+        var parts = detail.components(separatedBy:" · ").filter { !$0.isEmpty }
+        var format = parts.isEmpty ? file.pathExtension.uppercased() : parts.removeFirst()
+        if format == "PNG" { format = "PNG 无损" }
+        if format.hasPrefix("JPEG "), let quality = Int(format.dropFirst(5)) {
+            parts.insert("画质 \(quality)%", at:0)
+            format = "JPEG"
+        }
+        if !zh { format = format.replacingOccurrences(of:"PNG 无损",with:"Lossless PNG")
+            .replacingOccurrences(of:"WebP 无损",with:"Lossless WebP") }
+        let fileSize = ByteCountFormatter.string(fromByteCount:size,countStyle:.file)
+        rows.append(fileSize + "  ·  " + format)
+        if let quality = parts.first, quality.hasPrefix("画质 ") {
+            rows.append(zh ? quality : quality.replacingOccurrences(of:"画质 ",with:"Quality "))
+            parts.removeFirst()
+        }
+        var color = [String]()
+        if let model = props[kCGImagePropertyColorModel] as? String { color.append(model) }
+        if let depth = number(kCGImagePropertyDepth) { color.append("\(Int(depth)) bit") }
+        if !color.isEmpty { rows.append(color.joined(separator:" · ")) }
+        if let profile = props[kCGImagePropertyProfileName] as? String, !profile.isEmpty {
+            parts.removeAll { $0 == "sRGB" }
+            rows.append(profile)
+        }
+        rows += parts.map { zh ? $0 : $0.replacingOccurrences(of:"无个人元数据",with:"No personal metadata")
+                .replacingOccurrences(of:"液化已存入 .pcraft",with:"Liquify saved to .pcraft")
+                .replacingOccurrences(of:"已导出 ([0-9]+) 个文件",with:"$1 files exported",options:.regularExpression) }
+        let bytes=NSTextField(wrappingLabelWithString:rows.joined(separator:"\n"))
         bytes.font = .systemFont(ofSize:11)
         bytes.alignment = .center
         bytes.textColor = .secondaryLabelColor
-        let full=ByteCountFormatter.string(fromByteCount:size,countStyle:.file)+"  "+detail
-        var rows=[String]()
-        for part in full.components(separatedBy:" · ") {
-            let joined=rows.isEmpty ? part : rows.last!+" · "+part
-            if !rows.isEmpty && (joined as NSString).size(withAttributes:[.font:bytes.font!]).width <= width-22 {
-                rows[rows.count-1]=joined
-            } else { rows.append(part) }
-        }
-        bytes.stringValue=rows.joined(separator:"\n")
+        bytes.maximumNumberOfLines = 0
+        bytes.toolTip = "\(size) bytes\n" + bytes.stringValue
         bytes.preferredMaxLayoutWidth=width-16
         bytes.frame=NSRect(x:8,y:35,width:width-16,height:max(18,ceil(bytes.fittingSize.height)+2))
         return bytes
     }
+    @objc private func dismiss() { panel?.close() }
+    private func updateHover(_ point:NSPoint?) {
+        let overImage = point.map { image.frame.contains($0) } ?? false
+        let overFooter = point.map { footer.frame.contains($0) } ?? false
+        hovering = overImage || (overFooter && (hovering || expanded))
+        image.showHint = overImage && !image.tracking
+        footer.isHidden = !hovering && !expanded
+        close.isHidden = footer.isHidden
+    }
+    @objc func mouseEntered(with event:NSEvent) { updateHover(event.locationInWindow) }
+    @objc func mouseMoved(with event:NSEvent) { updateHover(event.locationInWindow) }
+    @objc func mouseExited(with event:NSEvent) { updateHover(nil) }
     private func layout(){
         guard let w=panel,let file=image.file else{return}
         let width=w.contentView!.bounds.width
         let bytes=metadata(file,width:width)
-        let extra=bytes.frame.height-18
-        image.frame=NSRect(x:7,y:79+extra,width:width-14,height:w.contentView!.bounds.height-87-extra)
-        label.frame=NSRect(x:8,y:56+extra,width:width-16,height:19)
+        let height = bytes.frame.height+61
+        label.frame=NSRect(x:8,y:bytes.frame.maxY+2,width:width-16,height:19)
+        let room=NSRect(x:0,y:height,width:width,height:max(1,w.contentView!.bounds.height-height))
+        var fit=AVMakeRect(aspectRatio:image.image!.size,insideRect:room)
+        fit.origin.y=room.maxY-fit.height
+        image.frame=fit
+        footer.frame=NSRect(x:0,y:fit.minY-height,width:width,height:height)
+        close.frame=NSRect(x:fit.maxX-25,y:fit.maxY-25,width:21,height:21)
+        w.invalidateCursorRects(for:image)
         let files=image.files
         let zh=ProcessInfo.processInfo.environment["PCS_ZH"] != "0"
         let batch=files.count>1
         let title=zh ? "共 \(files.count) 张 · 拖动全部" : "Drag all \(files.count) files"
         label.stringValue=batch ? title : file.lastPathComponent
         label.toolTip=files.map{$0.path}.joined(separator:"\n")
-        image.toolTip=label.toolTip
+        image.hint=batch ? (zh ? "拖出全部" : "Drag all") : (zh ? "按住拖出" : "Drag file")
+        image.setAccessibilityLabel(label.stringValue + " " + image.hint)
         rename.title=batch ? (zh ? "全部显示" : "Reveal All") : (zh ? "改名":"Rename")
         preview.title=expanded ? (zh ? "缩小":"Shrink") : (zh ? "放大":"Enlarge")
-        w.contentView?.viewWithTag(90)?.removeFromSuperview()
+        footer.viewWithTag(90)?.removeFromSuperview()
         bytes.tag=90
-        w.contentView?.addSubview(bytes)
-        rename.frame=NSRect(x:width/2-97,y:4,width:94,height:27)
-        preview.frame=NSRect(x:width/2+3,y:4,width:94,height:27)
+        footer.addSubview(bytes)
+        updateHover(w.mouseLocationOutsideOfEventStream)
+        finder.isEnabled=true
+        finder.title=zh ? "访达" : "Finder"
+        finder.toolTip=zh ? "在访达中显示当前文件" : "Show current file in Finder"
+        let buttonWidth = min(104, floor((width-20)/3))
+        for (offset,button) in [rename,preview,finder].enumerated() {
+            button.frame=NSRect(x:(width-buttonWidth)/2+CGFloat(offset-1)*(buttonWidth+3),y:4,width:buttonWidth,height:27)
+        }
+    }
+    @objc func revealCurrent(){
+        guard let file=image.file, FileManager.default.fileExists(atPath:file.path) else {
+            finder.title=zh ? "已移走" : "Missing"
+            finder.isEnabled=false
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([file])
     }
     @objc func toggle(){
         guard let window=panel, let screen=window.screen else{return}
         expanded.toggle()
         if expanded {baseRect=window.frame}
-        preview.title=expanded ? "缩小":"放大"
         let f=screen.visibleFrame
         let size=NSSize(width:min(720,f.width*0.7),height:min(740,f.height*0.8))
         let big=NSRect(x:max(f.minX,baseRect.maxX-size.width),y:max(f.minY,baseRect.maxY-size.height),width:size.width,height:size.height)
@@ -357,16 +463,19 @@ final class Receipt:NSObject,NSWindowDelegate{
         let ratio = CGFloat(thumb.width) / CGFloat(max(thumb.height, 1))
         let maxHeight = min(410, max(160, f.height * 0.48))
         let photoHeight = min(maxHeight, max(148, 300 / sqrt(ratio)))
-        let width = min(400, max(216, photoHeight * ratio + 14))
-        let height = min(photoHeight, (width - 14) / ratio) + 69 + metadata(file,width:width).frame.height
+        let width = min(400, max(zh ? 244 : 292, photoHeight * ratio))
+        let height = min(f.height-40, min(photoHeight, width / ratio) + 61 + metadata(file,width:width).frame.height)
         let rect = NSRect(origin: bounds.origin, size: NSSize(width: width, height: height))
-        let window=NSPanel(contentRect:rect,styleMask:[.titled,.closable,.nonactivatingPanel],backing:.buffered,defer:false)
+        let window=NSPanel(contentRect:rect,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         panel=window
         window.isReleasedWhenClosed=false
-        window.titlebarAppearsTransparent=true
+        window.isOpaque=false
+        window.backgroundColor = .clear
+        window.hasShadow=false
+        window.acceptsMouseMovedEvents=true
         window.hidesOnDeactivate=false
         window.becomesKeyOnlyIfNeeded=true
-        window.title = zh ? (width < 300 ? "交付记录" : "交付记录 · 拖出成片或点击定位") : (width < 300 ? "Export" : "Export · Drag or click to reveal")
+        window.title = zh ? "交付记录" : "Export"
         window.isFloatingPanel=true
         window.delegate=self
         image.file=file
@@ -378,14 +487,34 @@ final class Receipt:NSObject,NSWindowDelegate{
         rename.action=#selector(changeName)
         preview.target=self
         preview.action=#selector(toggle)
-        for v in [image,label,rename,preview] as [NSView]{window.contentView?.addSubview(v)}
+        finder.target=self
+        finder.action=#selector(revealCurrent)
+        footer.wantsLayer=true
+        footer.layer?.backgroundColor=NSColor.windowBackgroundColor.cgColor
+        footer.layer?.cornerRadius=9
+        close.isBordered=false
+        close.wantsLayer=true
+        close.layer?.cornerRadius=10.5
+        close.layer?.backgroundColor=NSColor.black.withAlphaComponent(0.65).cgColor
+        close.attributedTitle=NSAttributedString(string:"×",attributes:[.foregroundColor:NSColor.white,.font:NSFont.systemFont(ofSize:16)])
+        close.setAccessibilityLabel(zh ? "关闭" : "Close")
+        close.target=self
+        close.action=#selector(dismiss)
+        for v in [label,rename,preview,finder] as [NSView]{footer.addSubview(v)}
+        for v in [image,footer,close] as [NSView]{window.contentView?.addSubview(v)}
+        image.onPress={ [weak self] in self?.updateHover(nil) }
+        let area=NSTrackingArea(rect:.zero,options:[.activeAlways,.inVisibleRect,.mouseEnteredAndExited,.mouseMoved,.enabledDuringMouseDrag],owner:self,userInfo:nil)
+        window.contentView?.addTrackingArea(area)
         layout()
         DispatchQueue.global(qos:.utility).async {
             while let line=readLine(){
-                if let paths=try? JSONDecoder().decode([String].self,from:Data(line.utf8)),let last=paths.last,
+                let data = Data(line.utf8)
+                let update = try? JSONDecoder().decode(Update.self,from:data)
+                if let paths = update?.paths ?? (try? JSONDecoder().decode([String].self,from:data)), let last=paths.last,
                    let source=CGImageSourceCreateWithURL(URL(fileURLWithPath:last) as CFURL,nil),
                    let thumb=CGImageSourceCreateThumbnailAtIndex(source,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceThumbnailMaxPixelSize:1500,kCGImageSourceCreateThumbnailWithTransform:true] as CFDictionary){
                     DispatchQueue.main.async {
+                        self.detail = update?.detail ?? ""
                         self.image.paths=paths
                         self.image.file=URL(fileURLWithPath:last)
                         self.image.image=NSImage(cgImage:thumb,size:.zero)
@@ -398,7 +527,7 @@ final class Receipt:NSObject,NSWindowDelegate{
                 guard c.count==3 else{continue}
                 DispatchQueue.main.async {
                     window.appearance=NSAppearance(named:c[1]<128 ? .darkAqua : .aqua)
-                    window.backgroundColor=NSColor(srgbRed:c[0]/255,green:c[1]/255,blue:c[2]/255,alpha:1)
+                    self.footer.layer?.backgroundColor=NSColor(srgbRed:c[0]/255,green:c[1]/255,blue:c[2]/255,alpha:1).cgColor
                 }
             }
         }
@@ -425,7 +554,7 @@ final class Receipt:NSObject,NSWindowDelegate{
         }
         var idle=0
         Timer.scheduledTimer(withTimeInterval:1,repeats:true){ timer in
-            if self.editing || self.expanded || window.frame.contains(NSEvent.mouseLocation) || self.image.tracking || NSEvent.pressedMouseButtons != 0 {
+            if self.editing || self.expanded || self.hovering || self.image.tracking || NSEvent.pressedMouseButtons != 0 {
                 idle=0
             } else {
                 idle += 1

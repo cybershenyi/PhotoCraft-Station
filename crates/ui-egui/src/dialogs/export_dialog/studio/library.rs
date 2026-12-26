@@ -149,7 +149,7 @@ impl Library {
                 ui.horizontal(|ui| {
                     let busy = current.iter().any(|p| Path::new(p) == d.file);
                     ui.add_enabled_ui(!busy && !d.title.is_empty() && d.result != "已完成", |ui| {
-                        ui.checkbox(&mut d.enabled, "");
+                        crate::export_dialog::studio::station_check(ui, &mut d.enabled, "");
                     });
                     ui.add_sized([210., 22.], egui::Label::new(d.file.file_name().unwrap_or_default().to_string_lossy()).truncate());
                     ui.add_enabled(d.result != "识别中" && d.result != "已完成" && !busy, egui::TextEdit::singleline(&mut d.title).desired_width(300.));

@@ -170,13 +170,13 @@ fn editable_strip(
         ui.painter().add(egui::Shape::closed_line(vec![point(-6., 6.), point(-5., 2.), point(3., -6.), point(6., -3.), point(-2., 5.)], stroke));
         ui.painter().line_segment([point(1., -4.), point(4., -1.)], stroke);
         if enabled && r.clicked() {
-            rename = Some((id, path.to_owned()));
+            rename = Some((id, path.to_owned(), hit.center_bottom()));
         }
         r.on_hover_text(title);
     }
-    if let Some((id, path)) = rename {
+    if let Some((id, path, anchor)) = rename {
         show_tab(app, DocTab::Doc(id));
-        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("fox-tab-rename"), (id.0, path)));
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("fox-tab-rename"), (id.0, path, anchor)));
         return (response, None);
     }
     if let Some(pos) = ctx.pointer_hover_pos()

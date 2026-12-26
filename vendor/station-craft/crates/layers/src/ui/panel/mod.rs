@@ -149,7 +149,7 @@ impl<Id> Session<Id> {
 }
 
 /// The host's footer (`LayersPanel::footer`).
-type FooterFn<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
+type SlotFn<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 
 /// The Layers panel over the app's [`LayerTree`].
 ///
@@ -208,7 +208,8 @@ pub struct LayersPanel<'a, T: LayerTree> {
     document: Option<u64>,
     look: LayerRowLook,
     drops: Option<Box<dyn HostDrops<T::Id> + 'a>>,
-    footer: Option<FooterFn<'a>>,
+    before_rows: Option<SlotFn<'a>>,
+    footer: Option<SlotFn<'a>>,
     deletable: bool,
 }
 
@@ -289,6 +290,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             document: None,
             look: LayerRowLook::default(),
             drops: None,
+            before_rows: None,
             footer: None,
             deletable: false,
         }
@@ -386,6 +388,12 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// A transient host status between the property controls and the actual layer list.
+    pub fn before_rows(mut self, status: impl FnMut(&mut Ui) + 'a) -> Self {
+        self.before_rows = Some(Box::new(status));
+        self
+    }
+
     /// The host's footer, in the panel's footer slot in place of the panel's own buttons: the panel then reports no
     /// `Footer` or `FooterDrop` and never calls `LayerTree::footer`.
     pub fn footer(mut self, footer: impl FnMut(&mut Ui) + 'a) -> Self {
@@ -460,6 +468,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             document,
             look,
             drops,
+            mut before_rows,
             footer: mut host_footer,
             deletable,
         } = self;
@@ -571,6 +580,9 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                         BlendProps { properties: properties.as_ref(), modes: &modes, background_percent_hover_only, edits: Outbox::new(&mut edits) };
                     let _ = MemoView::new("layers-blend-rows", props, show_blend_rows).show(ui);
                     events.borrow_mut().extend(edits.into_iter().map(LayersEvent::Properties));
+                }
+                if let Some(status) = before_rows.as_mut() {
+                    status(ui);
                 }
             })
             .footer(|ui, _| match host_footer.as_mut() {

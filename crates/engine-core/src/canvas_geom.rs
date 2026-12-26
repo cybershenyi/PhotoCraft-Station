@@ -446,39 +446,40 @@ impl Turn {
     }
 }
 
+pub(crate) fn remap_layers(layers: &mut [Layer], map: &dyn Fn(i32, i32) -> (i32, i32)) {
+    let re = |s: &mut Surface| *s = remap_surface(s, map);
+    for l in layers {
+        if let Some(m) = &mut l.mask {
+            re(&mut m.surface);
+        }
+        if let Some(fc) = &mut l.fill_cache {
+            re(&mut fc.surface);
+        }
+        // Frames away from the playhead come back on scrubbing; they turn with the canvas (#4956).
+        if let Some(v) = &mut l.video {
+            v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()).for_each(re);
+        }
+        match &mut l.content {
+            LayerContent::Raster(s) => re(s),
+            LayerContent::Text(t) => t.cache.iter_mut().for_each(re),
+            LayerContent::Shape(sh) => sh.cache.iter_mut().for_each(re),
+            LayerContent::Smart(sm) => {
+                sm.cache.iter_mut().for_each(re);
+                if let Some(m) = &mut sm.filter_mask {
+                    re(&mut m.surface);
+                }
+            }
+            LayerContent::Group(g) => remap_layers(&mut g.children, map),
+            _ => {}
+        }
+    }
+}
+
 /// Every pixel surface a canvas turn moves: content, rendered caches (type, shape, smart object,
 /// fill), stored video frames (current and original), masks (layer, smart filter), alpha
 /// channels, Quick Mask and the selection.
 fn remap_pixels(doc: &mut Document, map: &dyn Fn(i32, i32) -> (i32, i32)) {
-    fn rec(layers: &mut [Layer], map: &dyn Fn(i32, i32) -> (i32, i32)) {
-        let re = |s: &mut Surface| *s = remap_surface(s, map);
-        for l in layers {
-            if let Some(m) = &mut l.mask {
-                re(&mut m.surface);
-            }
-            if let Some(fc) = &mut l.fill_cache {
-                re(&mut fc.surface);
-            }
-            // Frames away from the playhead come back on scrubbing; they turn with the canvas (#4956).
-            if let Some(v) = &mut l.video {
-                v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()).for_each(re);
-            }
-            match &mut l.content {
-                LayerContent::Raster(s) => re(s),
-                LayerContent::Text(t) => t.cache.iter_mut().for_each(re),
-                LayerContent::Shape(sh) => sh.cache.iter_mut().for_each(re),
-                LayerContent::Smart(sm) => {
-                    sm.cache.iter_mut().for_each(re);
-                    if let Some(m) = &mut sm.filter_mask {
-                        re(&mut m.surface);
-                    }
-                }
-                LayerContent::Group(g) => rec(&mut g.children, map),
-                _ => {}
-            }
-        }
-    }
-    rec(&mut doc.layers, map);
+    remap_layers(&mut doc.layers, map);
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
         ch.surface = remap_surface(&ch.surface, map);
     }

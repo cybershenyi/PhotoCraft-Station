@@ -122,6 +122,20 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     if matches!(id, "layer.layerMask.moveTo" | "layer.vectorMask.moveTo") {
         portable_mask_destination(doc, &mut params);
     }
+    // Character controls send all selected text layer IDs. These IDs are document-local.
+    if id == "type.setStyle" && s.recording.target.is_some() && params.get("layer").is_none()
+        && let Some(ids) = params.get("layers").and_then(Value::as_array)
+        && !ids.is_empty()
+    {
+        let selected: Vec<_> = before.selected.iter().filter(|id| {
+            doc.layer(**id).is_some_and(|l| matches!(l.content, LayerContent::Text(_)))
+        }).collect();
+        if ids.len() == selected.len() && selected.iter().all(|id| ids.iter().any(|v| v.as_u64() == Some(id.0)))
+            && let Some(obj) = params.as_object_mut()
+        {
+            obj.remove("layers");
+        }
+    }
     let Some(target) = params.get("layer").and_then(Value::as_u64).map(LayerId) else { return params };
     let Some(obj) = params.as_object_mut() else { return params };
     let only_selected = before.selected.len() <= 1;
