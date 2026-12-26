@@ -120,7 +120,7 @@ fn scripted_deletes_never_ask_and_group_only_is_a_param() {
 
 #[test]
 fn the_panels_delete_button_asks_about_a_group() {
-    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).with_max_steps(64).build_eframe(|cc| {
+    let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(1200.0, 800.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         PhotocraftApp::with_context(cc.egui_ctx.clone(), grouped().0, crate::Services::default())
     });
