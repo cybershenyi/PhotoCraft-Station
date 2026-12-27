@@ -228,6 +228,12 @@ final class FilePreview: NSImageView, NSDraggingSource {
         if !operation.isEmpty {NSApp.terminate(nil)}
     }
 }
+// Both the animation and the receipt must leave shortcut routing in the editor.
+final class ReceiptPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
 final class Receipt:NSObject,NSWindowDelegate{
     var panel:NSPanel?
     func windowWillClose(_ notification:Notification){NSApp.terminate(nil)}
@@ -399,7 +405,7 @@ final class Receipt:NSObject,NSWindowDelegate{
         let goal = CGPoint(x: end.midX, y: end.midY)
         let lift = min(64, max(0, screen.visibleFrame.maxY - max(origin.y, goal.y) - end.height / 2))
         let frame = CGRect(origin: start, size: end.size).union(end).insetBy(dx: -16, dy: -lift - 16).integral
-        let overlay = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let overlay = ReceiptPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         overlay.isOpaque = false
         overlay.backgroundColor = .clear
         overlay.ignoresMouseEvents = true
@@ -448,7 +454,8 @@ final class Receipt:NSObject,NSWindowDelegate{
     func show(_ path:String){
         let file=URL(fileURLWithPath:path)
         let app=NSApplication.shared
-        app.setActivationPolicy(.accessory)
+        // Keep keyboard shortcuts in the editor throughout the receipt animation.
+        app.setActivationPolicy(.prohibited)
         let owner=anchor()
         guard let screen=NSScreen.screens.max(by:{ a,b in
             func area(_ s:NSScreen)->CGFloat{
@@ -466,7 +473,7 @@ final class Receipt:NSObject,NSWindowDelegate{
         let width = min(400, max(zh ? 244 : 292, photoHeight * ratio))
         let height = min(f.height-40, min(photoHeight, width / ratio) + 61 + metadata(file,width:width).frame.height)
         let rect = NSRect(origin: bounds.origin, size: NSSize(width: width, height: height))
-        let window=NSPanel(contentRect:rect,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        let window=ReceiptPanel(contentRect:rect,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         panel=window
         window.isReleasedWhenClosed=false
         window.isOpaque=false

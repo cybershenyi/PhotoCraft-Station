@@ -108,6 +108,10 @@ impl Updates {
         }
         self.started = true;
         self.history = std::fs::read(state_path()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        // The bundled history window already covers this install, even offline.
+        if !self.history.seen.iter().any(|v| v == station_version()) {
+            self.history.seen.push(station_version().to_owned());
+        }
         if auto {
             self.request(ctx);
         }

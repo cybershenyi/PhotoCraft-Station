@@ -14,7 +14,7 @@ pub fn title_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     #[cfg(not(any(target_os = "macos", windows)))]
     let title = title_text(app);
     #[cfg(any(target_os = "macos", windows))]
-    let title = format!("PhotoCraft Station {}", crate::updates_ui::station_version());
+    let title = format!("PhotoCraft Station {}{}", crate::updates_ui::station_version(), crate::updates_ui::beta_suffix());
     #[cfg(any(target_os = "macos", windows))]
     let (scale, theme, preferred, mut action) =
         (app.session.prefs().interface.ui_scale.name(), app.ui.theme.clone(), app.session.prefs().interface.language.clone(), crate::export_dialog::studio::chrome::Appearance::default());

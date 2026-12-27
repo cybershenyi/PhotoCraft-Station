@@ -101,14 +101,37 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
         ui.allocate_ui(egui::vec2(w,23.),|ui| {ui.set_width(w);fonts::related_search(app,ui);});
         let current=values::character_values(app);
         let style=current.style.clone().unwrap_or_default();
-        let style_picker = egui::ComboBox::from_id_salt("station-style").width(ui.available_width()).selected_text(&style).show_ui(ui,|ui|{
-            for name in values::style_names(app,&current){
-                if ui.selectable_label(style==name,&name).clicked(){
-                    app.ui.tool_options.type_style=name.clone();
-                    super::defaults::apply(app,serde_json::json!({"fontStyle":name}),None);
+        let mut hover = None;
+        let mut pick = None;
+        let top = ui.cursor().top();
+        let screen = ui.ctx().content_rect();
+        let height = (top - screen.top()).max(screen.bottom() - top - 24.) - 20.;
+        let style_picker = egui::ComboBox::from_id_salt("station-style")
+            .width(ui.available_width()).height(height.max(80.)).selected_text(&style).show_ui(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 1.;
+                ui.spacing_mut().interact_size.y = 19.;
+                ui.spacing_mut().button_padding.y = 1.;
+                for name in values::style_names(app, &current) {
+                    let row = ui.selectable_label(style == name, &name);
+                    if row.clicked() { pick = Some(name); }
+                    else if row.hovered() { hover = Some(name); }
                 }
-            }
-        });
+            });
+        let key = style_picker.response.id.with("style-hover");
+        if let (Some(name), Some(family)) = (hover, current.family.as_ref()) {
+            let face = photocraft_text::fonts::catalog().styles(family).into_iter()
+                .find(|f| f.style == name).map(|f| (f.style, f.weight as u16, f.italic))
+                .unwrap_or((name, 400, false));
+            crate::type_font_preview::set_face(app, family.clone(), Some(face));
+            ui.data_mut(|d| d.insert_temp(key, true));
+        } else if ui.data_mut(|d| d.remove_temp::<bool>(key)).is_some() {
+            crate::type_font_preview::clear(app);
+            ui.ctx().request_repaint();
+        }
+        if let Some(name) = pick {
+            app.ui.tool_options.type_style = name.clone();
+            super::defaults::apply(app, serde_json::json!({"fontStyle":name}), None);
+        }
         ui.ctx().accesskit_node_builder(style_picker.response.id, |node| node.set_label(if crate::i18n::current().code().starts_with("zh") { "字体样式" } else { "Font style" }));
     });
     let shown = values::character_values(app);
@@ -120,11 +143,55 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     let face = values::face_axes(app);
     let mut font_state = fonts::font_state(app);
     let mut controls = CharacterControls::new(tl!("Character"), &shown, &families, &styles).unit(unit);
-    controls = controls.rows(values::character_rows()).font_picker(font_state.source());
+    let rows=values::character_rows();
+    #[cfg(any(target_os="macos",windows))]
+    let rows=rows.with(craft::text::ui::character::CharacterRows::STYLE_TOGGLES | craft::text::ui::character::CharacterRows::OPENTYPE,false);
+    controls = controls.rows(rows).font_picker(font_state.source());
     if let Some(face) = &face {
         controls = controls.axes(face.view());
     }
     let mut out = controls.show(ui);
+    #[cfg(any(target_os="macos",windows))]
+    {
+        use craft::behavior::IconId;
+        use craft::ui::buttons::ToggleButton;
+        use craft::ui::contract::Props as _;
+        use craft::text::ui::character::{BaselinePosition as Pos, Caps, CharacterChange as Change};
+        let styles=[
+            ("text_bold","Faux Bold",shown.faux_bold),
+            ("text_italic","Faux Italic",shown.faux_italic),
+            ("text_all_caps","All Caps",shown.caps.map(|c|c==Caps::AllCaps)),
+            ("text_small_caps","Small Caps",shown.caps.map(|c|c==Caps::SmallCaps)),
+            ("text_superscript","Superscript",shown.position.map(|c|c==Pos::Superscript)),
+            ("text_subscript","Subscript",shown.position.map(|c|c==Pos::Subscript)),
+            ("text_underline","Underline",shown.underline),
+            ("text_strikethrough","Strikethrough",shown.strikethrough),
+        ];
+        ui.horizontal_wrapped(|ui|{
+            ui.spacing_mut().item_spacing.x=4.;
+            for (i,(icon,label,value)) in styles.into_iter().enumerate(){
+                let tip=crate::i18n::t(label).to_string();
+                let button=ToggleButton::new(tip.clone(),Bind::given(values::shown(value))).icon(IconId::new(icon)).icon_only().tooltip(tip).show(ui);
+                out.edits.extend(button.edit.events.map(|on| match i {
+                    0=>Change::FauxBold(on),1=>Change::FauxItalic(on),
+                    2=>Change::Caps(if on {Caps::AllCaps}else{Caps::Normal}),
+                    3=>Change::Caps(if on {Caps::SmallCaps}else{Caps::Normal}),
+                    4=>Change::Position(if on {Pos::Superscript}else{Pos::Normal}),
+                    5=>Change::Position(if on {Pos::Subscript}else{Pos::Normal}),
+                    6=>Change::Underline(on),_=>Change::Strikethrough(on)
+                }));
+            }
+        });
+        ui.horizontal_wrapped(|ui|{
+            ui.spacing_mut().item_spacing.x=4.;
+            let icons=["ligature","ligature","ligature","font_variable","font_similar","text","text_superscript","slash"];
+            for ((tag,command,label),icon) in OPENTYPE_BUTTONS.into_iter().zip(icons){
+                let tip=crate::i18n::t(label).to_string();
+                let button=ToggleButton::new(tip.clone(),Bind::given(shown.opentype.contains(&tag))).icon(IconId::new(icon)).icon_only().tooltip(tip).show(ui);
+                if let Some(&on)=button.value() { toggle_opentype(app,command,!on); }
+            }
+        });
+    }
     fonts::finish_font_state(app, font_state);
     values::apply_character_events(app, &out.edits);
     values::follow_family(app, std::mem::take(&mut out.preview_family), out.rested_family.as_deref());
@@ -136,14 +203,14 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
         ui.spacing_mut().item_spacing.x=3.;
         if anti_alias {
             ui.add_space((ui.available_width() - if zh { 158. } else { 210. }).max(0.));
-            let aa_label = ui.label(if zh {"抗锯齿"}else{"Anti-aliasing"});
+            ui.label(if zh {"抗锯齿"}else{"Anti-aliasing"});
             let width=ui.available_width();
             let words=Env::of(ui).words::<TypeOptionWords>();
             let active=values::anti_alias(app);
             let mut name=active.map(|m|m.label(&words).as_str().to_owned()).unwrap_or_else(||"—".to_string());
             #[cfg(any(target_os="macos",windows))]
             if crate::export_dialog::studio::live::weight_active(app){name=crate::i18n::station("浑厚 Plus").into();}
-            egui::ComboBox::from_id_salt("aa").width(width).truncate().selected_text(name).show_ui(ui,|ui|{
+            let picker = egui::ComboBox::from_id_salt("aa").width(width).height(420.).truncate().selected_text(name).show_ui(ui,|ui|{
                 for m in values::anti_alias_methods(){
                     #[cfg(any(target_os="macos",windows))]
                     if m == TextAntiAlias::Strong {
@@ -152,14 +219,18 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
                     let mut selected=active==Some(m);
                     #[cfg(any(target_os="macos",windows))]
                     { selected &= !crate::export_dialog::studio::live::weight_active(app); }
-                    if ui.selectable_label(selected,m.label(&words).as_str().to_owned()).clicked(){
+                    if m == TextAntiAlias::WindowsLcd { ui.separator(); }
+                    let option = ui.selectable_label(selected,m.label(&words).as_str().to_owned());
+                    ui.ctx().accesskit_node_builder(option.id, |node| node.set_role(egui::accesskit::Role::ListBoxOption));
+                    if option.clicked(){
                         #[cfg(any(target_os="macos",windows))]
                         crate::export_dialog::studio::live::weight_off(app);
                         values::station_aa(app,m);
                     }
                 }
 
-            }).response.labelled_by(aa_label.id).on_hover_text(if zh{"文字抗锯齿"}else{"Anti-aliasing"});
+            }).response.on_hover_text(if zh{"文字抗锯齿"}else{"Anti-aliasing"});
+            ui.ctx().accesskit_node_builder(picker.id, |node| node.set_label(words.anti_alias.as_str()));
         }
     });
     #[cfg(any(target_os="macos",windows))]
@@ -173,7 +244,8 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
         let size_width = unit-align_width-if sizing_menu { 8. } else { 0. };
         let current=values::paragraph_panel_values(app).align;
         for (i,(align,key,hint)) in [(TextAlign::Left,"left","左对齐"),(TextAlign::Center,"center","居中"),(TextAlign::Right,"right","右对齐")].into_iter().enumerate(){
-            let resp=ui.add(egui::Button::new("").min_size(egui::vec2(align_width,32.)).selected(current==Some(align)).stroke(egui::Stroke::NONE)).on_hover_text(crate::i18n::station(hint));
+            let resp=ui.add(egui::Button::selectable(current == Some(align), "").min_size(egui::vec2(align_width,26.))).on_hover_text(crate::i18n::station(hint));
+            ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label(crate::i18n::station(hint)));
             let center=resp.rect.center();
             for n in 0..4{
                 let w=if n%2==0{13.}else{8.};
@@ -279,7 +351,7 @@ mod character_panel_language_tests;
 
 #[cfg(any(target_os = "macos", windows))]
 fn size_icon(ui:&mut egui::Ui,label:&str,width:f32,selected:bool,enabled:bool)->egui::Response{
-    let r=ui.add_enabled(enabled,egui::Button::new("").min_size(egui::vec2(width,32.)).selected(selected).stroke(egui::Stroke::NONE));
+    let r=ui.add_enabled(enabled,egui::Button::selectable(selected, "").min_size(egui::vec2(width,26.)));
     let color=if enabled {ui.visuals().text_color()}else{ui.visuals().weak_text_color()};
     let stroke=egui::Stroke::new(1.35,color);
     let pt=|x,y|r.rect.center()+if label=="自动高度"{egui::vec2(y,x)}else{egui::vec2(x,y)};
@@ -334,5 +406,26 @@ fn studio_sizes(app: &mut PhotocraftApp, ui: &mut egui::Ui, width: f32) {
     {
         app.ui.status_error = true;
         app.ui.status = e;
+    }
+}
+
+#[cfg(all(test, any(target_os="macos",windows)))]
+#[test]
+fn station_compact_panels() {
+    for (name, theme) in [("dark",egui::Theme::Dark),("light",egui::Theme::Light)] {
+        for image in [false,true] {
+            let mut app=PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            app.run("file.new",json!({"width":240,"height":180})).unwrap();
+            let size=if image {egui::vec2(334.,680.)} else {egui::vec2(300.,358.)};
+            let mut h=egui_kittest::Harness::builder().allow_missing_glyphs().with_size(size).with_theme(theme)
+                .with_context_setup(crate::theme::install_fonts).build_ui_state(move |ui, app: &mut Box<PhotocraftApp>|{
+                    if image {crate::export_dialog::studio::panel(app,ui,"studioImage");}
+                    else {character_panel(app,ui,false);}
+                },app);
+            h.run_steps(4);
+            if let Ok(dir)=std::env::var("PCS_SCREENSHOTS"){
+                h.render().unwrap().save(format!("{dir}/compact-{name}-{image}.png")).unwrap();
+            }
+        }
     }
 }

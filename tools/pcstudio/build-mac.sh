@@ -3,6 +3,21 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 proj="$PWD"
+export PCS_BETA="${PCS_BETA:-1}"
+python3 - <<'CHECK_NOTES'
+from pathlib import Path
+import re
+version = Path("STATION_VERSION").read_text().strip()
+latest = Path("RELEASE-HISTORY.md").read_text().split("\n## ", 2)[1]
+header, _, body = latest.partition("\n")
+import os
+if os.environ["PCS_BETA"] == "1":
+    number = Path("STATION_BETA_NUMBER").read_text().strip()
+    if not re.fullmatch(r"[1-9][0-9]*", number) or f"Beta {number}" not in header.split(" · "):
+        raise SystemExit("请核对测试版编号与中文更新日志")
+if header.split()[0] != version or not re.search(r"(?m)^- .*?[一-鿿]", body):
+    raise SystemExit(f"请先在 RELEASE-HISTORY.md 顶部补齐 {version} 的中文更新日志")
+CHECK_NOTES
 export CRAFT_I18N_DIR="${CRAFT_I18N_DIR:-$proj/../../开发文档/PhotoCraft Studio/v02/i18n}"
 export CRAFT_I18N_REQUIRED=1
 test -s "$CRAFT_I18N_DIR/locales/zh-hans/photocraft.tsv" || { echo "缺少简体中文翻译" >&2; exit 1; }
@@ -19,6 +34,8 @@ export app
 export PCS_BUNDLE_VERSION="$(cat STATION_VERSION)"
 mkdir -p "$app/Contents/"{MacOS,Resources}
 cp "$CARGO_TARGET_DIR/release/photocraft" "$app/Contents/MacOS/photocraft"
+# Strip only the bundled copy before Developer ID signing.
+xcrun strip -u "$app/Contents/MacOS/photocraft"
 cp "$doc/recognize" "$app/Contents/MacOS/recognize"
 cp "$doc/proof" "$app/Contents/MacOS/proof"
 cp "$doc/player" "$app/Contents/MacOS/player"

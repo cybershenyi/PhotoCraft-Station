@@ -13,8 +13,8 @@ pub(crate) fn has_pending_layer(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| app.delivery.desk.has_pending_layer(st.doc.id.0))
 }
 
-pub(crate) fn pending_layer(app: &PhotocraftApp, document: u64) -> Option<String> {
-    app.delivery.desk.pending_layer(document)
+pub(crate) fn pending_layers(app: &PhotocraftApp, document: u64) -> Vec<String> {
+    app.delivery.desk.pending_layers(document)
 }
 pub(crate) use desk::external_selection;
 mod library;
@@ -628,6 +628,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
     }
     initialize(app);
+    chrome::show_history(&mut app.delivery.home, ctx);
     labels::show(app,ctx);
     let remember = app.recent_cap() > 0;
     app.delivery.last_saved.tick(ctx, remember);
@@ -1074,7 +1075,7 @@ fn manage(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let mut keep = true;
     let mut change = None;
     let mut toggle = None;
-    egui::Window::new("面板布局").collapsible(false).default_size(egui::vec2(498., 520.)).open(&mut keep).show(ctx, |ui| {
+    egui::Window::new(crate::i18n::t("Workspace")).collapsible(false).default_size(egui::vec2(498., 520.)).open(&mut keep).show(ctx, |ui| {
             crate::export_dialog::studio::utility_escape(ui);
         ui.horizontal(|ui| {
             ui.label("拖动标签可以合并或分栏，拖出停靠区可独立浮动。");
@@ -1456,7 +1457,7 @@ mod archive_key_tests {
 
     #[test]
     fn burst_archives_one_tab_per_frame_and_stops_on_failure() {
-        for fail in [false, true] {
+        for (fail, separate) in [(false,false), (true,false), (false,true)] {
             let dir = tempfile::tempdir().unwrap();
             let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
             for _ in 0..3 {
@@ -1473,12 +1474,17 @@ mod archive_key_tests {
             }));
             let ctx = app.ctx().clone();
             let mut raw = egui::RawInput { focused:true, ..Default::default() };
-            for _ in 0..3 {
+            let tap = |raw: &mut egui::RawInput| {
                 for pressed in [true,false] {
-                    raw.events.push(egui::Event::Key { key: egui::Key::F10, physical_key:None, pressed, repeat:false, modifiers:egui::Modifiers::NONE });
+                    raw.events.push(egui::Event::Key { key: egui::Key::F10, physical_key:Some(egui::Key::F10), pressed, repeat:false, modifiers:egui::Modifiers::NONE });
                 }
-            }
+            };
+            if !separate { for _ in 0..3 { tap(&mut raw); } }
             for remaining in (0..3).rev() {
+                if separate {
+                    if remaining < 2 { assert!(app.delivery.receipt_until.is_some()); }
+                    tap(&mut raw);
+                }
                 keys(&mut app, &ctx, &mut raw);
                 app.sync_views();
                 assert_eq!(app.session.documents().len(), if fail {3} else {remaining}, "{}",app.delivery.message);

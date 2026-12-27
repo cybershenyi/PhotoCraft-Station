@@ -478,6 +478,11 @@ fn full_layout(name: &str) -> Layout<String> {
             tabs(&["swatches","gradients","patterns","adjustments"],0)]),
          Column::new(vec![tabs(&["history"],0),tabs(&["actions"],0),tabs(&["studioImage"],0),
             tabs(&["layerComps"],0),legacy_group("navigator"),legacy_group("brushes")]).with_iconic(true))
+    } else if name=="PhotoCraft Essentials" {
+        let mut ai=Group::new(vec!["studioImage".to_owned()],0);
+        ai.flyout_width=Some(334.);
+        ai.flyout_height=Some(708.);
+        (expanded,Column::new(vec![legacy_group("navigator"),legacy_group("history"),legacy_group("brushes"),ai]).with_iconic(true))
     } else { (expanded,icons) };
     let canvas =
         Node::split(Axis::Y, SplitSize::FixedSecond(TIMELINE_HEIGHT), Node::tabs(vec![CANVAS.to_owned()], 0), Node::tabs(vec!["timeline".to_owned()], 0));
@@ -486,7 +491,7 @@ fn full_layout(name: &str) -> Layout<String> {
         Axis::X,
         SplitSize::FixedFirst(152.),
         Node::tabs(vec!["studioStrip".to_owned()], 0),
-        if essentials || author {canvas} else {Node::split(Axis::X, SplitSize::FixedSecond(283.), canvas, Node::tabs(vec!["studioImage".to_owned()], 0))},
+        if essentials || author || name=="PhotoCraft Essentials" {canvas} else {Node::split(Axis::X, SplitSize::FixedSecond(283.), canvas, Node::tabs(vec!["studioImage".to_owned()], 0))},
     );
     let beside = Node::split(Axis::X, SplitSize::Ratio(0.8), canvas, Node::dock(DockEdge::End, vec![expanded, icons]));
     let root = Node::split(Axis::X, SplitSize::FixedFirst(TOOLBAR_DOCK_WIDTH), Node::dock(DockEdge::Start, vec![toolbar]), beside);
@@ -526,6 +531,8 @@ fn preset_panels(name: &str) -> Vec<&'static str> {
     if name == "Essentials" {
         return vec![TOOLBAR,"character","paragraph","color","properties","layers","channels","paths","history","actions","studioImage"];
     }
+    #[cfg(any(target_os = "macos", windows))]
+    if name == "PhotoCraft Essentials" { shown.push("studioImage"); }
     if name == "Motion" {
         shown.push("timeline");
     }

@@ -127,10 +127,9 @@ impl Editor {
             self.values[1] = format!("{day:0width$}", width = self.ranges[1].len());
         }
     }
-    pub fn show(&mut self, ui: &mut egui::Ui, draft: &mut String, focus: &mut bool) -> Action {
+    pub fn show(&mut self, ui: &mut egui::Ui, draft: &mut String, focus: &mut bool, allow_enter: bool) -> Action {
         let mut a = Action::default();
-        ui.set_width(if self.labels.len() == 3 { 217. } else { 180. });
-        let enter = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        let enter = allow_enter && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         let mut step = None;
         ui.horizontal(|ui| {
             for (j, (v, label)) in self.values.iter_mut().zip(self.labels).enumerate() {

@@ -88,17 +88,6 @@ pub(super) fn actions(
             ui.small(full);
         }
     }
-    let draft = tasks.iter().find(|t| t.images.iter().any(|p| p == source)).map(|t| &t.draft);
-    let directory = draft.and_then(|d| d.directory.as_deref());
-    let name = draft
-        .map(|d| {
-            format!("{}-{}", d.seat.model, d.prompt)
-                .chars()
-                .map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' })
-                .take(48)
-                .collect::<String>()
-        })
-        .unwrap_or_else(|| "PCS".into());
     let compact = ui.available_width() < 680.;
     egui::ScrollArea::horizontal().id_salt("result-actions").show(ui, |ui| {
         ui.horizontal(|ui| {
@@ -106,27 +95,56 @@ pub(super) fn actions(
                 ui.spacing_mut().button_padding.x = 3.;
                 ui.spacing_mut().item_spacing.x = 3.;
             }
-            let save = ui
-                .add_enabled(directory.is_some(), Button::new(crate::i18n::station("存到原路径")))
-                .on_disabled_hover_text("请添加来自文件的参考图，或使用「导出 PNG」")
-                .on_hover_text(directory.unwrap_or(source).display().to_string());
-            if save.clicked()
-                && let Some(dir) = directory
-            {
-                *notice = beside(source, dir, &name).map_or_else(|e| format!("保存失败 · {e}"), |p| format!("已保存 · {}", p.display()));
-            }
-            if ui.button(crate::i18n::station("导出 PNG")).clicked()
-                && let Some(path) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name(format!("{name}.png")).save_file()
-            {
-                *notice = image::open(source)
-                    .and_then(|img| img.save_with_format(&path, image::ImageFormat::Png))
-                    .map_or_else(|e| format!("保存失败 · {e}"), |_| format!("已保存 · {}", path.display()));
-            }
+            save_buttons(ui, source, tasks, notice);
             extra(ui);
         });
     });
     if !notice.is_empty() {
         ui.add(egui::Label::new(notice.as_str()).truncate()).on_hover_text(notice.as_str());
+    }
+}
+
+pub(super) fn save_buttons(ui: &mut Ui, source: &Path, tasks: &[Task], notice: &mut String) {
+    let draft = tasks.iter().find(|t| t.images.iter().any(|p| p == source)).map(|t| &t.draft);
+    let directory = draft.and_then(|d| d.directory.as_deref());
+    let name = export_name(draft);
+    let save = ui
+        .add_enabled(directory.is_some(), Button::new(crate::i18n::station("存到原路径")))
+        .on_disabled_hover_text("请添加来自文件的参考图，或使用「导出 PNG」")
+        .on_hover_text(directory.unwrap_or(source).display().to_string());
+    if save.clicked()
+        && let Some(dir) = directory
+    {
+        *notice = beside(source, dir, &name).map_or_else(|e| format!("保存失败 · {e}"), |p| format!("已保存 · {}", p.display()));
+    }
+    if ui.button(crate::i18n::station("导出 PNG")).clicked() {
+        save_png(source, &name, notice);
+    }
+}
+
+pub(super) fn export_png(source: &Path, tasks: &[Task], notice: &mut String) {
+    let draft = tasks.iter().find(|t| t.images.iter().any(|p| p == source)).map(|t| &t.draft);
+    save_png(source, &export_name(draft), notice);
+}
+
+fn export_name(draft: Option<&super::Draft>) -> String {
+    draft
+        .map(|d| {
+            format!("{}-{}", d.seat.model, d.prompt)
+                .chars()
+                .map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' })
+                .take(48)
+                .collect::<String>()
+        })
+        .unwrap_or_else(|| "PCS".into())
+}
+
+fn save_png(source: &Path, name: &str, notice: &mut String) {
+    if let Some(path) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name(format!("{name}.png")).save_file()
+    {
+        *notice = image::open(source)
+            .and_then(|img| img.save_with_format(&path, image::ImageFormat::Png))
+            .map_or_else(|e| format!("保存失败 · {e}"), |_| format!("已保存 · {}", path.display()));
     }
 }
 

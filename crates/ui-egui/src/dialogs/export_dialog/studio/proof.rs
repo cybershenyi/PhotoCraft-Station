@@ -131,7 +131,12 @@ impl Proof {
         }
         if self.open {
             let mut open=true;
-            egui::Window::new(crate::i18n::station("审稿水印")).id(egui::Id::new("proof-settings"))
+            let mut window = egui::Window::new(crate::i18n::station("审稿水印")).id(egui::Id::new("proof-settings"));
+            if let Some(button) = workspace::button_rect(ctx, "studioProof") {
+                let size = egui::vec2(382., 440.);
+                window = window.default_pos(crate::panel_docking::near_button(button, ctx.content_rect(), size).min);
+            }
+            window
                 .open(&mut open).default_width(366.).vscroll(true).collapsible(false).show(ctx,|ui|self.edit(ui));
             self.open=open;
         }

@@ -909,3 +909,38 @@ fn the_preview_swatch_follows_a_scratch_read_error_transition() {
     assert_eq!(draft(&app, id).render_hash(), key.1, "the draft is unchanged");
     assert_ne!(swatch_key(draft(&app, id)), key, "the swatch draws again");
 }
+
+#[test]
+fn station_layer_style_opening_frame_keeps_canvas_bright() {
+    let mut h = Harness::builder().allow_missing_glyphs().with_size(vec2(1600., 1000.)).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 1400, "height": 900})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app
+    });
+    h.run_steps(8);
+    for attempt in 0..2 {
+        let id = open(h.state_mut(), None).unwrap();
+        h.step();
+        let first = h.render().unwrap();
+        h.run_steps(8);
+        let settled = h.render().unwrap();
+        if let Ok(dir) = std::env::var("PCS_SCREENSHOTS") {
+            first.save(format!("{dir}/style-{attempt}-first.png")).unwrap();
+            settled.save(format!("{dir}/style-{attempt}-settled.png")).unwrap();
+        }
+        let mut bright = 0;
+        let mut dimmed = 0;
+        for (a, b) in first.pixels().zip(settled.pixels()) {
+            if b[0] > 230 && b[1] > 230 && b[2] > 230 {
+                bright += 1;
+                if a[0] < 210 { dimmed += 1; }
+            }
+        }
+        assert!(bright > 10000 && dimmed * 10 < bright, "{dimmed} of {bright} bright pixels flashed");
+        let ctx = h.ctx.clone();
+        crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+        h.run_steps(8);
+    }
+}

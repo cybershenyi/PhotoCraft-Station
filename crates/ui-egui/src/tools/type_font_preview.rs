@@ -202,6 +202,21 @@ mod tests {
     }
 
     #[test]
+    fn hovering_weights_changes_preview_without_editing_document() {
+        let mut app = app_with_type_layer();
+        let original = app.session.active().unwrap().doc.clone();
+        let revision = app.session.active().unwrap().revision;
+        set_face(&mut app, "Inter".into(), Some(("Regular".into(),400,false)));
+        let key = app.type_font_preview.as_ref().unwrap().key;
+        set_face(&mut app, "Inter".into(), Some(("Bold".into(),700,false)));
+        assert_ne!(app.type_font_preview.as_ref().unwrap().key, key);
+        clear(&mut app);
+        assert!(previewed(&app).is_none());
+        assert_eq!(app.session.active().unwrap().revision, revision);
+        assert!(Arc::ptr_eq(&original, &app.session.active().unwrap().doc));
+    }
+
+    #[test]
     fn an_installed_family_previews_at_once() {
         let mut app = app_with_type_layer();
         follow(&mut app, Some("JetBrains Mono"), None);

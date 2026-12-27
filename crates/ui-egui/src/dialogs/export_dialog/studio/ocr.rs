@@ -191,11 +191,11 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     ui.horizontal_wrapped(|ui| {
         if current && count > 0 {
             if ui.button("‹").on_hover_text("上一处").clicked() {
-                pick = (1..=count).map(|k|(job.editing.unwrap_or(0)+count-k)%count).find(|i|!job.written.contains_key(i));
+                pick = (1..=count).map(|k|(job.editing.unwrap_or(0)+count-k)%count).next();
             }
             ui.label(format!("{} / {count}", job.editing.map_or(0, |v| v + 1)));
             if ui.button("›").on_hover_text("下一处").clicked() {
-                pick = (1..=count).map(|k|(job.editing.unwrap_or(count-1)+k)%count).find(|i|!job.written.contains_key(i));
+                pick = (1..=count).map(|k|(job.editing.unwrap_or(count-1)+k)%count).next();
             }
             if ui.button(if job.hide_boxes { "显示框" } else { "隐藏框" }).clicked() {
                 job.hide_boxes = !job.hide_boxes;
@@ -216,8 +216,7 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         return;
     }
     if !current {
-        ui.label("文档或选区已变化，请重新识别");
-        return;
+        ui.label("文档或选区已变化，以下为上次识别结果。重新识别后可编辑。");
     }
     if !job.poll(ui) { return; }
     if job.lines.is_empty() {
@@ -228,11 +227,11 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if job.editing.is_none() && !job.status.is_empty() { ui.label(&job.status); }
     egui::ScrollArea::vertical().id_salt("words-lines").max_height((ui.ctx().content_rect().height() - 113.).max(48.)).show(ui, |ui| {
         for (i, line) in job.lines.iter().enumerate() {
-            if job.written.contains_key(&i){continue;}
+            let mark = if job.written.contains_key(&i) { "✓ " } else { "" };
             let text = job.written.get(&i).map_or(line.text.as_str(), |entry| entry.2.as_str());
             let response = ui.add_sized([ui.available_width(), 20.],
-                egui::Button::selectable(job.editing == Some(i), format!("{:02}   {}",i+1,text)).truncate());
-            if response.clicked() && job.editing != Some(i) { pick = Some(i); }
+                egui::Button::selectable(job.editing == Some(i), format!("{:02}   {mark}{}",i+1,text)).truncate());
+            if current && response.clicked() && job.editing != Some(i) { pick = Some(i); }
         }
     });
     if let Some(i) = pick {
@@ -618,7 +617,7 @@ impl Ocr {
             Ok(())
         }).map_err(|e|e.to_string())?;
         self.written.insert(i,(text,region,self.draft.clone()));
-        if let Some(st)=app.session.active(){self.accept_revision(st.doc.id.0,st.revision);}
+        if let Some(st)=app.session.active(){self.accept_revision(st.doc.id.0,st.revision);self.area=pixels::bounds(&st.doc).ok();}
         self.editing=None;
         Ok(())
     }
@@ -653,7 +652,7 @@ pub(crate) fn overlay(app:&mut PhotocraftApp,ui:&mut egui::Ui){
     }
     if current && scan.pending.is_none(){
         for (i,line) in scan.lines.iter().enumerate(){
-            if scan.written.contains_key(&i){continue;}
+
             let bounds=field_bounds(line,doc);
             let rect=screen(bounds).expand(2.).intersect(canvas);
             if !rect.is_positive(){continue}
@@ -698,17 +697,17 @@ pub(crate) fn overlay(app:&mut PhotocraftApp,ui:&mut egui::Ui){
         let width=(canvas.width()-32.).clamp(215.,306.);
         let x=if rect.right()+width+35.<canvas.right(){rect.right()+18.}else if rect.left()-width-35.>canvas.left(){rect.left()-width-32.}else{canvas.right()-width-26.};
         let y=if x<rect.right() && x+width>rect.left(){if rect.bottom()+210.<canvas.bottom(){rect.bottom()+12.}else{rect.top()-209.}}else{rect.center().y-52.};
-        let pos=if scan.segment.is_some(){egui::pos2(rect.center().x-100.,if rect.bottom()+108.<canvas.bottom(){rect.bottom()+7.}else{rect.top()-106.})}else{egui::pos2(x.max(canvas.left()),y.min(canvas.bottom()-205.).max(canvas.top()+60.))};
+        let pos=if scan.segment.is_some(){egui::pos2(rect.center().x-width/2.,if rect.bottom()+185.<canvas.bottom(){rect.bottom()+7.}else{rect.top()-181.})}else{egui::pos2(x.max(canvas.left()),y.min(canvas.bottom()-205.).max(canvas.top()+60.))};
+        let (doc_w, doc_h) = (doc.size.width as f32, doc.size.height as f32);
         let panel = egui::Area::new(egui::Id::unique("words-edit")).order(egui::Order::Foreground).fixed_pos(pos).movable(false).show(&ctx,|ui|{
             egui::Frame::popup(ui.style()).inner_margin(10.).show(ui,|ui|{
-                if let Some(segment)=&mut scan.segment {
-                    let action=segment.show(ui,&mut scan.draft,&mut scan.focus);
-                    changed|=action.changed;cancel|=action.cancel;apply|=action.apply;
-                    if action.full {scan.segment=None;scan.focus=true;}
-                    if !scan.status.is_empty(){ui.label(&scan.status);}
-                    return;
-                }
                 ui.set_width(width);
+                let segmented = scan.segment.is_some();
+                if let Some(segment)=&mut scan.segment {
+                    let action=segment.show(ui,&mut scan.draft,&mut scan.focus,!scan.searching && !ime);
+                    changed|=action.changed;cancel|=action.cancel;apply|=action.apply;
+                    if action.full {scan.segment=None;scan.focus=true;scan.searching=false;changed=true;}
+                } else {
                 ui.horizontal(|ui|{
                     ui.strong("原位快改");
                     if scan.lines[i].confidence<0.4{ui.colored_label(ui.visuals().warn_fg_color,"请核对识别结果");}
@@ -727,6 +726,12 @@ pub(crate) fn overlay(app:&mut PhotocraftApp,ui:&mut egui::Ui){
                 }
                 changed|=input.changed();
                 ui.add(egui::Label::new(egui::RichText::new(format!("原文  {}",scan.lines[i].text)).weak()).truncate());
+                }
+                if scan.lines[i].style.is_none() {
+                    let line=&scan.lines[i];
+                    let (x,baseline,px)=(line.x*doc_w,line.y*doc_h,line.height*doc_h);
+                    scan.lines[i].style=Some(Match{font:String::new(),source:"默认".into(),weight:400,rgb:[0;3],px,scale:None,x,baseline});
+                }
                 if let Some(m)=&mut scan.lines[i].style{
                     ui.weak(format!("{}  ·  字重 {}",m.source,m.weight));
                     let mut nav=false;
@@ -773,6 +778,10 @@ pub(crate) fn overlay(app:&mut PhotocraftApp,ui:&mut egui::Ui){
                             }
                         });
                     }
+                }
+                if segmented {
+                    if !scan.status.is_empty(){ui.label(&scan.status);}
+                    return;
                 }
                 ui.horizontal(|ui|{
                     original=ui.button("按住看原图").is_pointer_button_down_on();
@@ -896,7 +905,7 @@ fn words_modes_keep_draft_until_closed() {
         h.get_by_label(station("原位快改")).click();
         h.run_steps(3);
         assert!(h.state().delivery.quick_active);
-        h.get_by_label("Test 123").click();
+        h.get_by_label("01   Test 123").click();
         h.run_steps(3);
         let quick = h.state_mut().delivery.quick_edit.as_mut().unwrap();
         assert_eq!(quick.editing, Some(0));

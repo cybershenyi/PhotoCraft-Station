@@ -482,3 +482,14 @@ fn station_ui_chinese_dock_commands() {
         assert_eq!(catalog.tid(lang, "dockCommands.undockPanel", "Undock Panel"), float);
     }
 }
+
+#[test]
+fn station_language_buttons() {
+    with_language(Lang::EN, || {
+        assert_eq!(station("视图"), "View");
+        assert_eq!(station("放大"), "Enlarge");
+        assert_eq!(station("先框选要打码的区域"), "Select the area to redact first.");
+        assert_eq!(t("Essentials"), "PhotoCraft Station Essentials");
+        assert_eq!(t("PhotoCraft Essentials"), "PhotoCraft Essentials");
+    });
+}

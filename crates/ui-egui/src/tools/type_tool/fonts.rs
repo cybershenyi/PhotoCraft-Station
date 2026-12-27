@@ -300,25 +300,29 @@ pub(super) fn search_field(app: &mut PhotocraftApp, ui: &mut egui::Ui, compact: 
     let english=app.session.prefs().type_.show_font_names_in_english;
     let mut picked_style=None;
     let mut hovered=None;
-    let mut query = ui.ctx().data(|v| v.get_temp::<String>(id)).unwrap_or_default();
+    let search = ui.ctx().data(|v| v.get_temp::<String>(id));
     let width = if compact.is_some() { 180. } else { ui.available_width().max(100.) };
     let current = compact.map(|(name, _)| name.to_owned())
         .unwrap_or_else(|| super::values::character_values(app).family.unwrap_or_default());
+    // Keep the displayed name selectable without filtering until the first edit.
+    let mut query = search.clone().unwrap_or_else(|| display_family(&current, english));
     let input = id.with("input");
     let edit = ui.add(egui::TextEdit::singleline(&mut query).id(input).margin(egui::Margin::symmetric(5,3))
         .desired_width(width));
     ui.ctx().accesskit_node_builder(edit.id, |node| node.set_label(if english { "Font family" } else { "字体名称" }));
-    // The selected family is a value, not a dimmed search hint.
-    if query.is_empty() && !edit.has_focus() {
-        let text_rect=edit.rect.shrink2(egui::vec2(5.,0.));
-        ui.painter().with_clip_rect(text_rect.intersect(ui.clip_rect())).text(
-            text_rect.left_center(), egui::Align2::LEFT_CENTER, display_family(&current,english),
-            egui::TextStyle::Body.resolve(ui.style()), ui.visuals().text_color());
+    if edit.gained_focus() && search.is_none() && !edit.changed()
+        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), input)
+    {
+        use egui::text::{CCursor, CCursorRange};
+        state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(query.chars().count()))));
+        state.store(ui.ctx(), input);
+        ui.ctx().request_repaint();
     }
     let popup=id.with("list");
     if edit.changed(){ui.ctx().data_mut(|d|d.insert_temp(id,query.clone()));}
     if edit.clicked() || edit.changed() || edit.gained_focus() { egui::Popup::open_id(ui.ctx(),popup); }
-    let term: String = query.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+    let filter = if search.is_some() || edit.changed() { query.as_str() } else { "" };
+    let term: String = filter.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
     // A menu handles letter keys itself. Keep typing and IME composition in the editor.
     let list_width = edit.rect.width().max(300.).min(ui.ctx().content_rect().width() - 18.);
     let screen = ui.ctx().content_rect();
@@ -365,24 +369,27 @@ pub(super) fn search_field(app: &mut PhotocraftApp, ui: &mut egui::Ui, compact: 
             if ui.input(|i|i.key_pressed(egui::Key::ArrowDown)){ix=ix.saturating_add(1);}
             if ui.input(|i|i.key_pressed(egui::Key::ArrowUp)){ix=ix.saturating_sub(1);}
         }
-        ix=ix.min(found.len().saturating_sub(1));
-        ui.ctx().data_mut(|d|d.insert_temp(cursor,ix));
-        if !term.is_empty() && edit.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter)) {
-            pick=found.get(ix).map(|v|(*v).clone());
-            ui.close();
-        }
         let expanded_id = id.with("expanded-family");
-        if edit.changed() { ui.ctx().data_mut(|d| d.remove::<String>(expanded_id)); }
+        let searching = !term.is_empty();
         let expanded = ui.ctx().data(|d| d.get_temp::<String>(expanded_id));
         let mut rows=Vec::new();
         for family in &found {
             rows.push((*family,None));
-            if expanded.as_ref() == Some(*family) {
+            if searching || expanded.as_ref() == Some(*family) {
                 let mut faces=photocraft_text::fonts::catalog().styles(family);
                 faces.sort_by_key(|f|(!regular(&f.style),f.weight as u16,f.italic));
                 faces.dedup_by(|a,b|a.style==b.style);
                 for f in faces { rows.push((*family,Some((f.style,f.weight as u16,f.italic)))); }
             }
+        }
+        ix = ix.min(rows.len().saturating_sub(1));
+        ui.ctx().data_mut(|d| d.insert_temp(cursor, ix));
+        if searching && edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            if let Some((family, face)) = rows.get(ix) {
+                pick = Some((*family).clone());
+                picked_style = face.as_ref().map(|f| f.0.clone());
+            }
+            ui.close();
         }
         const ROW: f32 = 20.;
         ui.spacing_mut().item_spacing.y = 1.;
@@ -396,7 +403,7 @@ pub(super) fn search_field(app: &mut PhotocraftApp, ui: &mut egui::Ui, compact: 
                     None=>(display_family(family,english),7.),
                 };
                 let (rect,r)=ui.allocate_exact_size(egui::vec2(ui.available_width(),ROW),egui::Sense::click());
-                if !term.is_empty() && face.is_none() && found.get(ix)==Some(family){
+                if searching && ix == i {
                     ui.painter().rect_filled(rect,4.,ui.visuals().selection.bg_fill.gamma_multiply(0.28));
                     if ui.input(|i|i.key_pressed(egui::Key::ArrowDown)||i.key_pressed(egui::Key::ArrowUp)){r.scroll_to_me(None);}
                 }
@@ -406,7 +413,7 @@ pub(super) fn search_field(app: &mut PhotocraftApp, ui: &mut egui::Ui, compact: 
                 }
                 ui.painter().with_clip_rect(rect).text(rect.left_center()+egui::vec2(pad,0.),egui::Align2::LEFT_CENTER,
                     &label,egui::FontId::proportional(12.),ui.visuals().text_color());
-                if face.is_none() {
+                if face.is_none() && !searching {
                     let center = rect.right_center() - egui::vec2(12., 0.);
                     let open = expanded.as_ref() == Some(*family);
                     let axis = if open { egui::vec2(0., 1.) } else { egui::vec2(1., 0.) };
@@ -525,6 +532,8 @@ fn station_misans_candidate_list_themes() {
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| search_field(app, ui, None), app);
     h.get_by_label("Font family").click();
     h.run_steps(3);
+    h.event(egui::Event::Text("绿".into()));
+    h.run_steps(4);
     for (name, visuals) in [("light", egui::Visuals::light()), ("dark", egui::Visuals::dark())] {
         h.ctx.set_visuals(visuals);
         h.run_steps(3);
@@ -532,4 +541,22 @@ fn station_misans_candidate_list_themes() {
             h.render().unwrap().save(format!("{dir}/fonts-{name}.png")).unwrap();
         }
     }
+}
+
+#[cfg(all(test, any(target_os = "macos", windows)))]
+#[test]
+fn station_font_name_copies_before_typing() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.edit_prefs(|p| p.type_.show_font_names_in_english = true);
+    let mut h = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(400., 650.))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| search_field(app, ui, Some(("Open Sans", "SemiBold"))), app);
+    h.get_by_label("Font family").click();
+    h.run_steps(3);
+    h.event(egui::Event::Copy);
+    h.step();
+    assert!(h.output().platform_output.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(text) if text == "Open Sans")));
+    h.event(egui::Event::Text("MiSans".into()));
+    h.run_steps(2);
+    assert_eq!(h.get_by_label("Font family").value().as_deref(), Some("MiSans"));
 }

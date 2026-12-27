@@ -461,11 +461,22 @@ pub fn warm(language: &str) {
 
 /// Translate an English UI string into the current language ([`tr`] with [`current`]).
 pub fn t(s: &str) -> &str {
+    if s == "Workspace" && current().code().starts_with("zh") { return if current().code()=="zh-hant" {"工作區"} else {"工作区"}; }
     tr(current(), s)
 }
 
 /// Translate an English UI string; unknown strings come back unchanged.
 pub fn tr(lang: Lang, s: &str) -> &str {
+    match s {
+        "Essentials" => return match lang.code() {
+            "zh-hans" => "PhotoCraft Station 基本功能", "zh-hant" => "PhotoCraft Station 基本功能",
+            "ja" => "PhotoCraft Station 基本機能", _ => "PhotoCraft Station Essentials",
+        },
+        "PhotoCraft Essentials" => return match lang.code() {
+            "zh-hans" | "zh-hant" => "PhotoCraft 基本功能", "ja" => "PhotoCraft 基本機能", _ => s,
+        },
+        _ => {}
+    }
     if lang.code()=="zh-hans" {
         match s{
             "Cancel current edits"=>return "取消文字编辑","Commit any current edits"=>return "确认文字编辑",
@@ -474,7 +485,7 @@ pub fn tr(lang: Lang, s: &str) -> &str {
             "Convert to Shape"=>return "转换为形状","Convert to Paragraph Text"=>return "转换为段落文本",
             "Convert to Point Text"=>return "转换为点文本","Warp Text…"|"Warp Text..."=>return "文字变形…",
             "Rasterize Type Layer"|"Rasterize Type"=>return "栅格化文字图层",
-            "Essentials"=>return "基本功能","Graphic and Web"=>return "图形与 Web","Motion"=>return "动感",
+            "Graphic and Web"=>return "图形与 Web","Motion"=>return "动感",
             "Author Recommended Layout"=>return "作者推荐位置","Painting"=>return "绘画","Photography"=>return "摄影","Pixel Art"=>return "像素画","Reset {}"=>return "重置{}",
             "Prev"=>return "上一项","Next"=>return "下一项","Station blank start"=>return "启动时使用空白文字图层",
             "RGB Color"=>return "RGB 颜色","8 Bits/Channel"=>return "8 位/通道","Pixels"=>return "像素","Radius"=>return "半径",
@@ -588,6 +599,11 @@ pub(crate) fn station(text:&str)->&str{
         "清空"=>"Clear",
         "存到原路径"=>"Save to source folder",
         "导出 PNG"=>"Export PNG",
+        "上传头像"=>if key=="zh-hant"{"上傳頭像"}else{tr(lang,"Upload avatar")},
+        "恢复默认头像"=>if key=="zh-hant"{"恢復預設頭像"}else{tr(lang,"Reset avatar")},
+        "点击这里切换语言"=>match key {"zh-hant"=>"點此切換語言","ja"=>"ここで言語を変更","ko"=>"여기에서 언어 변경","fr"=>"Changer de langue ici","de"=>"Hier die Sprache ändern","es"=>"Cambiar idioma aquí","ru"=>"Здесь можно сменить язык","pt-br"=>"Alterar idioma aqui",_=>tr(lang,"Change language here")},
+        "移除当前图"=>"Remove image",
+        "只移除当前候选图，保留文件和任务记录"=>"Remove only this candidate and keep files and task history",
         "清空候选图，保留文件和任务记录"=>"Clear candidates and keep files and task history",
         "仅清空最近项目，不删除文件"=>"Clear recent items without deleting files",
         "列表循环"=>"Repeat all",
@@ -668,6 +684,44 @@ pub(crate) fn station(text:&str)->&str{
 "仅移除任务记录"=>match key{"ja"=>"履歴のみ削除",_=>tr(lang,"Remove task history only")},
 "同时删除该任务生成的图层"=>match key{"ja"=>"生成したレイヤーも削除",_=>tr(lang,"Also delete generated layers")},
 "复制"=>match key{"ja"=>"コピー",_=>tr(lang,"Copy")},
+"放大"=>match key{"zh-hant"=>"放大","ja"=>"拡大表示",_=>tr(lang,"Enlarge")},
+"更多"=>match key{"zh-hant"=>"更多","ja"=>"その他",_=>tr(lang,"More")},
+"视图"=>match key{"zh-hant"=>"視圖","ja"=>"表示",_=>tr(lang,"View")},
+"底部单行"=>match key{"zh-hant"=>"底部單行","ja"=>"下部に一列",_=>tr(lang,"Single row")},
+"双列"=>match key{"zh-hant"=>"雙列","ja"=>"2 列",_=>tr(lang,"Two columns")},
+"大图"=>match key{"zh-hant"=>"大圖","ja"=>"大",_=>tr(lang,"Large")},
+"小图"=>match key{"zh-hant"=>"小圖","ja"=>"小",_=>tr(lang,"Small")},
+"缩略图与文档排列"=>match key{"zh-hant"=>"縮圖與文件排列","ja"=>"サムネイルとドキュメントの配置",_=>tr(lang,"Thumbnails and document layout")},
+"左侧"=>match key{"zh-hant"=>"左側","ja"=>"左",_=>tr(lang,"Left")},
+"右侧"=>match key{"zh-hant"=>"右側","ja"=>"右",_=>tr(lang,"Right")},
+"底部"=>match key{"zh-hant"=>"底部","ja"=>"下",_=>tr(lang,"Bottom")},
+"左右并排"=>match key{"zh-hant"=>"左右並排","ja"=>"左右に並べる",_=>tr(lang,"Side by side")},
+"上下并排"=>match key{"zh-hant"=>"上下並排","ja"=>"上下に並べる",_=>tr(lang,"Stack vertically")},
+"平铺所有"=>match key{"zh-hant"=>"平鋪所有","ja"=>"すべて並べる",_=>tr(lang,"Tile all")},
+"合并标签"=>match key{"zh-hant"=>"合併標籤","ja"=>"タブにまとめる",_=>tr(lang,"Consolidate to tabs")},
+"先框选要打码的区域"=>match key{"zh-hant"=>"請先框選要遮蔽的區域","ja"=>"先に隠す範囲を選択してください。",_=>tr(lang,"Select the area to redact first.")},
+"请先打开文档"=>match key{"zh-hant"=>"請先開啟文件","ja"=>"先にドキュメントを開いてください。",_=>tr(lang,"Open a document first.")},
+"一键打码设置"=>match key{"zh-hant"=>"一鍵打碼設定","ja"=>"モザイク設定",_=>tr(lang,"Redaction settings")},
+"高斯模糊"=>match key{"zh-hant"=>"高斯模糊","ja"=>"ガウスぼかし",_=>tr(lang,"Gaussian blur")},
+"马赛克"=>match key{"zh-hant"=>"馬賽克","ja"=>"モザイク",_=>tr(lang,"Mosaic")},
+"磨砂玻璃"=>match key{"zh-hant"=>"磨砂玻璃","ja"=>"すりガラス",_=>tr(lang,"Frosted glass")},
+"笑脸贴纸"=>match key{"zh-hant"=>"笑臉貼紙","ja"=>"笑顔",_=>tr(lang,"Smiley")},
+"蜡笔涂鸦"=>match key{"zh-hant"=>"蠟筆塗鴉","ja"=>"クレヨン",_=>tr(lang,"Crayon")},
+"墨镜贴纸"=>match key{"zh-hant"=>"墨鏡貼紙","ja"=>"サングラス",_=>tr(lang,"Sunglasses")},
+"猫咪贴纸"=>match key{"zh-hant"=>"貓咪貼紙","ja"=>"猫",_=>tr(lang,"Cat")},
+"波点"=>match key{"zh-hant"=>"圓點","ja"=>"水玉",_=>tr(lang,"Polka dots")},
+"纯色遮挡"=>match key{"zh-hant"=>"純色遮擋","ja"=>"塗りつぶし",_=>tr(lang,"Solid color")},
+"色块大小"=>match key{"zh-hant"=>"色塊大小","ja"=>"ブロックサイズ",_=>tr(lang,"Block size")},
+"笔触间距"=>match key{"zh-hant"=>"筆觸間距","ja"=>"線の間隔",_=>tr(lang,"Stroke spacing")},
+"波点间距"=>match key{"zh-hant"=>"圓點間距","ja"=>"水玉の間隔",_=>tr(lang,"Dot spacing")},
+"模糊强度"=>match key{"zh-hant"=>"模糊強度","ja"=>"ぼかしの強さ",_=>tr(lang,"Blur strength")},
+"颗粒强度"=>match key{"zh-hant"=>"顆粒強度","ja"=>"粒子の強さ",_=>tr(lang,"Grain strength")},
+"贴纸大小"=>match key{"zh-hant"=>"貼紙大小","ja"=>"ステッカーサイズ",_=>tr(lang,"Sticker size")},
+"底色"=>match key{"zh-hant"=>"底色","ja"=>"背景色",_=>tr(lang,"Background")},
+"图案"=>match key{"zh-hant"=>"圖案","ja"=>"模様",_=>tr(lang,"Pattern")},
+"效果示例 · 敏感信息建议使用纯色遮挡"=>match key{"zh-hant"=>"預覽 · 敏感資訊建議使用純色遮擋","ja"=>"プレビュー · 機密情報には塗りつぶしを推奨します",_=>tr(lang,"Preview · Use solid color for sensitive information.")},
+"应用到选区"=>match key{"zh-hant"=>"套用至選區","ja"=>"選択範囲に適用",_=>tr(lang,"Apply to selection")},
+"打码设置保存失败"=>match key{"zh-hant"=>"打碼設定儲存失敗","ja"=>"モザイク設定を保存できませんでした",_=>tr(lang,"Could not save redaction settings")},
 "查看大图"=>match key{"ja"=>"拡大表示",_=>tr(lang,"Enlarge")},
 "全部停止"=>match key{"ja"=>"すべて停止",_=>tr(lang,"Stop all")},
 "勾选后参与发牌"=>match key{"ja"=>"このモデルを使用",_=>tr(lang,"Include this model")},
@@ -684,6 +738,7 @@ pub(crate) fn station(text:&str)->&str{
 "虚线   参考范围"=>match key{"ja"=>"破線　参照範囲",_=>tr(lang,"Dashed line   Reference")},
 "生成预览"=>match key{"ja"=>"生成結果のプレビュー",_=>tr(lang,"Result preview")},
 "适应窗口"=>match key{"ja"=>"ウィンドウに合わせる",_=>tr(lang,"Fit to window")},
+"打开为新文档"=>if key=="ja"{"新規ドキュメントとして開く"}else{tr(lang,"Open as new document")},
 "打开原图"=>match key{"ja"=>"元の画像を開く",_=>tr(lang,"Open original")},
 "滚轮缩放 · 拖动平移 · 空格或 Esc 关闭"=>match key{"ja"=>"ホイールで拡大・縮小、ドラッグで移動、スペースか Esc で閉じる",_=>tr(lang,"Scroll to zoom · Drag to pan · Space or Esc to close")},
 " ×  关闭 "=>match key{"ja"=>" ×  閉じる ",_=>tr(lang," ×  Close ")},

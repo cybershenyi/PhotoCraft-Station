@@ -1,6 +1,8 @@
 //! Provider accounts and credentials. A change of endpoint never reuses the
 //! key from the previous host, even when the account label is unchanged.
 use super::*;
+mod setup;
+use setup::{SETUP, setup_provider};
 fn paste_secret(key: &mut String, message: &mut String, supplied: Option<String>) {
     let text = supplied.filter(|s| !s.trim().is_empty()).or_else(|| arboard::Clipboard::new().ok()?.get_text().ok());
     let text = text.as_deref().unwrap_or_default().trim();
@@ -116,6 +118,8 @@ impl Desk {
         Ok(())
     }
     pub(in super::super) fn hide_secret(&mut self) {
+        self.avatar_crop = None;
+        self.avatar_to_delete = None;
         self.confirm = false;
         self.revealed = None;
     }
@@ -157,7 +161,7 @@ impl Desk {
         self.switch_account(i);
     }
 
-    const ACCOUNT_ICONS: [&'static [u8]; 8] = [
+    const ACCOUNT_ICONS: [&'static [u8]; 30] = [
         include_bytes!("openai.webp"),
         include_bytes!("seed.webp"),
         include_bytes!("qwen.webp"),
@@ -166,6 +170,28 @@ impl Desk {
         include_bytes!("gemini.webp"),
         include_bytes!("flux.webp"),
         include_bytes!("hunyuan.webp"),
+        include_bytes!("deepseek.webp"),
+        include_bytes!("claude.webp"),
+        include_bytes!("kimi.webp"),
+        include_bytes!("glm.webp"),
+        include_bytes!("baidu.webp"),
+        include_bytes!("mimo.webp"),
+        include_bytes!("minimax.webp"),
+        include_bytes!("appicon-baidu.png"),
+        include_bytes!("appicon-claude.png"),
+        include_bytes!("appicon-deepseek.png"),
+        include_bytes!("icon-flux.png"),
+        include_bytes!("appicon-gemini.png"),
+        include_bytes!("appicon-glm.png"),
+        include_bytes!("appicon-grok.png"),
+        include_bytes!("appicon-hunyuan.png"),
+        include_bytes!("appicon-kimi.png"),
+        include_bytes!("icon-mimo.png"),
+        include_bytes!("appicon-minimax.png"),
+        include_bytes!("appicon-openai.png"),
+        include_bytes!("appicon-qwen.png"),
+        include_bytes!("../icons/ai-studio.png"),
+        include_bytes!("appicon-seed.png"),
     ];
 
     pub(super) fn avatar_index(&self, i: usize) -> usize {
@@ -173,21 +199,38 @@ impl Desk {
     }
     pub(super) fn seat_avatar(seat:&Seat,i:usize)->usize {
         let count = Self::ACCOUNT_ICONS.len();
-        seat.avatar.filter(|&v| v < count).unwrap_or(if i < count { i } else { 3 })
+        seat.avatar.map(|v| if matches!(v,30|31){29}else{v}).filter(|&v| v < count || (10000..=2_000_000_000).contains(&v)).unwrap_or_else(|| {
+            // Preserve saved avatar IDs. Resolve defaults from the endpoint, including plan accounts.
+            let provider = setup_provider(&seat.base);
+            let index = if provider == 3 && i < 8 { i } else { provider };
+            [26, 29, 27, 3, 21, 19, 18, 22, 29, 27][index]
+        })
     }
 
     pub(super) fn account_avatar(&mut self, ctx: &egui::Context, index: usize) -> TextureHandle {
-        let index = if index < Self::ACCOUNT_ICONS.len() { index } else { 3 };
+        let index = if matches!(index,30|31) {29} else {index};
+        let index = if index < Self::ACCOUNT_ICONS.len() || (10000..=2_000_000_000).contains(&index) { index } else { 3 };
         self.textures.entry(100 + index).or_insert_with(|| {
-            let img = image::load_from_memory(Self::ACCOUNT_ICONS[index]).unwrap_or_default()
+            let mut img = Self::ACCOUNT_ICONS.get(index).and_then(|bytes| image::load_from_memory(bytes).ok())
+                .or_else(|| image::open(config().join("Avatars").join(format!("{index}.png"))).ok())
+                .unwrap_or_else(|| image::load_from_memory(Self::ACCOUNT_ICONS[3]).unwrap_or_default())
                 .resize_to_fill(100, 100, image::imageops::FilterType::Lanczos3).to_rgba8();
+            if matches!(index,18|24) {
+                let tint = if index == 18 { [25,25,25] } else { [255,105,0] };
+                for p in img.pixels_mut() {
+                    for k in 0..3 { p[k] = (255 - (255-tint[k]) * i32::from(p[3]) / 255) as u8; }
+                    p[3] = 255;
+                }
+            }
             pixels::texture(ctx, "account-avatar", &img)
         }).clone()
     }
 
-    pub(super) fn accounts(&mut self, ui: &mut Ui) {
+    pub(super) fn accounts(&mut self, ui: &mut Ui, open: Option<&crate::services::OpenUrlFn>) {
         self.load();
-        let textures: Vec<_> = (0..Self::ACCOUNT_ICONS.len()).map(|j| self.account_avatar(ui.ctx(), j)).collect();
+        let library = self.avatar_library.get_or_insert_with(|| uploaded_ids(&config().join("Avatars"))).clone();
+        let textures: Vec<_> = (0..Self::ACCOUNT_ICONS.len()).filter(|&id| id != 28).chain(library)
+            .map(|j| (j, self.account_avatar(ui.ctx(), j))).collect();
         let mut pick = None;
         let mut add = false;
         let ids=self.tabs();
@@ -195,8 +238,9 @@ impl Desk {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding = vec2(7., 5.);
             for (pos,&i) in ids.iter().enumerate() {
+                let icon=self.account_avatar(ui.ctx(),self.avatar_index(i));
                 let seat=&self.seats[i];
-                let image = egui::Image::new((textures[self.avatar_index(i)].id(), vec2(25., 25.))).corner_radius(13.);
+                let image = egui::Image::new((icon.id(), vec2(25., 25.))).corner_radius(13.);
                 let mut label = seat.title(i);
                 if label.chars().count() > 16 {
                     label = format!("{}…", label.chars().take(15).collect::<String>());
@@ -266,35 +310,94 @@ impl Desk {
                 for col in cols.iter_mut() {
                     col.spacing_mut().item_spacing.x = 7.;
                 }
-                self.credentials(&mut cols[0], &textures);
+                self.credentials(&mut cols[0], &textures, open);
                 self.model_settings(&mut cols[1],bottom);
             });
             ui.painter().vline(x, top..=ui.cursor().top(), ui.visuals().widgets.noninteractive.bg_stroke);
         } else {
-            self.credentials(ui, &textures);
+            self.credentials(ui, &textures, open);
             ui.separator();
             self.model_settings(ui,bottom);
         }
+        if let Some(mut crop) = self.avatar_crop.take() {
+            let mut apply = false;
+            let mut cancel = false;
+            let dialog = egui::Modal::new(ui.make_persistent_id("avatar-crop")).show(ui.ctx(), |ui| {
+                crop.show(ui);
+                ui.horizontal(|ui| {
+                    if ui.button(crate::i18n::station("重置")).clicked() {
+                        crop.zoom = 1.;
+                        crop.center = egui::vec2(0.5,0.5);
+                    }
+                    cancel = ui.button(crate::i18n::station("取消")).clicked();
+                    apply = ui.button(crate::i18n::station("确定")).clicked();
+                });
+                if let Some(e) = &crop.error { ui.colored_label(ui.visuals().error_fg_color,e); }
+            });
+            if apply {
+                match crop.save(&config().join("Avatars")) {
+                    Ok(id) => {
+                        if let Some(seat) = self.seats.get_mut(crop.account) { seat.avatar = Some(id); }
+                        self.avatar_library = None;
+                        ui.ctx().request_repaint();
+                    }
+                    Err(e) => { crop.error = Some(e); self.avatar_crop = Some(crop); }
+                }
+            } else if !cancel && !dialog.should_close() {
+                self.avatar_crop = Some(crop);
+            }
+        }
     }
-    fn credentials(&mut self, ui: &mut Ui, textures: &[TextureHandle]) {
+    fn credentials(&mut self, ui: &mut Ui, textures: &[(usize,TextureHandle)], open: Option<&crate::services::OpenUrlFn>) {
         let i = self.index;
+        let mut delete_avatar = None;
         let avatar = self.avatar_index(i);
-        let tex = &textures[avatar];
+        let tex = &self.account_avatar(ui.ctx(),avatar);
         let s = &mut self.seats[i];
         ui.horizontal_wrapped(|ui| {
             {
                 let t = tex;
-                let button = ui.add(egui::Button::image(egui::Image::new((t.id(), vec2(42., 42.))).corner_radius(21.)).frame(false)).on_hover_text("选择头像");
+                let button = ui.add(egui::Button::image(egui::Image::new((t.id(), vec2(42., 42.))).corner_radius(21.)).frame(false)).accessible_name("选择头像").on_hover_text("选择头像");
                 egui::Popup::menu(&button).show(|ui| {
+                    egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height()-140.).clamp(90.,340.)).show(ui, |ui| {
                     egui::Grid::new("account-avatar-grid").show(ui, |ui| {
-                        for (j, icon) in textures.iter().enumerate() {
-                            if ui.add(egui::Button::image(egui::Image::new((icon.id(), vec2(36., 36.))).corner_radius(18.)).selected(avatar == j)).clicked() {
-                                s.avatar = Some(j);
-                                ui.close();
-                            }
-                            if j % 4 == 3 {
+                        for (pos, &(j, ref icon)) in textures.iter().enumerate() {
+                            let name = ["OpenAI","Seed","Qwen","Relay","Grok","Gemini","FLUX","Hunyuan","DeepSeek","Claude","Kimi","GLM","Baidu","MiMo","MiniMax","Baidu","Claude","DeepSeek","FLUX","Gemini","GLM","Grok","Hunyuan","Kimi","MiMo","MiniMax","OpenAI","Qwen","Relay","豆包 App"].get(j).copied().unwrap_or(crate::i18n::station("上传头像"));
+                            ui.vertical(|ui| {
+                                ui.set_width(44.);
+                                let choice = ui.add(egui::Button::image(egui::Image::new((icon.id(), vec2(36., 36.))).corner_radius(if (15..30).contains(&j) {8.} else {18.})).selected(avatar == j)).on_hover_text(name);
+                                if j >= 10000 && (choice.secondary_clicked() ||
+                                    ui.small_button(if crate::i18n::current().code().starts_with("zh") { "删除" } else { "Delete" }).clicked()) {
+                                    delete_avatar = Some(j);
+                                    ui.close();
+                                } else if choice.clicked() {
+                                    s.avatar = Some(j);
+                                    ui.close();
+                                }
+                            });
+                            if pos % 6 == 5 {
                                 ui.end_row();
                             }
+                        }
+                    });
+                    });
+                    ui.horizontal(|ui| {
+                        if avatar >= 10000 && ui.button(if crate::i18n::current().code().starts_with("zh") { "删除当前头像" } else { "Delete current avatar" }).clicked() {
+                            delete_avatar = Some(avatar);
+                            ui.close();
+                        }
+                        if ui.button(crate::i18n::station("上传头像")).clicked() {
+                            if let Some(path) = rfd::FileDialog::new().add_filter("Image", &["jpg","jpeg","png","webp"]).pick_file() {
+                                match AvatarCrop::read(&path, i, ui.ctx()) {
+                                    Ok(crop) => self.avatar_crop = Some(crop),
+                                    Err(e) => self.message = e,
+                                }
+                            }
+                            ui.close();
+                        }
+                        if ui.button(crate::i18n::station("恢复默认头像")).clicked() {
+                            s.avatar = None;
+                            ui.close();
                         }
                     });
                 });
@@ -308,12 +411,31 @@ impl Desk {
                 "未配置密钥"
             });
         });
+        let provider = setup_provider(&s.base);
+        let mut link = |ui: &mut Ui, name: &str, url: &str| {
+            let response = ui.link(name).on_hover_text(url);
+            response.context_menu(|ui| {
+                if ui.button(if crate::i18n::current().code().starts_with("zh") {"复制链接"} else {"Copy link"}).clicked() {
+                    ui.ctx().copy_text(url.to_owned());
+                    ui.close();
+                }
+            });
+            if response.clicked() {
+                if let Some(open) = open {
+                    if open(url).is_err() {
+                        self.message = format!("{} {url}", if crate::i18n::current().code().starts_with("zh") {"无法打开浏览器，请右键复制链接"} else {"Could not open browser. Right-click to copy link"});
+                    }
+                } else {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                }
+            }
+        };
         ui.horizontal_wrapped(|ui| {
-            if !s.plan() && (i == 3 || i >= 8 || (!s.base.is_empty() && s.base != Seat::preset(i).base)) {
+            if provider == 3 {
                 ui.weak("自定义接口 · 请使用对应服务商的密钥");
                 return;
             }
-            let links = match i {
+            let links = match provider {
                 0 => (
                     "OpenAI",
                     "https://platform.openai.com/",
@@ -326,16 +448,16 @@ impl Desk {
                 1 => (
                     crate::i18n::station("火山方舟"),
                     "https://www.volcengine.com/product/ark",
-                    "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey",
+                    "https://ark.volcengine.com/region:cn-beijing/apiKey",
                     "https://console.volcengine.com/ark/",
                     "https://console.volcengine.com/finance/",
-                    "https://www.volcengine.com/docs/82379",
-                    "https://www.volcengine.com/pricing",
+                    "https://docs.volcengine.com/docs/ark/seedream-5-5?lang=zh",
+                    "https://docs.volcengine.com/docs/ark/model-pricing?lang=zh",
                 ),
                 2 => (
                     crate::i18n::station("阿里云百炼"),
                     "https://bailian.console.aliyun.com/",
-                    "https://bailian.console.aliyun.com/?tab=model#/api-key",
+                    "https://bailian.console.aliyun.com/cn-beijing/model/settings/api-key",
                     "https://bailian.console.aliyun.com/",
                     "https://usercenter2.aliyun.com/",
                     "https://help.aliyun.com/zh/model-studio/",
@@ -344,37 +466,46 @@ impl Desk {
                 4 => (
                     "xAI",
                     "https://x.ai/",
-                    "https://console.x.ai/",
+                    "https://console.x.ai/team/default/api-keys",
                     "https://console.x.ai/",
                     "https://console.x.ai/",
                     "https://docs.x.ai/",
                     "https://x.ai/api",
                 ),
                 5..=7 if !s.plan() => {
-                    let (name, url) = match i {
+                    let (name, url) = match provider {
                         5 => ("Google AI Studio", "https://aistudio.google.com/"),
                         6 => ("Black Forest Labs", "https://docs.bfl.ai/"),
                         _ => ("腾讯混元", "https://cloud.tencent.com/product/hunyuan"),
                     };
-                    ui.hyperlink_to(name, url);
-                    ui.hyperlink_to("模型文档",match i {5=>"https://ai.google.dev/gemini-api/docs/image-generation",6=>"https://docs.bfl.ai/flux_2/flux2_image_editing",_=>"https://cloud.tencent.com/document/product/1823/135745"});
+                    link(ui, name, url);
+                    link(ui, crate::i18n::station("申请密钥"), match provider {
+                        5 => "https://aistudio.google.com/api-keys",
+                        6 => "https://dashboard.bfl.ai/",
+                        _ => "https://console.cloud.tencent.com/tokenhub/apikey?regionId=1",
+                    });
+                    link(ui, crate::i18n::station("模型文档"),match provider {5=>"https://ai.google.dev/gemini-api/docs/image-generation",6=>"https://docs.bfl.ai/flux_2/flux2_image_editing",_=>"https://cloud.tencent.com/document/product/1823/135745"});
                     return;
                 }
                 _ => ("", "", "", "", "", "", ""),
             };
-            if s.plan() {
-                let (label, url) = if s.base == ARK_PLAN {
+            if provider >= 8 {
+                let (label, url) = if provider == 8 {
                     (crate::i18n::station("火山方舟 Agent Plan"), "https://docs.volcengine.com/docs/ark/agent-plan-personal-visual-models?lang=zh")
                 } else {
                     (crate::i18n::station("百炼 Token Plan"), "https://help.aliyun.com/zh/model-studio/token-plan-image-generation")
                 };
-                ui.hyperlink_to(label, url);
+                link(ui, label, url);
+                link(ui, crate::i18n::station("申请密钥"), if provider == 8 {"https://ark.volcengine.com/region:cn-beijing/subscription/agent-plan"} else {"https://bailian.console.aliyun.com/cn-beijing/subscription/token-plan/personal"});
+                if provider == 9 {
+                    link(ui, if crate::i18n::current().code().starts_with("zh") {"团队成员管理"} else {"Team members"}, "https://bailian.console.aliyun.com/cn-beijing/subscription/uac-admin/organization/members/list");
+                }
                 ui.weak(crate::i18n::station("请用套餐专属密钥，仅限套餐允许的交互使用"));
-            } else if i != 3 && s.base == Seat::preset(i).base {
-                ui.hyperlink_to(links.0, links.1);
+            } else {
+                link(ui, links.0, links.1);
                 for (title, url) in [("申请密钥", links.2), ("用量", links.3), ("余额与账单", links.4), ("模型文档", links.5), ("价格", links.6)]
                 {
-                    ui.hyperlink_to(crate::i18n::station(title), url);
+                    link(ui, crate::i18n::station(title), url);
                 }
             }
         });
@@ -428,6 +559,16 @@ impl Desk {
         }
         let saved_len =
             session.map_or_else(|| self.key_status.as_ref().filter(|(id, _)| id == &account).map_or(0, |(_, count)| *count), |key| key.chars().count());
+        if saved_len == 0 && self.key.trim().is_empty() {
+            let zh = crate::i18n::current().code().starts_with("zh");
+            egui::CollapsingHeader::new(if zh {"如何申请和填写 API 密钥？"} else {"How to get and enter an API key"})
+                .id_salt(("key-help", provider)).default_open(true).show(ui, |ui| {
+                    let (cn,en) = SETUP[provider];
+                    ui.spacing_mut().item_spacing.y = 4.;
+                    for step in (if zh { cn } else { en }).lines() { ui.label(step); }
+                    ui.label(if zh {"③ 将密钥粘贴到下方，核对模型 ID，点「保存配置」。"} else {"③ Paste the key below, check the model ID and save settings."});
+                });
+        }
         let state = if session.is_some() {
             crate::i18n::station("仅本次会话")
         } else if saved_len > 0 {
@@ -515,10 +656,51 @@ impl Desk {
         if self.testing && !self.model_feedback.is_empty() {
             ui.weak(crate::i18n::station(&self.model_feedback));
         }
+        if let Some(id) = delete_avatar {
+            self.avatar_to_delete = Some(id);
+            ui.ctx().request_repaint();
+        } else if let Some(id) = self.avatar_to_delete {
+            let zh = crate::i18n::current().code().starts_with("zh");
+            let icon = self.account_avatar(ui.ctx(), id);
+            let mut remove = false;
+            let mut cancel = false;
+            let dialog = egui::Modal::new(ui.make_persistent_id("delete-upload")).show(ui.ctx(), |ui| {
+                ui.set_max_width(300.);
+                ui.horizontal(|ui| {
+                    ui.image((icon.id(), vec2(48., 48.)));
+                    ui.label(if zh { "删除这个头像？使用它的账户将恢复默认头像，原图会保留。" } else { "Delete this avatar? Accounts using it will revert to their defaults. The original file is kept." });
+                });
+                ui.horizontal(|ui| {
+                    cancel = ui.button(crate::i18n::station("取消")).clicked();
+                    remove = ui.button(if zh { "删除头像" } else { "Delete avatar" }).clicked();
+                });
+            });
+            if remove || cancel || dialog.should_close() { self.avatar_to_delete = None; }
+            if remove {
+                match self.delete_upload(&config().join("Avatars"), id) {
+                    Ok(()) => self.persist(),
+                    Err(error) => self.message = error.to_string(),
+                }
+                ui.ctx().request_repaint();
+            }
+        }
         if test {
             self.query_models(true);
         }
     }
+    fn delete_upload(&mut self, dir: &Path, id: usize) -> std::io::Result<()> {
+        if !(10000..=2_000_000_000).contains(&id) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        std::fs::remove_file(dir.join(format!("{id}.png")))?;
+        for seat in &mut self.seats {
+            if seat.avatar == Some(id) { seat.avatar = None; }
+        }
+        self.textures.remove(&(100 + id));
+        self.avatar_library = None;
+        Ok(())
+    }
+
     fn query_models(&mut self, test: bool) {
         let i = self.index;
         let s = &self.seats[i];
@@ -561,8 +743,8 @@ impl Desk {
                     change = Some((preset.base, preset.model, preset.protocol));
                 }
                 let (label, url, model) = match j {
-                    1 => ("Agent Plan 套餐", ARK_PLAN, SEED_PLAN_MODELS[0]),
-                    2 => ("Token Plan 套餐", QWEN_PLAN, QWEN_PLAN_MODEL),
+                    1 => (if crate::i18n::current().code().starts_with("zh") {"火山引擎 Agent Plan"} else {"Volcengine Agent Plan"}, ARK_PLAN, SEED_PLAN_MODELS[0]),
+                    2 => (if crate::i18n::current().code().starts_with("zh") {"阿里云百炼 Token Plan"} else {"Alibaba Cloud Token Plan"}, QWEN_PLAN, QWEN_PLAN_MODEL),
                     _ => continue,
                 };
                 if ui.add(Button::new(label).selected(s.base == url).min_size(vec2(if i == j { button_width } else { 0. }, 32.))).clicked() {
@@ -739,8 +921,34 @@ mod tests {
     }
 
     #[test]
+    fn upload_delete_dialog() {
+        use egui_kittest::kittest::Queryable;
+        let mut desk = demo();
+        desk.avatar_library = Some(vec![123456]);
+        desk.seats[1].avatar = Some(123456);
+        let mut h = egui_kittest::Harness::builder().allow_missing_glyphs()
+            .with_size(vec2(1064., 700.)).with_context_setup(crate::theme::install_fonts)
+            .build_ui_state(|ui, d: &mut Desk| d.accounts(ui, None), desk);
+        let zh = crate::i18n::current().code().starts_with("zh");
+        h.run_steps(4);
+        h.get_by_label("选择头像").click();
+        h.run_steps(5);
+        h.get_by_label(if zh { "删除当前头像" } else { "Delete current avatar" }).click();
+        h.run_steps(5);
+        assert_eq!(h.state().avatar_to_delete, Some(123456));
+        h.get_by_label(crate::i18n::station("取消")).click();
+        h.run_steps(3);
+        assert_eq!(h.state().avatar_to_delete, None);
+        assert_eq!(h.state().avatar_index(1), 123456);
+    }
+
+    #[test]
     fn account_ui_themes() {
+        crate::i18n::set_current(crate::i18n::Lang::from_code("zh-hans").unwrap_or(crate::i18n::Lang::EN));
         for (name, theme, width) in [("dark", egui::Theme::Dark, 1064.), ("light", egui::Theme::Light, 1064.), ("small", egui::Theme::Dark, 460.)] {
+            let opened = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+            let captured = opened.clone();
+            let open: crate::services::OpenUrlFn = Box::new(move |url| { *captured.borrow_mut() = url.into(); Ok(()) });
             let mut h = egui_kittest::Harness::builder()
                 .allow_missing_glyphs()
                 .with_size(vec2(width, 620.))
@@ -749,7 +957,7 @@ mod tests {
                 .build_ui_state(
                     |ui, d: &mut Desk| {
                         egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(550.).show(ui, |ui| {
-                            d.accounts(ui);
+                            d.accounts(ui, Some(&open));
                         });
                         d.account_actions(ui);
                     },
@@ -759,12 +967,30 @@ mod tests {
             if let Ok(dir) = std::env::var("PCS_SCREENSHOTS") {
                 h.render().unwrap().save(format!("{dir}/{name}.png")).unwrap();
             }
+            if width > 760. && let Ok(dir) = std::env::var("PCS_SCREENSHOTS") {
+                use egui_kittest::kittest::Queryable;
+                h.get_by_label("选择头像").click();
+                h.run_steps(4);
+                h.render().unwrap().save(format!("{dir}/library-{name}.png")).unwrap();
+                h.key_press(egui::Key::Escape);
+                h.run_steps(3);
+                let path=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/dialogs/export_dialog/studio/desk/appicon-seed.png");
+                let crop=super::AvatarCrop::read(&path,0,&h.ctx).unwrap();
+                h.state_mut().avatar_crop=Some(crop);
+                h.run_steps(4);
+                h.render().unwrap().save(format!("{dir}/crop-{name}.png")).unwrap();
+                h.state_mut().avatar_crop=None;
+                h.run_steps(3);
+            }
             assert!(h.state().revealed.is_none());
             h.state_mut().confirm = true;
             h.run_steps(2);
             assert_eq!(h.state().revealed.as_deref(), Some("demo-key"));
             if width > 760. {
                 use egui_kittest::kittest::Queryable;
+                h.get_by_label(crate::i18n::station("申请密钥")).click();
+                h.run_steps(3);
+                assert!(opened.borrow().as_str()=="https://ark.volcengine.com/region:cn-beijing/apiKey");
                 h.get_by_label("复制").click();
                 let copied = (0..5).any(|_| {
                     h.step();
@@ -772,9 +998,141 @@ mod tests {
                 });
                 assert!(copied);
             }
+            if width > 760. && let Ok(dir) = std::env::var("PCS_SCREENSHOTS") {
+                let desk=h.state_mut();
+                desk.session_keys.clear();
+                desk.key_status=Some((desk.seats[1].account(1),0));
+                desk.hide_secret();
+                h.run_steps(4);
+                h.render().unwrap().save(format!("{dir}/guide-{name}.png")).unwrap();
+            }
             h.state_mut().switch_account(3);
             h.run_steps(2);
             assert!(h.state().revealed.is_none());
         }
     }
+}
+
+fn uploaded_ids(dir: &Path) -> Vec<usize> {
+    let mut ids = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|entry| {
+        if !entry.file_type().ok()?.is_file() { return None; }
+        let path = entry.path();
+        if path.extension()?.to_str()? != "png" { return None; }
+        let id = path.file_stem()?.to_str()?.parse::<usize>().ok()?;
+        (10000..=2_000_000_000).contains(&id).then_some(id)
+    }).collect::<Vec<_>>();
+    ids.sort_unstable_by(|a,b| b.cmp(a));
+    ids
+}
+
+pub(super) struct AvatarCrop {
+    account: usize,
+    image: image::DynamicImage,
+    texture: TextureHandle,
+    center: egui::Vec2,
+    zoom: f32,
+    error: Option<String>,
+}
+
+impl AvatarCrop {
+    fn read(path: &Path, account: usize, ctx: &egui::Context) -> Result<Self,String> {
+        let (w,h) = image::image_dimensions(path).map_err(|e|e.to_string())?;
+        if w == 0 || h == 0 || u64::from(w)*u64::from(h)>36_000_000 { return Err("头像尺寸无效或过大".into()); }
+        let image = image::open(path).map_err(|e|e.to_string())?;
+        let texture = pixels::texture(ctx,"crop-avatar",&image.thumbnail(1024,1024).to_rgba8());
+        Ok(Self {account,image,texture,center:vec2(0.5,0.5), zoom:1.,error:None})
+    }
+
+    fn bounds(&self) -> (u32,u32,u32) {
+        let (w,h) = (self.image.width(),self.image.height());
+        let side = ((w.min(h) as f32 / self.zoom).round() as u32).max(1);
+        let offset = |v:f32, length:u32| ((v*length as f32-side as f32/2.).round() as u32).min(length-side);
+        (offset(self.center.x,w), offset(self.center.y,h),side)
+    }
+
+    fn show(&mut self, ui: &mut Ui) {
+        let zh = crate::i18n::current().code().starts_with("zh");
+        ui.strong(if zh {"裁切头像"} else {"Crop avatar"});
+        ui.small(if zh {"拖动图片调整位置"} else {"Drag to reposition"});
+        let edge = (ui.ctx().content_rect().height()-200.).clamp(100.,240.);
+        let (rect, drag) = ui.allocate_exact_size(vec2(edge,edge),egui::Sense::drag());
+        ui.add(egui::Slider::new(&mut self.zoom,1.0..=5.0).text(if zh {"缩放"} else {"Zoom"}));
+        let dim = vec2(self.image.width() as f32,self.image.height() as f32);
+        let fraction = egui::Vec2::splat(self.bounds().2 as f32)/dim;
+        let half = fraction*0.5;
+        if drag.dragged() { self.center -= drag.drag_delta()/edge * fraction; }
+        self.center = self.center.max(half).min(egui::Vec2::splat(1.)-half);
+        drag.on_hover_cursor(egui::CursorIcon::Grab);
+        let (x,y,_) = self.bounds();
+        let uv = egui::Rect::from_min_size((vec2(x as f32,y as f32)/dim).to_pos2(),fraction);
+        egui::Image::new((self.texture.id(),rect.size())).uv(uv).corner_radius(edge/2.).paint_at(ui,rect);
+    }
+
+    fn save(&self, dir: &Path) -> Result<usize,String> {
+        let (x,y,side) = self.bounds();
+        let avatar = self.image.crop_imm(x,y,side,side).resize_exact(192,192,image::imageops::FilterType::Lanczos3);
+        save_avatar(avatar,dir)
+    }
+}
+
+fn save_avatar(avatar: image::DynamicImage, dir: &Path) -> Result<usize,String> {
+    std::fs::create_dir_all(dir).map_err(|e|e.to_string())?;
+    let mut data=std::io::Cursor::new(Vec::new());
+    avatar.write_to(&mut data,image::ImageFormat::Png).map_err(|e|e.to_string())?;
+    for id in uploaded_ids(dir) {
+        if std::fs::read(dir.join(format!("{id}.png"))).is_ok_and(|bytes| bytes == *data.get_ref()) { return Ok(id); }
+    }
+    let mut id = 10000 + (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_millis()%1_999_980_000) as usize;
+    loop {
+        let file=dir.join(format!("{id}.png"));
+        match std::fs::File::create_new(&file) {
+            Ok(mut f) => {
+                std::io::Write::write_all(&mut f,data.get_ref()).map_err(|e|e.to_string())?;
+                return Ok(id);
+            }
+            Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists => id+=1,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
+#[test]
+fn custom_portrait_round_trip() {
+    let dir = std::env::temp_dir().join(format!("pcs-avatars-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("demo.png");
+    image::RgbaImage::from_pixel(400, 260, image::Rgba([24, 95, 176, 255])).save(&path).unwrap();
+    let mut crop = AvatarCrop::read(&path, 0, &egui::Context::default()).unwrap();
+    assert_eq!(crop.bounds(), (70,0,260));
+    crop.zoom = 2.;
+    crop.center = vec2(1.,0.);
+    assert_eq!(crop.bounds(), (270,0,130));
+    let id = crop.save(&dir).unwrap();
+    assert_eq!(crop.save(&dir).unwrap(), id);
+    assert_eq!(uploaded_ids(&dir),vec![id]);
+    let file = dir.join(format!("{id}.png"));
+    assert_eq!(image::image_dimensions(&file).unwrap(), (192, 192));
+    let mut seat = Seat::preset(0);
+    seat.avatar = Some(id);
+    let saved = serde_json::to_vec(&seat).unwrap();
+    assert_eq!(Desk::seat_avatar(&serde_json::from_slice(&saved).unwrap(), 0), id);
+    for (i, icon) in [26,29,27,3,21,19,18,22].into_iter().enumerate() {
+        assert_eq!(Desk::seat_avatar(&Seat::preset(i), i), icon);
+    }
+    for (base, icon) in [(ARK_PLAN,29),(QWEN_PLAN,27)] {
+        let mut custom = Seat::preset(8);
+        custom.base = base.into();
+        assert_eq!(Desk::seat_avatar(&custom, 8), icon);
+    }
+    for bytes in Desk::ACCOUNT_ICONS { assert!(image::load_from_memory(bytes).is_ok()); }
+    let mut desk = Desk::default();
+    desk.seats = vec![seat, Seat::preset(1)];
+    desk.seats[1].avatar = Some(id);
+    assert!(desk.delete_upload(&dir, 28).is_err());
+    desk.delete_upload(&dir, id).unwrap();
+    assert!(desk.seats.iter().all(|s| s.avatar.is_none()));
+    assert!(uploaded_ids(&dir).is_empty() && path.exists());
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }

@@ -8,6 +8,15 @@ pub(crate) fn station_version() -> &'static str {
     include_str!("../../../STATION_VERSION").trim()
 }
 
+pub(crate) fn beta_suffix() -> String {
+    if option_env!("PCS_BETA") == Some("1") {
+        let number = include_str!("../../../STATION_BETA_NUMBER").trim().parse::<u32>()
+            .expect("invalid STATION_BETA_NUMBER");
+        return format!("  Beta {number}");
+    }
+    String::new()
+}
+
 #[cfg(any(target_os = "macos", windows))]
 mod station;
 

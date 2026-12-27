@@ -10,12 +10,11 @@ impl Desk {
         self.jobs.iter().filter(move |t| t.busy() && t.draft.attach && t.draft.target == Some(document))
     }
 
-    pub(in super::super::super) fn pending_layer(&self, document: u64) -> Option<String> {
-        let mut tasks = self.pending_layer_tasks(document);
-        let task = tasks.next()?;
-        let extra = tasks.count();
-        let title = if extra == 0 { task.draft.seat.title(task.draft.index).to_string() } else { format!("{} 项", extra + 1) };
-        Some(format!("AI 编辑 · 生成中   {title}   {:.0} 秒", task.seconds))
+    pub(in super::super::super) fn pending_layers(&self, document: u64) -> Vec<String> {
+        self.pending_layer_tasks(document).map(|task| {
+            let title = task.draft.seat.title(task.draft.index);
+            format!("#{} {title} · 生成中   {:.0} 秒", task.id, task.seconds)
+        }).collect()
     }
 
     pub(super) fn return_progress(&mut self, ui: &mut Ui, document: Option<u64>) {
@@ -23,7 +22,7 @@ impl Desk {
         let Some(task) = tasks.next() else { return };
         let others = tasks.count();
         let title = task.draft.seat.title(task.draft.index);
-        let label = if others == 0 { format!("等待返图 · {title}") } else { format!("#{} {title} · 另 {others} 项", task.id) };
+        let label = if others == 0 { format!("#{} {title} · 等待返图", task.id) } else { format!("#{} {title} · 另 {others} 项", task.id) };
         let fill = ui.visuals().selection.bg_fill.gamma_multiply(0.28);
         let bar = egui::Frame::new()
             .fill(fill)
@@ -212,10 +211,16 @@ fn image_history_fold_and_pending_scope() {
         let (d, app) = h.state_mut();
         let (_tx, rx) = std::sync::mpsc::channel();
         d.jobs[0].rx = Some(rx);
-        assert!(d.pending_layer(doc).is_some());
-        assert!(d.pending_layer(doc + 1).is_none());
+        let (_other, rx) = std::sync::mpsc::channel();
+        d.jobs[1].rx = Some(rx);
+        let rows = d.pending_layers(doc);
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].starts_with("#4 ") && rows[1].starts_with("#3 "));
+        d.jobs[1].rx = None;
+        assert_eq!(d.pending_layers(doc), rows[..1]);
+        assert!(d.pending_layers(doc + 1).is_empty());
         d.jobs[0].draft.attach = false;
-        assert!(d.pending_layer(doc).is_none());
+        assert!(d.pending_layers(doc).is_empty());
         // A stationary pointer and unchanged document must not freeze the timer.
         let version = |app: &PhotocraftApp| crate::panels::region_versions::panel(app, "layers");
         std::mem::swap(d, &mut app.delivery.desk);
@@ -230,11 +235,11 @@ fn image_history_fold_and_pending_scope() {
         let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
         assert_ne!(version(app), active, "spinner advances even within one second");
         app.delivery.desk.jobs[0].seconds = 14.;
-        assert!(app.delivery.desk.pending_layer(doc).unwrap().ends_with("14 秒"));
+        assert!(app.delivery.desk.pending_layers(doc)[0].ends_with("14 秒"));
         std::mem::swap(d, &mut app.delivery.desk);
         h.run_steps(3);
         h.get_by_label(crate::i18n::station("停止")).click();
         h.run_steps(3);
-        assert!(h.state().0.pending_layer(doc).is_none());
+        assert!(h.state().0.pending_layers(doc).is_empty());
     }
 }

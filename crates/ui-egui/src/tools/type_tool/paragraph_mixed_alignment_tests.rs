@@ -88,3 +88,26 @@ fn type_options_bar_keeps_its_mixed_indicator() {
     let h = bar(app);
     assert!(HORIZONTAL.into_iter().all(|label| !lit(&h, label)));
 }
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn station_character_alignment_clicks() {
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let (mut app, [_, _, right]) = fixture();
+        select(&mut app, &[right]);
+        let mut h = Harness::builder().allow_missing_glyphs().with_theme(theme)
+            .with_size(egui::vec2(300., 358.)).with_context_setup(crate::theme::install_fonts)
+            .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| super::character_panel(app, ui, false), app);
+        h.run_steps(4);
+        for (label, expected) in [("左对齐", TextAlign::Left), ("居中", TextAlign::Center), ("右对齐", TextAlign::Right)] {
+            let name = crate::i18n::station(label);
+            h.get_by_label(name).click();
+            h.run_steps(3);
+            assert_eq!(align_of(h.state(), right), expected);
+            assert!(lit(&h, name));
+            if let Ok(dir) = std::env::var("PCS_SCREENSHOTS") {
+                h.render().unwrap().save(format!("{dir}/{theme:?}-{label}.png")).unwrap();
+            }
+        }
+    }
+}

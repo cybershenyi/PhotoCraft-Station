@@ -93,15 +93,18 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     #[cfg(any(target_os = "macos", windows))]
     if inline_export { panel = panel.filter_bar(false); }
     #[cfg(any(target_os = "macos", windows))]
-    if let Some(status) = crate::export_dialog::studio::pending_layer(app, st.doc.id.0) {
+    let statuses = crate::export_dialog::studio::pending_layers(app, st.doc.id.0);
+    if !statuses.is_empty() {
         panel = panel.before_rows(move |ui| {
+            for status in &statuses {
             egui::Frame::new().fill(ui.visuals().selection.bg_fill.gamma_multiply(0.28)).inner_margin(5).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.set_width(ui.available_width());
                     ui.add(egui::Spinner::new().size(17.));
-                    ui.add(egui::Label::new(&status).truncate()).on_hover_text(&status);
+                    ui.add(egui::Label::new(status.as_str()).truncate()).on_hover_text(status);
                 });
             });
+            }
         });
     }
     if !holds_menu {

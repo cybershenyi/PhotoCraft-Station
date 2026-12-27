@@ -2,6 +2,8 @@
 //! controls of what is targeted: a mask, the document, an adjustment, an artboard, a frame or a layer.
 
 use craft::behavior::IconId;
+use craft::ui::contract::{LabelScheme, Pad, Props as _, ShowContainer as _};
+use craft::ui::sections::Panel;
 use craft::ui::patterns::panels::Inspector;
 use craft::ui::primitives::IconSpec;
 
@@ -91,15 +93,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
         _ => Body::Layer,
     };
     let adjustment = shown == Body::Layer && layer.is_some_and(|l| matches!(l.content, LayerContent::Adjustment(_)));
-    let mut inspector = inspector.target(target);
-    // The Document properties are headed by the document, as production's panel is.
-    inspector = match layer {
-        Some(l) if shown != Body::Document => {
-            inspector.header(l.name.clone()).icon(IconSpec::svg(IconId::new(kind_icon(&l.content)))).kind(tl!(&kind_label(l)).to_string())
-        }
-        _ => inspector.header(tl!("Document")).icon(IconSpec::svg(IconId::new("file"))),
-    };
-    inspector.show(ui, |ui, _| {
+    let mut controls = |ui: &mut egui::Ui| {
         if selected > 1 && matches!(shown, Body::Document | Body::Layer) {
             crate::layer_props_ui::combine_shapes(app, ui);
         }
@@ -119,7 +113,25 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
             Body::Document => document_body(app, ui, selected),
             Body::Layer => layer_body(app, ui, layer, components),
         }
-    });
+    };
+    // The Layers panel already identifies the selected layer.
+    if shown == Body::Layer {
+        Panel::new(tl!("Properties"))
+            .labels(LabelScheme::Inspector)
+            .pad(Pad::None)
+            .id_salt(egui::IdSalt::new(target))
+            .show(ui, |ui, _| controls(ui));
+    } else {
+        let mut inspector = inspector.target(target);
+        // The Document properties are headed by the document, as production's panel is.
+        inspector = match layer {
+            Some(l) if shown != Body::Document => {
+                inspector.header(l.name.clone()).icon(IconSpec::svg(IconId::new(kind_icon(&l.content)))).kind(tl!(&kind_label(l)).to_string())
+            }
+            _ => inspector.header(tl!("Document")).icon(IconSpec::svg(IconId::new("file"))),
+        };
+        inspector.show(ui, |ui, _| controls(ui));
+    }
     adjustment
 }
 

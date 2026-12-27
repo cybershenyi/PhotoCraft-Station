@@ -670,7 +670,17 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     raw_options_ui::poll(app);
     alerts::feed_restored_warning(app, ui.ctx());
     find_replace_ui::show(app, ui.ctx());
-    app.framework.dialogs.run(ui);
+    // The canvas cutout is registered after the first cover is painted. Keep the
+    // modal input barrier, but never shade a live Layer Style preview.
+    if app.layer_style_target.is_some() {
+        craft::ui::runtime::env::with_env(
+            ui,
+            |overrides| { overrides.values.set(craft::ui::style::ModalBackdrop::Clear); },
+            |ui| app.framework.dialogs.run(ui),
+        );
+    } else {
+        app.framework.dialogs.run(ui);
+    }
     take_results(app, &ui.ctx().clone());
 }
 

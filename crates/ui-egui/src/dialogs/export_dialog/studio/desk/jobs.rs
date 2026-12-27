@@ -269,7 +269,7 @@ impl Desk {
                 area,
                 preserve,
                 selection: selection.clone(),
-                range: self.range,
+                range: if create { Range { align:false, smart:false, blur:0, usm:0, ..self.range } } else { self.range },
                 prompt: prompt.clone(),
                 mode,
                 index: i,
@@ -407,6 +407,7 @@ impl Desk {
             if let Ok(tex) = Self::image_texture(ctx, &p, 392) {
                 self.gallery.retain(|(path, _)| *path != p);
                 self.gallery.insert(0, (p, tex));
+                self.order_candidates();
                 self.gallery.truncate(16);
                 self.picked = Some(0);
             }

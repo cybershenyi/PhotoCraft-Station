@@ -20,6 +20,7 @@ struct Pin {
 pub(super) struct Workspace {
     pub(super) redact_style: redaction::Style,
     pub(super) redact_open: bool,
+    pub(super) redact_error: Option<String>,
     pub(super) redact_anchor: Option<egui::Rect>,
     pub(super) rail: bool,
     icons_only: bool,
@@ -469,7 +470,7 @@ impl Shortcuts {
             }
             Some("redact") => {
                 let style = app.delivery.workspace.redact_style.clone();
-                app.delivery.message=redaction::apply(app,&style).err().unwrap_or_default();
+                app.delivery.workspace.redact_error = redaction::apply(app, &style).err();
             }
             Some("paste-pin") => {
                 let result=super::clipboard(&mut app.services.clipboard_get_image);
@@ -530,7 +531,7 @@ pub(super) fn fit_strip(app: &mut PhotocraftApp) -> Result<(), String> {
 fn rail_menu(w: &mut Workspace, ui: &mut Ui, bottom: bool, _placement: &mut Option<&'static str>, arrange: &mut Option<&'static str>, resize: &mut bool) {
     let mut changed = false;
     for (side,label) in ["左侧","右侧","底部"].iter().enumerate() {
-        if ui.selectable_label(if bottom {side==2} else {side==usize::from(w.right)}, *label).clicked() {
+        if ui.selectable_label(if bottom {side==2} else {side==usize::from(w.right)}, crate::i18n::station(label)).clicked() {
             w.bottom=side==2;
             w.right=side==1;
             if w.bottom { w.columns=false; }
@@ -539,7 +540,7 @@ fn rail_menu(w: &mut Workspace, ui: &mut Ui, bottom: bool, _placement: &mut Opti
     }
     ui.separator();
     for (label, large, cols, width) in [("小图", false, false, 152.), ("大图", true, false, 212.), ("双列", false, true, 270.)] {
-        if ui.add_enabled(!cols || !bottom, Button::new(label).selected(w.columns == cols && (cols || w.large == large))).clicked() {
+        if ui.add_enabled(!cols || !bottom, Button::new(crate::i18n::station(label)).selected(w.columns == cols && (cols || w.large == large))).clicked() {
             w.large = large;
             w.columns = cols;
             if !bottom { w.width = width; } else { w.height=if large {228.} else {155.}; }
@@ -553,7 +554,7 @@ fn rail_menu(w: &mut Workspace, ui: &mut Ui, bottom: bool, _placement: &mut Opti
         ("平铺所有", "window.arrange.tileAllVertically"),
         ("合并标签", "window.arrange.consolidateAllToTabs"),
     ] {
-        if ui.button(label).clicked() {
+        if ui.button(crate::i18n::station(label)).clicked() {
             *arrange = Some(cmd);
             ui.close();
         }
@@ -651,22 +652,17 @@ pub(super) fn rail(app: &mut PhotocraftApp, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.x = 3.;
         ui.menu_button(
             if ui.available_width() < 95. {
-                "视图"
-            } else if bottom {
-                "底部单行  ···"
-            } else if w.columns {
-                "双列  ···"
-            } else if w.large {
-                "大图  ···"
+                crate::i18n::station("视图").to_owned()
             } else {
-                "小图  ···"
+                let label = if bottom { "底部单行" } else if w.columns { "双列" } else if w.large { "大图" } else { "小图" };
+                format!("{}  ···", crate::i18n::station(label))
             },
             |ui| {
                 rail_menu(w, ui, bottom, &mut placement, arrange, &mut resize);
             },
         )
         .response
-        .on_hover_text("缩略图与文档排列");
+        .on_hover_text(crate::i18n::station("缩略图与文档排列"));
     };
     ui.horizontal(|ui| {
         ui.strong(strip_name());
@@ -779,7 +775,7 @@ pub(super) fn rail(app: &mut PhotocraftApp, ui: &mut Ui) {
             );
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &st.doc.name));
             r.context_menu(|ui| {
-                ui.menu_button(format!("{} 视图", strip_name()), |ui| rail_menu(w, ui, bottom, &mut placement, &mut arrange, &mut resize));
+                ui.menu_button(format!("{} {}", strip_name(), crate::i18n::station("视图")), |ui| rail_menu(w, ui, bottom, &mut placement, &mut arrange, &mut resize));
                 ui.separator();
                 if !selected && ui.button("复制当前图层到此文档").clicked() {
                     copy = Some(idx);

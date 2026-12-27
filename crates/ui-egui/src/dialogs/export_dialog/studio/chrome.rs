@@ -174,6 +174,28 @@ pub(crate) fn appearance(host: &'static str, preferred: &str, display: &str, cur
             ui.add_space(8.);
             (scale, switch, draw_language(ui))
         };
+        if host == "home" && !cfg!(test) && ui.is_rect_visible(button.rect) {
+            let id = egui::Id::unique("station-language-hint");
+            let start = ui.ctx().data_mut(|data| *data.get_temp_mut_or_insert_with(id, || {
+                let dir = super::config();
+                if dir.join("station-release-notices.json").exists() { return None; }
+                std::fs::create_dir_all(&dir).ok()?;
+                std::fs::File::create_new(dir.join("language-hint-shown")).ok()?;
+                Some(std::time::Instant::now())
+            }));
+            if button.clicked() {
+                ui.ctx().data_mut(|data| data.insert_temp(id, None::<std::time::Instant>));
+            } else if let Some(start) = start.filter(|t| t.elapsed().as_secs() < 6) {
+                let pos = button.rect.right_bottom() + egui::vec2(0., 6.);
+                egui::Area::new(id.with("tip")).order(egui::Order::Tooltip)
+                    .pivot(egui::Align2::RIGHT_TOP).fixed_pos(pos).interactable(false).show(ui.ctx(), |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.small(crate::i18n::station("点击这里切换语言"));
+                        });
+                    });
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(6).saturating_sub(start.elapsed()));
+            }
+        }
         egui::Popup::menu(&scale).id(egui::Id::unique(("station-scale", host)))
             .align(egui::emath::RectAlign::BOTTOM_END).show(|ui| {
             ui.strong(if en { "UI scale" } else { crate::i18n::station("界面缩放") });
@@ -365,7 +387,7 @@ pub(crate) fn status(app: &mut PhotocraftApp, ui: &mut Ui, bar_width: f32) {
             }
         });
         if mini {
-            ui.menu_button("更多", |ui| {
+            ui.menu_button(crate::i18n::station("更多"), |ui| {
                 if ui.button(crate::i18n::station("打点")).clicked() {
                     clock.laps.push((id, name.clone(), elapsed));
                     ui.close();
@@ -459,6 +481,35 @@ pub(super) fn history(d: &mut Delivery, ui: &mut Ui) {
         });
     }
 }
+fn first_history_view(root: &std::path::Path, version: &str) -> bool {
+    let dir = root.join("viewed-releases");
+    let result = std::fs::create_dir_all(&dir)
+        .and_then(|_| std::fs::File::create_new(dir.join(version)));
+    // A read-only profile should still be able to see the notes.
+    !matches!(result, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists)
+}
+
+pub(super) fn show_history(home: &mut Home, ctx: &egui::Context) {
+    if !home.history_checked {
+        home.history_checked = true;
+        let version = format!("{}{}", crate::updates_ui::station_version(), crate::updates_ui::beta_suffix());
+        home.history_open |= first_history_view(&config(), &version);
+    }
+    if home.history_open {
+        egui::Window::new(format!("{} · PhotoCraft Station",crate::i18n::station("更新日志"))).open(&mut home.history_open)
+            .default_pos(ctx.content_rect().center()-vec2(310.,255.)).default_size(vec2(620.,510.)).collapsible(false).show(ctx,|ui|{
+            crate::export_dialog::studio::utility_escape(ui);
+            egui::ScrollArea::vertical().auto_shrink([false,false]).show(ui,|ui|{
+                for line in include_str!(concat!(env!("CARGO_MANIFEST_DIR"),"/../../RELEASE-HISTORY.md")).lines().skip(1) {
+                    if let Some(title)=line.strip_prefix("## ") { ui.add_space(12.); ui.heading(title); ui.separator(); }
+                    else if let Some(title)=line.strip_prefix("### ") {ui.add_space(5.);ui.strong(title);}
+                    else if !line.is_empty() {ui.label(line.replacen("- ","• ",1).replace("**","")); }
+                }
+            });
+        });
+    }
+}
+
 pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
     initialize(app);
     let mut command = None;
@@ -474,19 +525,6 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
     #[cfg(any(target_os = "macos", windows))]
     let updates = &mut app.updates_rt;
     let d = &mut app.delivery;
-    if d.home.history_open {
-        egui::Window::new(format!("{} · PhotoCraft Station",crate::i18n::station("更新日志"))).open(&mut d.home.history_open)
-            .default_pos(ui.ctx().content_rect().center()-vec2(310.,255.)).default_size(vec2(620.,510.)).collapsible(false).show(ui.ctx(),|ui|{
-            crate::export_dialog::studio::utility_escape(ui);
-            egui::ScrollArea::vertical().auto_shrink([false,false]).show(ui,|ui|{
-                for line in include_str!(concat!(env!("CARGO_MANIFEST_DIR"),"/../../RELEASE-HISTORY.md")).lines().skip(1) {
-                    if let Some(title)=line.strip_prefix("## ") { ui.add_space(12.); ui.heading(title); ui.separator(); }
-                    else if let Some(title)=line.strip_prefix("### ") {ui.add_space(5.);ui.strong(title);}
-                    else if !line.is_empty() {ui.label(line.replace("- ","• ").replace("**","")); }
-                }
-            });
-        });
-    }
     let colors = crate::theme::Tokens::get(ui.ctx());
     let limit_key=egui::Id::unique("home-limit");
     let mut limit=ui.data_mut(|d|*d.get_temp_mut_or_insert_with(limit_key,||std::fs::read_to_string(config().join("recent-limit")).ok().and_then(|s|s.parse::<usize>().ok()).unwrap_or(50)));
@@ -524,7 +562,7 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
             if ui.button(crate::i18n::station("暂存盘")).clicked() {
                 command = Some("edit.preferences.scratchDisks");
             }
-            if ui.button(crate::i18n::station("面板布局")).clicked() { d.manage = true; }
+            if ui.button(crate::i18n::t("Workspace")).clicked() { d.manage = true; }
             if ui.button(crate::i18n::station("快捷键")).clicked() {
                 command = Some("edit.keyboardShortcuts");
             }
@@ -549,7 +587,13 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
                     });
                     ui.add_space(10.);
                     let intro = ui.vertical(|ui| {
-                        ui.label(RichText::new(crate::i18n::station("PhotoCraft Station 图像编辑器")).font(crate::theme::semibold(30.)).strong());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(crate::i18n::station("PhotoCraft Station 图像编辑器")).font(crate::theme::semibold(30.)).strong());
+                            let beta = crate::updates_ui::beta_suffix();
+                            if !beta.is_empty() {
+                                ui.label(RichText::new(beta.trim()).font(crate::theme::semibold(17.)).color(ui.visuals().hyperlink_color));
+                            }
+                        });
                         ui.label(crate::i18n::station("开源桌面修图工具"));
                         ui.horizontal_wrapped(|ui| {
                             ui.weak(crate::i18n::station("基于"));
@@ -813,6 +857,7 @@ impl ScratchMeter {
 #[derive(Default)]
 pub(super) struct Home {
     history_open: bool,
+    history_checked: bool,
 
     thumb: f32,
     scratch: ScratchMeter,

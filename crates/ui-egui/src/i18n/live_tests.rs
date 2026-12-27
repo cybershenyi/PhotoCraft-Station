@@ -195,7 +195,14 @@ fn harness() -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
 }
 
 fn harness_with_services(services: Services) -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
-    let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
+    build_language_harness(services, false)
+}
+
+fn build_language_harness(services: Services, check_locale_only: bool) -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
+    let builder = egui_kittest::Harness::builder();
+    // Locale resolution is independent of the scripts installed on the test host.
+    let builder = if check_locale_only { builder.allow_missing_glyphs() } else { builder };
+    let mut harness = builder.with_size(egui::vec2(1200.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), services);
         app.run("file.new", json!({"name": "User layer name", "width": 64, "height": 64})).expect("new document");
@@ -203,6 +210,14 @@ fn harness_with_services(services: Services) -> egui_kittest::Harness<'static, B
     });
     harness.run_steps(4);
     harness
+}
+
+fn assert_startup_menu(h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>, expected: Lang) {
+    // macOS hands its menu to AppKit, so no File title is painted in the viewport.
+    #[cfg(target_os = "macos")]
+    assert!(crate::menus::fresh_bar(h.state()).menus.iter().any(|m| m.title == tr(expected, "File")));
+    #[cfg(not(target_os = "macos"))]
+    assert!(drawn_text(h).iter().any(|text| text.starts_with(&file_title(expected))));
 }
 
 /// Auto draws the detected system language on first launch while keeping the Auto preference; no or
@@ -236,10 +251,10 @@ fn first_launch_renders_the_system_language_without_overwriting_auto() {
     for (tags, code) in drawn {
         system::with_system_tags(tags, || {
             with_language(Lang::EN, || {
-                let h = harness();
+                let h = build_language_harness(Services::default(), true);
                 assert_eq!(h.state().session.prefs().interface.language, "auto");
                 assert_eq!(current(), lang(code), "{tags:?}");
-                assert!(drawn_text(&h).iter().any(|text| text.starts_with(&file_title(lang(code)))), "first-launch menu: {tags:?}");
+                assert_startup_menu(&h, lang(code));
             });
         });
     }
@@ -253,7 +268,7 @@ fn an_explicit_language_survives_restart_on_a_different_system_language() {
     let files = Arc::new(MemoryFiles::new());
     system::with_system_tags(&["ja-JP"], || {
         with_language(Lang::EN, || {
-            let mut h = harness_with_services(services_on(&files));
+            let mut h = build_language_harness(services_on(&files), true);
             assert_eq!(current(), lang("ja"));
             h.state_mut().run("prefs.set", json!({"path":"interface.language","value":"ko"})).expect("choose language");
             h.step();
@@ -264,10 +279,10 @@ fn an_explicit_language_survives_restart_on_a_different_system_language() {
     });
     system::with_system_tags(&["fr-FR"], || {
         with_language(Lang::EN, || {
-            let h = harness_with_services(services_on(&files));
+            let h = build_language_harness(services_on(&files), true);
             assert_eq!(h.state().session.prefs().interface.language, "ko");
             assert_eq!(current(), lang("ko"));
-            assert!(drawn_text(&h).iter().any(|text| text.starts_with(&file_title(lang("ko")))));
+            assert_startup_menu(&h, lang("ko"));
         });
     });
 }

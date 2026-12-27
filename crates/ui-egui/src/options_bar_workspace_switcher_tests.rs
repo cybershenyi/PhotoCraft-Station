@@ -98,11 +98,11 @@ fn the_menu_lists_the_built_in_workspaces_sorted_then_reset_new_and_delete() {
     let rows = menu_rows(&h);
     assert_eq!(
         names(&rows),
-        ["Essentials", "Author Recommended Layout", "Graphic and Web", "Motion", "Painting", "Photography", "Pixel Art", "Reset Essentials", "New Workspace…", "Delete Workspace…"],
+        ["PhotoCraft Station Essentials", "Author Recommended Layout", "PhotoCraft Essentials", "Graphic and Web", "Motion", "Painting", "Photography", "Pixel Art", "Reset PhotoCraft Station Essentials", "New Workspace…", "Delete Workspace…"],
         "{rows:?}"
     );
     let checked: Vec<&str> = rows.iter().filter(|(_, on, _)| *on).map(|(n, ..)| n.as_str()).collect();
-    assert_eq!(checked, ["Essentials"], "only the current workspace is checked");
+    assert_eq!(checked, ["PhotoCraft Station Essentials"], "only the current workspace is checked");
     // The menu hangs under the button, not over the bar.
     let button = switcher(&h).unwrap();
     assert!(rows.iter().all(|(_, _, r)| r.top() >= button.bottom()), "below the button");

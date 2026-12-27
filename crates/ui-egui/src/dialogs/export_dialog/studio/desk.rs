@@ -17,6 +17,7 @@ mod jobs;
 mod gpt;
 mod network;
 mod panels;
+mod viewer;
 mod output;
 mod receipt;
 mod sizes;
@@ -155,13 +156,7 @@ struct Reference {
     tex: TextureHandle,
     bytes: Arc<Vec<u8>>,
 }
-struct PreviewImage {
-    title: String,
-    texture: TextureHandle,
-    zoom: f32,
-    pan: egui::Vec2,
-    path: Option<PathBuf>,
-}
+use viewer::PreviewImage;
 struct DealerIntro {
     demo: bool,
     elapsed: f32,
@@ -189,6 +184,9 @@ pub(super) struct Desk {
     model_feedback: String,
     models_rx: Option<(usize, String, Receiver<Result<Vec<String>, String>>)>,
     textures: HashMap<usize, TextureHandle>,
+    avatar_crop: Option<console::AvatarCrop>,
+    avatar_to_delete: Option<usize>,
+    avatar_library: Option<Vec<usize>>,
     message: String,
     loaded: bool,
     range: Range,
@@ -221,6 +219,8 @@ pub(super) struct Desk {
     picked: Option<usize>,
     chosen:Vec<PathBuf>,
     gallery_loaded: bool,
+    reveal_result: bool,
+    creator_size: panels::CreatorSize,
     studio_preview: Option<(PathBuf, u32, TextureHandle)>,
     range_dirty: bool,
     studio_ref: bool,
@@ -345,6 +345,28 @@ impl Desk {
         self.textures.insert(role, t.clone());
         Some(t)
     }
+    fn remove_candidate(&mut self, path: &Path) {
+        let Some(index) = self.gallery.iter().position(|(p, _)| p == path) else { return };
+        let selected = self.picked.and_then(|i| self.gallery.get(i)).map(|(p,_)| p.clone());
+        drop(self.gallery.remove(index));
+        self.chosen.retain(|p| p != path);
+        self.picked = selected.as_ref().and_then(|old| self.gallery.iter().position(|(p,_)| p == old))
+            .or_else(|| self.gallery.len().checked_sub(1).map(|last| index.min(last)));
+        if selected.as_deref() != Some(path) { return; }
+        self.file_info = None;
+        self.save_notice.clear();
+        self.studio_preview = None;
+        if self.zoom.as_ref().is_some_and(|z| z.path.as_deref() == Some(path)) {
+            self.zoom = None;
+        }
+    }
+
+    fn order_candidates(&mut self) {
+        let ordered: HashMap<_, _> = self.jobs.iter().filter(|t| t.draft.studio_batch.is_some())
+            .flat_map(|t| t.images.iter()).enumerate().map(|(i,p)| (p,i)).collect();
+        self.gallery.sort_by_key(|(p,_)| ordered.get(p).copied().unwrap_or(usize::MAX));
+    }
+
     fn clear_gallery(&mut self) {
         // Clear only the displayed candidates. Refresh can still reload saved images.
         self.gallery_loaded = true;
@@ -372,6 +394,7 @@ impl Desk {
                 self.gallery.push((path, tex));
             }
         }
+        self.order_candidates();
         self.picked = (!self.gallery.is_empty()).then_some(0);
     }
     fn image_texture(ctx: &egui::Context, path: &Path, side: u32) -> Result<TextureHandle, String> {
@@ -395,23 +418,7 @@ impl Desk {
         self.studio_preview = Some((path.to_owned(), side, tex.clone()));
         Ok(tex)
     }
-    fn enlarge(&mut self, ctx: &egui::Context, path: &Path) {
-        match Self::image_texture(ctx, path, 4096) {
-            Ok(texture) => {
-                if let Some(i) = self.gallery.iter().position(|(p,_)| p == path) {
-                    self.picked = Some(i);
-                }
-                self.zoom = Some(PreviewImage {
-                    title: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-                    texture,
-                    zoom: 1.,
-                    pan: egui::Vec2::ZERO,
-                    path: Some(path.to_owned()),
-                })
-            }
-            Err(e) => self.message = e,
-        }
-    }
+
 }
 
 impl Desk {
