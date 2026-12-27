@@ -8,6 +8,12 @@ pub static PHOTOCRAFT_ICONS: AppIcons = AppIcons::new("photocraft", Some(2.0), I
 
 /// Every icon of the set: name and SVG document.
 pub static ICONS: &[(&str, &[u8])] = &[
+    ("station-eye-muted", include_bytes!("../../../assets/icons/station-eye-muted.svg")),
+    ("station-master", include_bytes!("../../../assets/icons/station-master.svg")),
+    ("station-instance", include_bytes!("../../../assets/icons/station-instance.svg")),
+    ("station-flow-h", include_bytes!("../../../assets/icons/station-flow-h.svg")),
+    ("station-flow-v", include_bytes!("../../../assets/icons/station-flow-v.svg")),
+    ("station-button", include_bytes!("../../../assets/icons/station-button.svg")),
     ("station-mix", include_bytes!("../../../assets/icons/station-mix.svg")),
     ("station-ai", include_bytes!("../../../assets/icons/station-ai.svg")),
     ("arrange-consolidate-all-to-tabs", include_bytes!("../../../assets/icons/arrange-consolidate-all-to-tabs.svg")),

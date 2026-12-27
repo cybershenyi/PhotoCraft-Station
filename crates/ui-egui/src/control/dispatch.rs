@@ -50,7 +50,10 @@ fn engine_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReq
         #[cfg(any(target_os="macos",windows))]
         "studio.accounts.list" => ok(crate::export_dialog::studio::account_summary(app)),
         #[cfg(any(target_os = "macos", windows))]
-        "studio.quick.start" | "studio.quick.state" | "studio.quick.preview" | "studio.quick.commit" =>
+        "studio.component" | "studio.layout.step" | "studio.text.family" =>
+            Reply::from_result(crate::export_dialog::studio::workshop::control(app, &req.method, &req.params)),
+        #[cfg(any(target_os = "macos", windows))]
+        "studio.quick.import" | "studio.quick.window" | "studio.quick.select" | "studio.quick.start" | "studio.quick.state" | "studio.quick.preview" | "studio.quick.commit" =>
             Reply::from_result(crate::export_dialog::studio::ocr::control(app, ctx, &req.method, &req.params)),
         "ui.context.choose" => context_choose(app, ctx, &req.params),
         "engine.execute" | "ui.menu.invoke" => execute_command(app, ctx, req),

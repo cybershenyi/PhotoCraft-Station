@@ -10,13 +10,14 @@ import CryptoKit
 struct TrainedField: Decodable {
     let x, y, w, h: CGFloat
     let font, color, defaultAlign: String?
-    let kind: String?
+    let kind, system: String?
     var rect: CGRect { CGRect(x:x,y:y,width:w,height:h) }
 }
 let geometry = (ProcessInfo.processInfo.environment["PCS_OCR_GEOMETRY"] ?? "").split(separator:",").compactMap {Int($0)}
 let ox = CGFloat(geometry.count == 4 ? geometry[0] : 0)
 let oy = CGFloat(geometry.count == 4 ? geometry[1] : 0)
 var sourceLabel = "本机拟合"
+var inferredLayout = false
 func inputBox(_ image:CGImage,_ box:CGRect)->CGRect {
     let iw=CGFloat(image.width),ih=CGFloat(image.height)
     return CGRect(x:ox+box.minX*iw,y:oy+(1-box.maxY)*ih,width:box.width*iw,height:box.height*ih)
@@ -67,7 +68,10 @@ func localFields(_ image: CGImage?,_ observations:[VNRecognizedTextObservation])
         guard let bytes=try? Data(contentsOf:url) else{return [:]}
         return (try? JSONDecoder().decode([String:[TrainedField]].self,from:bytes)) ?? [:]
     }
-    let table=read(index)
+    var table=read(index)
+    if let path=ProcessInfo.processInfo.environment["PCS_OCR_FIELDS"] {
+        table.merge(read(URL(fileURLWithPath:path))) { builtIn, imported in imported + builtIn }
+    }
     let regions=read(index.deletingLastPathComponent().appendingPathComponent("bigbang-regions.json"))
     let width=geometry.count==4 ? geometry[2] : image.width
     let height=geometry.count==4 ? geometry[3] : image.height
@@ -109,16 +113,34 @@ func localFields(_ image: CGImage?,_ observations:[VNRecognizedTextObservation])
         }
         scores.append((hits.count,key))
     }
-    scores.sort{$0.0>$1.0}
-    guard let top=scores.first,top.0>=5,top.0*2>=boxes.count,top.0>=(scores.dropFirst().first?.0 ?? 0)+2 else{return []}
+    scores.sort { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 > $1.0 }
+    guard let top=scores.first,top.0>=5,top.0*2>=boxes.count,let first=table[top.1] else{return []}
+    inferredLayout=true
     sourceLabel="版式推测 · 请核对"
-    return table[top.1] ?? []
+    let peers = scores.dropFirst().prefix { $0.0 >= top.0 - 1 }.compactMap { table[$0.1] }
+    if peers.isEmpty { return first }
+    // Close templates need not agree on the whole page. Accept only fields
+    // whose geometry, font face and alignment agree across every contender.
+    return first.filter { field in
+        guard let font = field.font, !font.isEmpty else {return false}
+        return peers.allSatisfy { row in
+            let nearby = row.filter { other in
+                let area = field.rect.intersection(other.rect)
+                return !area.isNull && area.width * area.height >= 0.75 * max(field.w * field.h,other.w * other.h)
+            }
+            return !nearby.isEmpty && nearby.allSatisfy {
+                $0.font == font && $0.defaultAlign == field.defaultAlign
+            }
+        }
+    }
 }
 func trainedMatch(_ base: Match?, _ fields:[TrainedField], _ image: CGImage?, _ box:CGRect,_ text:String) -> Match? {
     guard let image=image,!fields.isEmpty else{return base}
     let b=inputBox(image,box)
     let kind=textKind(text)
-    var best:CGFloat=0.35, selected:TrainedField?
+    // Layout guesses require stronger overlap than fingerprint matches.
+    var best:CGFloat = 0.35
+    var selected:TrainedField?
     for f in fields {
         let intersection=b.intersection(f.rect)
         if intersection.isNull {continue}
@@ -127,9 +149,18 @@ func trainedMatch(_ base: Match?, _ fields:[TrainedField], _ image: CGImage?, _ 
             guard kind==trained,area/max(1,b.width*b.height+f.w*f.h-area)>=0.5 else{continue}
         }
         let score=area/max(1,b.width*b.height,f.w*f.h)
+        if inferredLayout {
+            // Vision adds more vertical padding around large centered titles.
+            let height = geometry.count == 4 ? geometry[3] : image.height
+            let centeredTitle = f.defaultAlign == "center" && b.height > CGFloat(height)*0.034
+                && abs(b.midX-f.rect.midX) < b.height*0.15
+            guard score > (centeredTitle ? 0.50 : 0.60) else {continue}
+        }
         if score>best {best=score;selected=f}
     }
     guard let field=selected else{return base}
+    var fallback = base
+    fallback?.align = field.defaultAlign
     let alias=field.font?.lowercased() ?? ""
     let families=[("sfdisplay","SF Pro Display"),("sf","SF Pro Text"),("pf","PingFang SC"),("modpfdisplay","mod的苹方+display"),("modpftext","mod的苹方+text"),("modpf","PingFang SC"),("wc","WeChat Sans Std"),("packmi","MiSans"),("packharmony","HarmonyOS Sans SC"),("packhy50","Hanyi-vivo 50S"),("packvivo","vivo Sans SC VF"),("packhonor","HONOR Sans VF CN"),("helv","Helvetica"),("hntext","Helvetica Neue"),("tbbd","Alibaba Sans 102 v1 TaoBao"),("oppo","OPPO Sans 4.0"),("taxroboto","Roboto"),("taxsourcehan","Source Han Sans SC"),("taxinter","Inter"),("binancenova","Binance Nova"),("alibill","AlibabaSans102 V2 Num_Alipay"),("campdin","DIN Alternate")]
     let weight:Int
@@ -139,11 +170,11 @@ func trainedMatch(_ base: Match?, _ fields:[TrainedField], _ image: CGImage?, _ 
     else if alias.contains("light"){weight=300}
     else if alias.hasSuffix("350"){weight=350}
     else {weight=400}
-    guard let preferred=families.first(where:{alias.hasPrefix($0.0)})?.1 else{return base}
+    guard let preferred=families.first(where:{alias.hasPrefix($0.0)})?.1 else{return fallback}
     let alternatives=["Hanyi-vivo 50S":["Hanyi-vivo"],"WeChat Sans Std":["WeChat Sans"],"vivo Sans SC VF":["vivo Sans"],"HONOR Sans VF CN":["HONOR Sans"],"AlibabaSans102 V2 Num_Alipay":["AlibabaSans102 V2 Num_Alipay Md"]]
     let family=([preferred]+(alternatives[preferred] ?? [])).first(where:{available.contains($0)}) ?? preferred
     guard available.contains(family) else{
-        var result=base;result?.source="缺少 "+family+" · 本机拟合";return result
+        var result=fallback;result?.source="缺少 "+family+" · 本机拟合";return result
     }
     let traits=[kCTFontWeightTrait:weight>=700 ? 0.4 : weight>=600 ? 0.3 : weight>=500 ? 0.23 : weight<400 ? -0.4 : 0.0]
     let descriptor=CTFontDescriptorCreateWithAttributes([kCTFontFamilyNameAttribute:family,kCTFontTraitsAttribute:traits] as CFDictionary)
@@ -153,7 +184,8 @@ func trainedMatch(_ base: Match?, _ fields:[TrainedField], _ image: CGImage?, _ 
     } else {
         selectedFont=CTFontCreateWithFontDescriptor(descriptor,48,nil)
     }
-    guard var result=match(image,text,box,preferred:(CTFontCopyPostScriptName(selectedFont) as String,family,weight)) else{return base}
+    guard var result=match(image,text,box,preferred:(CTFontCopyPostScriptName(selectedFont) as String,family,weight)) else{return fallback}
+    result.align = field.defaultAlign
     result.source=field.kind == nil ? sourceLabel : "像素样本命中"
     var ink=result.rgb
     if sourceLabel=="训练样本命中",let c=field.color,c.count==7,c.first=="#",let n=UInt32(c.dropFirst(),radix:16) {
@@ -166,9 +198,11 @@ func trainedMatch(_ base: Match?, _ fields:[TrainedField], _ image: CGImage?, _ 
 let postScriptNames=Set(CTFontManagerCopyAvailablePostScriptNames() as? [String] ?? [])
 let available=Set(CTFontManagerCopyAvailableFontFamilyNames() as? [String] ?? [])
 struct Match: Encodable {
+    var wide_date = false
     let font: String
     let weight: Int
     var rgb: [UInt8]
+    var align: String? = nil
     var source="本机拟合"
     let px, scale, x, baseline: CGFloat
 }
@@ -238,12 +272,39 @@ func match(_ image: CGImage, _ text: String, _ box: CGRect, preferred:(String,St
             fonts.append((CTFontCopyPostScriptName(face) as String,family,400))
         }
     }
+    // Compare the two separator strokes against numeral height, independent of device scale.
+    let date = text.range(of:#"^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(:\d{2})?$"#,options:.regularExpression) != nil
+    var wideDate=false
+    if date {
+        var spans=[Int]()
+        var start=x0
+        for x in x0...(x1+1) {
+            if x>x1 || !(y0...y1).contains(where:{delta[$0*w+x]>peak/2}) {
+                if x>start {spans.append(x-start)}
+                start=x+1
+            }
+        }
+        if spans.count == text.filter({!$0.isWhitespace}).count {
+            let widths=[spans[4],spans[7]].map{CGFloat($0)*sx/(th*sy)}
+            wideDate=widths.allSatisfy{$0>0.56 && $0<0.83} && available.contains("SF Pro Display") && available.contains("PingFang SC")
+            if wideDate {fonts.append(("SFProDisplay-Regular","SF Pro Display",400))}
+        }
+        if preferred == nil && available.contains("MiSans") {
+            fonts.append(("MiSans-Regular","MiSans",400))
+        }
+    }
     var best:Match?, score=Double.infinity
     for (ps,family,weight) in fonts {
         let font=CTFontCreateWithName(ps as CFString,48,nil)
-        let line=CTLineCreateWithAttributedString(NSAttributedString(string:text,attributes:[
+        let attributed=NSMutableAttributedString(string:text,attributes:[
           NSAttributedString.Key(kCTFontAttributeName as String):font,
-          NSAttributedString.Key(kCTForegroundColorAttributeName as String):CGColor(gray:1,alpha:1)]))
+          NSAttributedString.Key(kCTForegroundColorAttributeName as String):CGColor(gray:1,alpha:1)])
+        let pair = wideDate && family=="SF Pro Display"
+        if pair {
+            let separator=CTFontCreateWithName("PingFangSC-Regular" as CFString,48,nil)
+            for index in [4,7] {attributed.addAttribute(NSAttributedString.Key(kCTFontAttributeName as String),value:separator,range:NSRange(location:index,length:1))}
+        }
+        let line=CTLineCreateWithAttributedString(attributed)
         let b=CTLineGetBoundsWithOptions(line,[.useGlyphPathBounds])
         guard b.width>0,b.height>0,b.width.isFinite,b.height.isFinite else{continue}
         let scale=tw*sx*b.height/(th*sy*b.width)
@@ -253,7 +314,7 @@ func match(_ image: CGImage, _ text: String, _ box: CGRect, preferred:(String,St
         // Vision often collapses spaces in dates. Fit their measured ink width
         // without changing the baseline or expanding ordinary words.
         let numeric = text.filter { $0.isNumber }.count >= 3 && text.contains(where: {":：年月/-.".contains($0)})
-        let stretch: CGFloat = numeric && scale >= 0.8 && scale <= 1.25 ? scale : 1
+        let stretch: CGFloat = !date && numeric && scale >= 0.8 && scale <= 1.25 ? scale : 1
         let fit = min(tw * sx / (b.width * stretch), th * sy / b.height)
         let left = CGFloat(x0) * sx
         let bottom = CGFloat(y1 + 1) * sy - (th * sy - b.height * fit) / 2
@@ -272,7 +333,7 @@ func match(_ image: CGImage, _ text: String, _ box: CGRect, preferred:(String,St
         let distance=Double(error)/Double(w*h*255)+0.15*abs(log(Double(scale)))
         if distance<score {
             score=distance
-            best=Match(font:family,weight:weight,rgb:rgb,px:48*fit,scale:100*stretch,
+            best=Match(wide_date:pair,font:family,weight:weight,rgb:rgb,px:48*fit,scale:100*stretch,
                         x:crop.minX + left - b.minX * fit * stretch,
                         baseline:crop.minY + bottom + b.minY * fit)
         }
@@ -374,7 +435,7 @@ do {
                 let ps=CTFontCopyPostScriptName(face) as String
                 for i in body {
                     let l=lines[i]
-                    guard let prior=l.style, prior.font != family, !prior.source.contains("样本命中"),
+                    guard let prior=l.style, l.text.contains(where:{!$0.isASCII}), prior.font != family, !prior.source.contains("样本命中"),
                           l.height>=median*0.64,l.height<=median*(textKind(l.text)=="mixed" || textKind(l.text)=="han" ? 1.75 : 1.28),
                           !l.text.contains("¥"), !l.text.contains("￥") else{continue}
                     let box=CGRect(x:l.x,y:1-l.y,width:l.width,height:l.height)
@@ -382,6 +443,41 @@ do {
                         fit.source="正文统一拟合"
                         lines[i].style=fit
                     }
+                }
+            }
+        }
+    }
+    // The Han majority must not determine the metrics of adjacent Latin body rows.
+    if let image, available.contains("SF Pro Text"), available.contains("PingFang SC") {
+        let width=geometry.count==4 ? geometry[2] : image.width
+        let height=geometry.count==4 ? geometry[3] : image.height
+        let phone=["640x1136","750x1334","828x1792","1125x2436","1242x2208","1242x2688","1080x2340","1170x2532","1179x2556","1284x2778","1290x2796","1206x2622","1320x2868","1260x2736","1280x2781"].contains(String(min(width,height))+"x"+String(max(width,height)))
+        let status=lines.contains{$0.y<0.09 && $0.text.range(of:#"^[0-9]{1,2}[:：][0-9]{2}"#,options:.regularExpression) != nil}
+        let system=fields.filter{$0.font?.lowercased().hasPrefix("sf")==true}.count
+        let iosHints = fields.filter { $0.system == "iOS" }.count
+        if (phone && (status || system>0 || iosHints>0)) || system>=2 {
+            let face=CTFontCreateWithName("SFProText-Regular" as CFString,48,nil)
+            let ps=CTFontCopyPostScriptName(face) as String
+            for i in lines.indices {
+                let l=lines[i]
+                guard let old=l.style, l.y>0.08, l.height<0.034,
+                      !old.wide_date, !old.source.contains("样本命中") else {continue}
+                let box=CGRect(x:l.x,y:1-l.y,width:l.width,height:l.height)
+                if textKind(l.text)=="han" && l.text.count>=2 && l.height<0.028 &&
+                    ["Hiragino Sans GB","HarmonyOS Sans SC","MiSans","Microsoft YaHei","Source Han Sans SC"].contains(old.font) {
+                    if var fit=match(image,l.text,box,preferred:("PingFangSC-Regular","PingFang SC",400)) {
+                        fit.align=old.align
+                        fit.source="iOS 正文"
+                        lines[i].style=fit
+                    }
+                    continue
+                }
+                guard l.text.allSatisfy({$0.isASCII}),
+                      l.text.contains(where:{$0.isNumber}), !old.font.hasPrefix("WeChat"), !old.font.contains("Num_Alipay") else{continue}
+                if var fit=match(image,l.text,box,preferred:(ps,"SF Pro Text",400)){
+                    fit.align=old.align
+                    fit.source="iOS 正文"
+                    lines[i].style=fit
                 }
             }
         }

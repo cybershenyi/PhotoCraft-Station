@@ -23,6 +23,7 @@ pub(super) struct Draft {
     pub attach: bool,
 }
 pub(super) struct Task {
+    pub(super) progress:Arc<std::sync::atomic::AtomicU8>,
     pub id: usize,
     pub draft: Draft,
     pub rx: Option<Receiver<Result<network::Reply, String>>>,
@@ -76,6 +77,7 @@ impl Task {
         summary
     }
     pub fn cancel(&mut self) {
+        self.progress.store(255,std::sync::atomic::Ordering::Relaxed);
         self.rx = None;
         self.result = "已停止接收，服务端仍可能计费".into();
         self.ready = false;
@@ -329,9 +331,11 @@ impl Desk {
             let mask = draft.mask.clone();
             let (tx, rx) = std::sync::mpsc::channel();
             let context = ctx.clone();
+            let progress=Arc::new(std::sync::atomic::AtomicU8::new(0));
+            let state=progress.clone();
             std::thread::spawn(move || {
                 let result =
-                    key_for(&seat, i, key).and_then(|key| network::send(&seat, &key, &prompt, &sources, mask.as_ref().map(|m| m.as_slice()), describe, gpt_edit, studio));
+                    key_for(&seat, i, key).and_then(|key| network::send(&seat, &key, &prompt, &sources, mask.as_ref().map(|m| m.as_slice()), describe, gpt_edit, studio,&state));
                 let _ = tx.send(result);
                 context.request_repaint();
             });
@@ -340,6 +344,7 @@ impl Desk {
             self.jobs.insert(
                 0,
                 Task {
+                    progress,
                     id: self.serial,
                     draft,
                     rx: Some(rx),
@@ -361,6 +366,9 @@ impl Desk {
             if let Some(rx) = &task.rx {
                 ctx.request_repaint_after(Duration::from_millis(220));
                 task.seconds = task.began.elapsed().as_secs_f32();
+                if let Some(msg)=match task.progress.load(std::sync::atomic::Ordering::Relaxed){
+                    1=>Some("正在上传输入图…"),2=>Some("正在提交生成任务…"),3=>Some("服务商处理中，正在查询进度…"),4=>Some("正在下载返图…"),_=>None
+                }{task.result=msg.into();}
                 match rx.try_recv() {
                     Ok(Ok(r)) => {
                         task.success = true;

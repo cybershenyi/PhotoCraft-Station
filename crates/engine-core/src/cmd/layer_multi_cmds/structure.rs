@@ -469,6 +469,10 @@ fn duplicate_layers(s: &mut Session, sel: Vec<LayerId>, in_place: bool, name: Op
         // its clipping flag and clips to what the block puts below it. Only artboard copies are
         // placed beside their boards one by one (below).
         let block = !ids.iter().any(|id| doc.layer(*id).is_some_and(|l| l.artboard().is_some()));
+        let below = ids.first().copied().filter(|&first| {
+            block && crate::flow::copy_follows(doc,first) && ids.iter().all(|&id|
+                crate::flow::parent(doc,id).map(|l|l.id)==crate::flow::parent(doc,first).map(|l|l.id))
+        });
         let mut above = ids.last().copied();
         let mut copies = Vec::new();
         let mut new_active = None;
@@ -476,7 +480,7 @@ fn duplicate_layers(s: &mut Session, sel: Vec<LayerId>, in_place: bool, name: Op
             // Match the single-layer duplicate path: Background copies become
             // ordinary layers, while normal copies retain their original locks.
             let dup = crate::commands::layer_copy(doc, id, add_copy)?;
-            let nid = if block { doc.insert_above(above, dup) } else { doc.insert_above(Some(id), dup) };
+            let nid = if copies.is_empty() && below.is_some() {doc.insert_below(below,dup)} else if block { doc.insert_above(above, dup) } else { doc.insert_above(Some(id), dup) };
             if block {
                 above = Some(nid);
             }

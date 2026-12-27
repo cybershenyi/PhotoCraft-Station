@@ -30,6 +30,7 @@ pub(super) fn begin_edit(app: &mut PhotocraftApp, ctx: &egui::Context, id: Layer
     {
         app.run("type.edit", json!({"layer": id.0, "coalesce": key}))?;
     }
+    super::reveal_type_layer(app, id);
     focus_editor(ctx);
     Ok(())
 }

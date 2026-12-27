@@ -49,6 +49,11 @@ struct Seat {
     create_size: u8,
     create_quality: u8,
 }
+fn suspect_key(id:&str)->bool {
+    let id=id.trim();
+    id.starts_with("sk-")||id.starts_with("ark-")||id.starts_with("Bearer ")||
+    (id.len()>=32 && id.bytes().all(|b|b.is_ascii_alphanumeric()) && id.bytes().any(|b|b.is_ascii_uppercase()) && id.bytes().any(|b|b.is_ascii_digit()))
+}
 const GEMINI:&str="https://generativelanguage.googleapis.com/v1beta";
 const BFL:&str="https://api.bfl.ai/v1";
 const HY:&str="https://tokenhub.tencentmaas.com/v1";
@@ -59,6 +64,18 @@ const QWEN_PLAN: &str = "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1"
 const SEED_PLAN_MODELS: [&str;3] = ["doubao-seedream-5.5", "doubao-seedream-5.0-pro", "doubao-seedream-5.0-flash"];
 const QWEN_PLAN_MODEL: &str = "qwen-image-3.0-pro";
 impl Seat {
+    fn tasks_api(&self)->bool{
+        self.protocol==3 || (self.protocol==0 && matches!(self.base.trim_end_matches('/'),"https://api.hiapi.sh/v1"|"https://api.hiapi.ai/v1"))
+    }
+    fn visible_model(&self,id:&str,editing:Option<bool>)->bool{
+        if id.is_empty() || suspect_key(id) {return false}
+        if !self.tasks_api(){return true}
+        let id=id.to_ascii_lowercase();
+        if id.contains("video") || id.contains("audio") || id.contains("music") || id.contains("motion-control"){return false}
+        if editing==Some(true) && id.contains("text-to-image") || editing==Some(false) && id.contains("image-to-image"){return false}
+        self.protocol==3 || id.contains("image") || id.contains("banana") || id.starts_with("flux")
+    }
+
     fn normalize_image_endpoint(&mut self) {
         let url = self.base.trim().trim_end_matches('/');
         for (i, plan, suffix) in [(1, ARK_PLAN, "/images/generations"), (2, QWEN_PLAN, "/services/aigc/multimodal-generation/generation")] {
@@ -175,6 +192,9 @@ pub(super) struct Desk {
     seats: Vec<Seat>,
     index: usize,
     key: String,
+    key_pending: bool,
+    model_query: String,
+    edit_model: Option<(String,String)>,
     confirm: bool,
     revealed: Option<String>,
     remember: bool,
@@ -278,7 +298,7 @@ impl Desk {
             seat.alternatives.retain(|name|!name.to_ascii_lowercase().contains("claude"));
             seat.quantity = seat.quantity.clamp(1, 4);
             if roles::image_label(seat.role).is_none() { seat.role = Seat::preset(i).role; }
-            seat.protocol = seat.protocol.min(2);
+            seat.protocol = seat.protocol.min(6);
         }
         let settings: Value = std::fs::read(config().join("studio-ai.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
         self.studio_models = serde_json::from_value(settings["creatorModels"].clone()).unwrap_or_default();
@@ -468,7 +488,7 @@ impl Desk {
                         json!(rows)
                     );
                     let out = jobs::key_for(&seat, i, mem)
-                        .and_then(|key| network::send(&seat, &key, &prompt, &images, None, true, None, false).map(|reply| reply.text))
+                        .and_then(|key| network::send(&seat, &key, &prompt, &images, None, true, None, false, &Default::default()).map(|reply| reply.text))
                         .and_then(|s| {
                             let body = s.trim().trim_start_matches("```json").trim_matches('`').trim();
                             let map = serde_json::from_str::<HashMap<String, String>>(body).map_err(|_| "模型未返回有效 JSON".to_owned())?;

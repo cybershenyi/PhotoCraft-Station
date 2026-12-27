@@ -268,7 +268,10 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
     for (letter, first) in crate::tool_shortcuts::group_letters() {
         let label = format!("Next {}", first.label());
         let mut def = app_row(&next_in_group_id(letter), &label).with_path(vec!["Tools".into(), label.clone()]);
-        def.defaults.extend(binding(&format!("Shift+{}", letter.to_ascii_uppercase())));
+        // Shift+A belongs to Auto Layout. Keep the tool cycle command rebindable.
+        if !letter.eq_ignore_ascii_case(&'a') {
+            def.defaults.extend(binding(&format!("Shift+{}", letter.to_ascii_uppercase())));
+        }
         push_row(&mut rows, &mut index, def);
     }
     // The held erase key is momentary; the hand and zoom keys are the runtime's.

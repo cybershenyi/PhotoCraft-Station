@@ -74,6 +74,9 @@ impl Area {
         }
     }
     pub(super) fn mask(self, sel: Option<&Surface>, range: Range) -> Result<Option<Surface>, String> {
+        self.blend_mask(sel,range,false)
+    }
+    pub(super) fn blend_mask(self, sel: Option<&Surface>, range: Range, keep_mask: bool) -> Result<Option<Surface>, String> {
         let r = self.edit;
         let min = r.width().min(r.height()) as f32;
         let edge = f32::from(range.edge) * min * 0.0009;
@@ -97,7 +100,7 @@ impl Area {
                 m[(y - r.y0) as usize * r.width() as usize + (x - r.x0) as usize] = (a * 255.).round() as u8;
             }
         }
-        if m.iter().all(|n| *n == 255) { Ok(None) } else { pixels::coverage(r, &m).map(Some) }
+        if !keep_mask && m.iter().all(|n| *n == 255) { Ok(None) } else { pixels::coverage(r, &m).map(Some) }
     }
 }
 #[derive(Default)]
@@ -227,6 +230,10 @@ mod tests {
                 let mut range=Range::default();
                 if edge {range.edge=level;} else {range.deep=level;}
                 let mask=a.mask(None,range)?;
+                if level==0 {
+                    let hard=a.blend_mask(None,range,true)?.ok_or("lost mask at zero")?;
+                    assert_eq!(hard.sample_channel(0,50,0),1.);
+                }
                 let alpha=mask.as_ref().map_or(1.,|m|m.sample_channel(2,50,0));
                 assert!(alpha<previous);
                 assert!(mask.is_none_or(|m|m.sample_channel(50,50,0)>0.99));

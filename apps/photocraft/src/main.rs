@@ -889,7 +889,7 @@ fn main() -> eframe::Result {
             let mut pen = tablet::start(cc, &app.stylus.feed, wintab);
             app.services.tablet_poll = Some(Box::new(move |ctx, raw_input| {
                 #[cfg(target_os = "macos")]
-                mac_window::filter_receipt_drop(raw_input);
+                {mac_window::filter_receipt_drop(raw_input); mac_window::order_station_tools(raw_input);}
                 pen.raw_input_hook(ctx, raw_input);
             }));
             app.services.right_button_down = tablet::right_button_service();

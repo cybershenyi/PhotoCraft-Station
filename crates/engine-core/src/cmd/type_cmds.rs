@@ -260,11 +260,31 @@ pub fn apply_char_props(s: &mut CharStyle, p: &Value) -> bool {
     any
 }
 
+// Family-specific OS/2 values vary considerably (e.g. MiSans Heavy can be 700).
+fn style_weight(name: &str) -> Option<u16> {
+    let key = name.to_lowercase().replace([' ', '-'], "").replace("italic", "").replace("oblique", "");
+    Some(match key.as_str() {
+        "thin" | "hairline" => 100,
+        "extralight" | "ultralight" => 200,
+        "light" => 300,
+        "regular" | "book" | "常规" | "標準" => 400,
+        "medium" | "中黑" => 500,
+        "semi" | "semibold" | "demibold" | "demi" | "半粗体" => 600,
+        "bold" | "粗体" => 700,
+        "extrabold" | "ultrabold" => 800,
+        "heavy" | "black" | "特黑" => 900,
+        _ => return None,
+    })
+}
+
 fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     let mut any = false;
     let mut hit = |b: bool| any |= b;
     let font_key = ["font", "family", "fontStyle", "weight", "italic"].iter().any(|k| p.get(k).is_some());
     if let Some(v) = p.get("font").or_else(|| p.get("family")).and_then(Value::as_str) {
+        let previous_style = if s.font_style.is_empty() {
+            s.postscript_name.as_deref().and_then(|n| n.rsplit_once('-')).map_or("", |(_, style)| style)
+        } else { &s.font_style }.to_owned();
         s.font_family = v.to_string();
         s.postscript_name = None;
         // Photoshop accepts either a family name or a face's PostScript name in the font field.
@@ -278,6 +298,30 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
                 s.weight = resolved.weight;
                 s.italic = resolved.italic;
                 s.postscript_name = Some(v.to_string());
+            }
+        } else if p.get("matchFamilyWeight").and_then(Value::as_bool) == Some(true) {
+            // Resolve each run independently, including continuous weights on variable fonts.
+            let desired = s.variations.iter().find(|a| a.axis == "wght").map_or_else(|| style_weight(&previous_style).unwrap_or(s.weight), |a| a.value.round() as u16);
+            let faces = text.fonts.faces(v);
+            let candidates = faces.iter().map(|face| {
+                let axis = face.axes.iter().find(|a| a.0 == "wght");
+                let weight = axis.map_or(face.weight, |a| (desired as f32).clamp(a.1, a.3)).round() as u16;
+                (face, weight, axis.is_some())
+            });
+            if let Some((face, weight, variable)) = candidates.min_by_key(|(face, w, variable)| {
+                let rank = if *variable { *w } else { style_weight(&face.style).unwrap_or(*w) };
+                (face.italic != s.italic, rank.abs_diff(desired), !face.style.eq_ignore_ascii_case(&previous_style),
+                    style_weight(&face.style).is_none(), w.abs_diff(desired), *w)
+            }) {
+                s.font_style = face.style.clone();
+                s.postscript_name = face.postscript_name.clone();
+                s.weight = weight;
+                s.italic = face.italic;
+                s.faux_bold = false;
+                s.variations.retain(|a| a.axis != "wght");
+                if variable {
+                    s.variations.push(FontVariation { axis: "wght".into(), value: weight as f32 });
+                }
             }
         }
         hit(true);
@@ -543,6 +587,43 @@ fn push_merge<S: PartialEq>(out: &mut Vec<(usize, S)>, len: usize, st: S) {
 }
 
 /// Applies `f` to the character style of bytes `a..b` (splitting runs at the edges).
+fn change_family(t: &mut TextLayer, a: usize, b: usize, props: &Value) {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut out = Vec::new();
+    let mut offset = 0;
+    for run in t.char_runs() {
+        let end = offset + run.len;
+        let start = a.clamp(offset, end);
+        let stop = b.clamp(start, end);
+        push_merge(&mut out, start - offset, run.style.clone());
+        if start < stop {
+            let mut next = run.style.clone();
+            apply_char_props(&mut next, props);
+            let text = &t.text[start..stop];
+            let coverage = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts
+                .face_coverage(&next.font_family, next.postscript_name.as_deref(), next.weight, next.italic, text);
+            let mut pos = 0;
+            let mut span = 0;
+            let mut supported = false;
+            for (byte, cluster) in text.grapheme_indices(true) {
+                let limit = pos + cluster.chars().count();
+                let covered = coverage.as_ref().is_some_and(|c| c[pos..limit].iter().all(|&v| v));
+                if covered != supported {
+                    push_merge(&mut out, byte - span, if supported {next.clone()} else {run.style.clone()});
+                    span = byte;
+                    supported = covered;
+                }
+                pos = limit;
+            }
+            push_merge(&mut out, text.len()-span, if supported {next} else {run.style.clone()});
+        }
+        push_merge(&mut out, end - stop, run.style);
+        offset = end;
+    }
+    t.runs = out.into_iter().map(|(len,style)| TextRun {len,style}).collect();
+    t.sync_summary();
+}
+
 pub fn style_range(t: &mut TextLayer, a: usize, b: usize, f: &dyn Fn(&mut CharStyle)) {
     // A reversed range styles nothing; `b < a` would underflow the styled run's length (#714).
     let b = b.max(a);
@@ -1383,7 +1464,10 @@ pub fn specs() -> Vec<CommandSpec> {
                     let props = shown_style_params(t, p)?;
                     check_size_tracking(&props).map_err(|m| bad("type.setStyle", m))?;
                     let mut probe = CharStyle::default();
-                    if apply_char_props(&mut probe, &props) {
+                    if !t.text.is_empty() && props["font"].is_string()
+                        && (props["matchFamilyWeight"] == true || props["keepMissingGlyphs"] == true) {
+                        change_family(t, a, b, &props);
+                    } else if apply_char_props(&mut probe, &props) {
                         style_range(t, a, b, &|st| {
                             apply_char_props(st, &props);
                         });

@@ -199,9 +199,9 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
         values::pick_color(app, request.color.map(|c| [c.r, c.g, c.b]));
     }
     let zh=crate::i18n::current().code().starts_with("zh");
-    ui.horizontal(|ui|{
+    if anti_alias { ui.horizontal(|ui|{
         ui.spacing_mut().item_spacing.x=3.;
-        if anti_alias {
+        {
             ui.add_space((ui.available_width() - if zh { 158. } else { 210. }).max(0.));
             ui.label(if zh {"抗锯齿"}else{"Anti-aliasing"});
             let width=ui.available_width();
@@ -232,9 +232,11 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
             }).response.on_hover_text(if zh{"文字抗锯齿"}else{"Anti-aliasing"});
             ui.ctx().accesskit_node_builder(picker.id, |node| node.set_label(words.anti_alias.as_str()));
         }
-    });
+    }); }
     #[cfg(any(target_os="macos",windows))]
     ui.horizontal(|ui|{
+        ui.set_min_height(30.);
+        ui.spacing_mut().interact_size.y=26.;
         use craft::text::ui::character::TextAlign;
         ui.spacing_mut().item_spacing.x=2.;
         ui.spacing_mut().button_padding.x=0.;
@@ -244,7 +246,7 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
         let size_width = unit-align_width-if sizing_menu { 8. } else { 0. };
         let current=values::paragraph_panel_values(app).align;
         for (i,(align,key,hint)) in [(TextAlign::Left,"left","左对齐"),(TextAlign::Center,"center","居中"),(TextAlign::Right,"right","右对齐")].into_iter().enumerate(){
-            let resp=ui.add(egui::Button::selectable(current == Some(align), "").min_size(egui::vec2(align_width,26.))).on_hover_text(crate::i18n::station(hint));
+            let resp=ui.add(egui::Button::selectable(current == Some(align), "").frame_when_inactive(false).min_size(egui::vec2(align_width,26.))).on_hover_text(crate::i18n::station(hint));
             ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label(crate::i18n::station(hint)));
             let center=resp.rect.center();
             for n in 0..4{
@@ -351,7 +353,7 @@ mod character_panel_language_tests;
 
 #[cfg(any(target_os = "macos", windows))]
 fn size_icon(ui:&mut egui::Ui,label:&str,width:f32,selected:bool,enabled:bool)->egui::Response{
-    let r=ui.add_enabled(enabled,egui::Button::selectable(selected, "").min_size(egui::vec2(width,26.)));
+    let r=ui.add_enabled(enabled,egui::Button::selectable(selected, "").frame_when_inactive(false).min_size(egui::vec2(width,26.)));
     let color=if enabled {ui.visuals().text_color()}else{ui.visuals().weak_text_color()};
     let stroke=egui::Stroke::new(1.35,color);
     let pt=|x,y|r.rect.center()+if label=="自动高度"{egui::vec2(y,x)}else{egui::vec2(x,y)};

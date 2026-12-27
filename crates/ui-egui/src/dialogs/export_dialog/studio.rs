@@ -41,6 +41,7 @@ pub(crate) struct Delivery {
     words_open: bool,
     quick_active: bool,
     quick_edit: Option<ocr::Ocr>,
+    quick_origins: HashMap<(u64, LayerId), photocraft_geom::Rect>,
     words_size: Option<egui::Vec2>,
     last_tool: Option<&'static str>,
     creator_open: bool,
@@ -556,11 +557,20 @@ pub(crate) fn top_tool(app: &PhotocraftApp) -> Option<&'static str> {
         .find(|id| special_open(app,id) == Some(true))
 }
 
+// Keep tool panels above the editor without raising PCS over other applications.
+fn tool_level(ctx: &egui::Context) -> egui::WindowLevel {
+    if !cfg!(target_os="macos") && ctx.input(|i| i.raw.viewports.values().any(|v| v.focused == Some(true))) {
+        egui::WindowLevel::AlwaysOnTop
+    } else {
+        egui::WindowLevel::Normal
+    }
+}
+
 fn words_window(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let title = crate::i18n::station("大爆炸");
     let limit = (ctx.content_rect().size()-egui::vec2(16.,52.)).max(egui::vec2(280.,200.));
-    let size = app.delivery.words_size.unwrap_or(egui::vec2(414.,360.)).min(limit);
-    let builder = egui::ViewportBuilder::default().with_title(title).with_always_on_top().with_inner_size(size)
+    let size = app.delivery.words_size.unwrap_or(egui::vec2(414.,(limit.y * 0.86).clamp(360.,960.))).min(limit);
+    let builder = egui::ViewportBuilder::default().with_title(title).with_window_level(tool_level(ctx)).with_inner_size(size)
         .with_min_inner_size(egui::vec2(280.,200.)).with_resizable(true);
     let builder = at_tool(ctx,"studioWords",builder,size);
     let mut embedded = false;

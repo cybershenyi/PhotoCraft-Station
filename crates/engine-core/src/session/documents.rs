@@ -234,6 +234,7 @@ impl Session {
     /// Preserve its identity unless an open document or a picked clone source reserves it.
     /// Identity-dependent callers must read the admitted document at the returned index.
     pub fn add_document(&mut self, mut doc: Document, path: Option<String>) -> usize {
+        crate::components::normalize_masters(&mut doc, None);
         // A saved copy can reuse a closed source's persisted ID. Give the new tab another ID so
         // a closed clone source stays invalid until the user explicitly picks a new source.
         // Persisted IDs can overlap the allocator, so check every replacement too.

@@ -162,6 +162,25 @@ mod vertical_mask_alt_drag_tests;
 #[cfg(test)]
 mod special_modes_overlay_tests;
 
+/// Open just the ancestors, without recording a content edit or changing visibility.
+pub(crate) fn reveal_type_layer(app: &mut PhotocraftApp, id: LayerId) {
+    let Some(st) = app.session.active() else { return };
+    let index = st.doc.layers.index();
+    let mut ancestors = Vec::new();
+    let mut cursor = id;
+    while let Some(parent) = index.parent(cursor) {
+        if let Some(layer) = st.doc.layer(parent)
+            && matches!(&layer.content, photocraft_doc::LayerContent::Group(group) if !group.expanded)
+        {
+            ancestors.push(parent);
+        }
+        cursor = parent;
+    }
+    for parent in ancestors.into_iter().rev() {
+        let _ = app.session.execute("layer.setExpanded", json!({"layer":parent.0, "expanded":true}));
+    }
+}
+
 /// Enter Type mode with the byte range returned by the engine selected. A search is a view
 /// operation, so opening the selection does not re-render an imported type layer or add history.
 pub(crate) fn select_find_match(app: &mut PhotocraftApp, id: LayerId, range: std::ops::Range<usize>) -> Option<(String, usize, usize)> {
@@ -192,5 +211,6 @@ pub(crate) fn select_find_match(app: &mut PhotocraftApp, id: LayerId, range: std
     app.ui.tool = if vertical { crate::state::Tool::VerticalType } else { crate::state::Tool::Type };
     app.ui.mask_target = false;
     app.ui.vector_mask_target = false;
+    reveal_type_layer(app, id);
     Some((session, anchor, caret))
 }

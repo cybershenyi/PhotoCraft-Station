@@ -23,7 +23,8 @@ pub(crate) type H = Harness<'static, Box<PhotocraftApp>>;
 /// The real window at 1440 x 900 on `s`, with the Color, Properties, History and Navigator panels
 /// collapsed so the Layers panel has room for its rows.
 pub(crate) fn harness(s: Session) -> H {
-    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
+    // Station window controls include Chinese labels outside the minimal test font set.
+    let mut h = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
     });

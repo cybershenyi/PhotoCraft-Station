@@ -67,20 +67,39 @@ fn end(r: Rect, v: bool) -> i32 {
 fn extent(r: Rect, v: bool) -> i32 {
     end(r, v).saturating_sub(start(r, v))
 }
-fn button(l: &Layer) -> Option<(usize, usize)> {
-    let c = l.children()?;
-    if c.len() != 2 {
+// PSD rectangles can have just a vector path and no live shape metadata.
+fn rectangle(layer: &Layer) -> Option<LiveShape> {
+    let LayerContent::Shape(sh) = &layer.content else { return None };
+    if let Some(live) = &sh.live {
+        return matches!(live, LiveShape::Rect { .. }).then(|| live.clone());
+    }
+    let [path] = sh.path.subpaths.as_slice() else { return None };
+    if sh.path.inverted || !path.closed || path.op != photocraft_doc::PathOp::Combine {
         return None;
     }
-    let t = c.iter().position(|x| matches!(x.content, LayerContent::Text(_)))?;
-    let b = 1 - t;
-    if let LayerContent::Shape(sh) = &c[b].content
-        && matches!(sh.live, Some(LiveShape::Rect { .. }))
-    {
-        Some((t, b))
-    } else {
-        None
+    let [a, b, c, d] = path.knots.as_slice() else { return None };
+    if path.knots.iter().any(|k| k.in_ctrl != k.anchor || k.out_ctrl != k.anchor) {
+        return None;
     }
+    let [a, b, c, d] = [a, b, c, d].map(|k| k.anchor);
+    let horizontal = a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x;
+    let vertical = a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y;
+    if !(horizontal || vertical) || a.x == c.x || a.y == c.y {
+        return None;
+    }
+    Some(LiveShape::Rect { rect: [a.x.min(c.x), a.y.min(c.y), (a.x-c.x).abs(), (a.y-c.y).abs()], radii: [0.; 4] })
+}
+pub fn is_button_pair(a: &Layer, b: &Layer) -> bool {
+    let rect = |l: &Layer| rectangle(l).is_some();
+    (rect(a) && matches!(b.content, LayerContent::Text(_))) || (rect(b) && matches!(a.content, LayerContent::Text(_)))
+}
+fn button(l: &Layer) -> Option<(usize, usize)> {
+    let c = l.children()?;
+    if c.len() != 2 || !is_button_pair(&c[0], &c[1]) {
+        return None;
+    }
+    let t = usize::from(matches!(c[1].content, LayerContent::Text(_)));
+    Some((t, 1 - t))
 }
 pub(crate) fn init(g: &mut Layer) -> Result<()> {
     g.label = photocraft_doc::LabelColor::Blue;
@@ -91,15 +110,22 @@ pub(crate) fn init(g: &mut Layer) -> Result<()> {
         return Err(EngineError::Other("Select at least two visible, unlocked layers without clipping".into()));
     }
     let mut f = Flow { vertical: true, gap: 0, align: [1, 1], pad: [0; 4], button: false };
-    if let Some((t, b)) = pair
-        && boxes[b].contains_rect(&boxes[t])
-    {
+    if let Some((t, b)) = pair {
         let (r, s) = (boxes[t], boxes[b]);
-        f.pad = [r.x0 - s.x0, r.y0 - s.y0, s.x1 - r.x1, s.y1 - r.y1];
+        // The selected rectangle is the background, even when the label starts outside it.
+        let dx = (extent(s, false) - extent(r, false)).max(0);
+        let dy = (extent(s, true) - extent(r, true)).max(0);
+        f.pad = [dx / 2, dy / 2, dx - dx / 2, dy - dy / 2];
+
+        let live = rectangle(&c[b]);
+        if let LayerContent::Shape(sh) = &mut c[b].content {
+            sh.live = live;
+        }
         f.button = true;
         if b != 0 {
             c.swap(t, b)
         }
+        g.name = "自适应按钮".into();
         return f.write(g);
     }
     let span = |v| {
@@ -156,6 +182,10 @@ pub fn parent(doc: &Document, id: LayerId) -> Option<&Layer> {
     let path = doc.path_of(id)?;
     doc.layer_at(path.split_last()?.1).filter(|g| settings(g).is_some())
 }
+/// The layer list and the visual flow both run in reverse storage order.
+pub fn copy_follows(doc:&Document,id:LayerId)->bool {
+    parent(doc,id).and_then(settings).is_some_and(|f| !f.button)
+}
 pub fn configure(s: &mut Session, p: &Value) -> Result<Value> {
     let id = s.active().and_then(|d| d.active_layer).ok_or(EngineError::NoDocument)?;
     let f: Flow = serde_json::from_value(p.clone()).map_err(|e| EngineError::Other(e.to_string()))?;
@@ -189,6 +219,11 @@ fn layout(doc: &Document, g: &mut Layer, old: Option<&Layer>, f: Flow) {
         return;
     }
     let [left, top, right, bottom] = f.pad;
+    let frame = if f.button && old.is_none() {
+        c.first().and_then(bounds).unwrap_or(frame)
+    } else {
+        frame
+    };
     let anchor = |w, h| (frame.x0 + offset(extent(frame, false) - w, f.align[0]), frame.y0 + offset(extent(frame, true) - h, f.align[1]));
     if f.button && c.len() == 2 && matches!(c[1].content, LayerContent::Text(_)) {
         let Some(r) = bounds(&c[1]) else { return };

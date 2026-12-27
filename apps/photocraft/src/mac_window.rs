@@ -39,3 +39,27 @@ pub fn filter_receipt_drop(input: &mut egui::RawInput) {
         input.dropped_files.clear();
     }
 }
+
+/// Keep ordinary tool windows above their own editor without using a global floating level.
+pub fn order_station_tools(input: &egui::RawInput) {
+    use objc2_app_kit::NSWindowOrderingMode;
+    if input.viewports.len() < 2 {return;}
+    let Some(mtm) = MainThreadMarker::new() else {return};
+    let app = NSApplication::sharedApplication(mtm);
+    if !app.isActive() {return;}
+    let Some(main) = app.keyWindow() else {return};
+    let Some(title) = input.viewports.get(&egui::ViewportId::ROOT).and_then(|v|v.title.as_deref()) else {return};
+    if title.is_empty() || main.title().to_string() != title {return;}
+    let windows = app.orderedWindows();
+    let mut behind = false;
+    for window in windows.iter() {
+        if window.windowNumber() == main.windowNumber() {behind = true;continue;}
+        if !behind || !window.isVisible() || window.isMiniaturized() {continue;}
+        let name = window.title().to_string();
+        if input.viewports.iter().any(|(id,v)| v.title.as_deref()==Some(name.as_str()) &&
+            (["station-words","station-creator","station-dealer"].iter().any(|key| *id==egui::ViewportId::from_hash_of(*key))
+             || *id==egui::ViewportId::from_hash_of(("pc-studio-preview",name.as_str())))) {
+            window.orderWindow_relativeTo(NSWindowOrderingMode::Above,main.windowNumber());
+        }
+    }
+}

@@ -477,6 +477,30 @@ pub fn tr(lang: Lang, s: &str) -> &str {
         },
         _ => {}
     }
+    if matches!(lang.code(), "zh-hans" | "zh-hant") {
+        let translated = match s {
+            "Layer Cleanup" => ("图层清理", "圖層清理"),
+            "Duplicate Group…" | "Duplicate Group..." => ("复制组…", "複製群組…"),
+            "Lock Group" => ("锁定组", "鎖定群組"),
+            "Unlock Group" => ("解锁组", "解鎖群組"),
+            "Hide Group" => ("隐藏组", "隱藏群組"),
+            "Show Group" => ("显示组", "顯示群組"),
+            "New Artboard" => ("新建画板", "新增工作區域"),
+            "New Artboard…" => ("新建画板…", "新增工作區域…"),
+            "Artboard from Group" => ("从组创建画板", "從群組建立工作區域"),
+            "Copy CSS" => ("复制 CSS", "複製 CSS"),
+            "Copy Shape Attributes" => ("复制形状属性", "複製形狀屬性"),
+            "Paste Shape Attributes" => ("粘贴形状属性", "貼上形狀屬性"),
+            "Enable Layer Effects" => ("启用图层效果", "啟用圖層效果"),
+            "Disable Layer Effects" => ("停用图层效果", "停用圖層效果"),
+            "Merge Clipping Mask" => ("合并剪贴蒙版", "合併剪裁遮色片"),
+            "Auto Layout" => ("自动布局", "自動佈局"),
+            _ => ("", ""),
+        };
+        if !translated.0.is_empty() {
+            return if lang.code() == "zh-hans" { translated.0 } else { translated.1 };
+        }
+    }
     if lang.code()=="zh-hans" {
         match s{
             "Cancel current edits"=>return "取消文字编辑","Commit any current edits"=>return "确认文字编辑",
@@ -981,5 +1005,15 @@ pub(crate) fn station(text:&str)->&str{
 "番茄钟"=>match key{"ja"=>"タイマー",_=>tr(lang,"Timer")},
 "在线音乐"=>match key{"ja"=>"音楽",_=>tr(lang,"Music")},
 _=>text
+    }
+}
+
+#[test]
+fn station_component_menu_translations() {
+    for code in ["zh-hans", "zh-hant"] {
+        let lang = Lang::from_code(code).unwrap();
+        for label in ["Layer Cleanup","Duplicate Group…","Lock Group","Show Group","Hide Group","New Artboard","Artboard from Group","Copy CSS"] {
+            assert_ne!(tr(lang,label),label);
+        }
     }
 }

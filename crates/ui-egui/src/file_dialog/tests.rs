@@ -1769,3 +1769,44 @@ fn psb_is_its_own_open_type_after_the_layered_format() {
     assert!(!types[1].extensions.iter().any(|e| e == "psb"), "{:?}", types[1]);
     assert!(types[0].extensions.iter().any(|e| e == "psb"), "All Formats lost .psb");
 }
+
+#[test]
+fn station_disk_exit() {
+    use crate::dialogs::discard_ui;
+    for choice in ["cancel", "proceed", "alternate"] {
+        let (mut app, files, written) = app();
+        let ctx = app.ctx().clone();
+        let disk = on_disk(&mut app);
+        changed_by_another_app(&disk, "/pics/a.psd");
+        app.opened_from("/pics/a.psd");
+        app.run("layer.new.layer", json!({})).unwrap();
+        changed_by_another_app(&disk, "/pics/a.psd");
+        assert!(discard_ui::intercept(&mut app, "file.close", &json!({})));
+        discard_ui::take(&mut app, &ctx);
+        let first = discard_ui::host_id(&app).unwrap();
+        assert!(app.framework.dialogs.confirm_by_id(&ctx, first));
+        discard_ui::take(&mut app, &ctx);
+        discard_ui::take(&mut app, &ctx);
+        assert!(discard_ui::host_id(&app).is_none());
+        let id = disk_prompt(&app).expect("only disk conflict remains");
+        if choice == "cancel" {
+            crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+            assert!(written.borrow().is_empty());
+            assert!(app.session.active().unwrap().is_dirty());
+            assert!(app.discard.is_none());
+        } else {
+            if choice == "alternate" {
+                app.framework.dialogs.set_json_field(&ctx,id,"choice",json!("alternate")).unwrap();
+            }
+            crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+            if choice == "alternate" {
+                answer(&files, chose("/pics/b.psd"));
+                app.poll_file_dialog();
+                assert_eq!(*written.borrow(), ["/pics/b.psd"]);
+            } else {
+                assert_eq!(*written.borrow(), ["/pics/a.psd"]);
+            }
+            assert!(app.session.active().is_none());
+        }
+    }
+}

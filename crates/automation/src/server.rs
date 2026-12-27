@@ -1167,7 +1167,7 @@ impl PhotocraftMcp {
         }
     }
 
-    #[tool(description = "Bridge mode: call any control-protocol method (docs/control-protocol.md) with raw params.")]
+    #[tool(description = "Bridge mode: call any control-protocol method (docs/control-protocol.md) with raw params. studio.quick.start/state, select {doc,revision,index}, preview {doc,revision,index,text,align?:left|center|right,hsb?:[0..360,0..100,0..100],font?,px?,iosMixed?:bool,iosVariant?:text|display}, commit with same doc/revision/index/text and confirm:true, window {position?:[x,y],height?}, import {library:glyphdesk-training-v1 JSON,confirm:true}. Run start after import. State includes recentFonts and written fields. studio.component {action:state} returns active layer, links, doc and revision. Use doc,revision,layer,confirm:true for create,instance,locate,push,restore,detach on active layer. studio.layout.step {doc,revision,layer,confirm:true,field:gap|left|top|right|bottom,steps,shift?:bool} adjusts selected layout. studio.text.family {doc,revision,confirm:true,font,layers:[ids]} preserves individual weights and leaves unsupported glyphs unchanged. For a range use layer and range:[start,end] instead of layers.")]
     async fn control_call(&self, Parameters(p): Parameters<ControlParams>) -> Result<CallToolResult, McpError> {
         match self.bridge_client() {
             Some(b) => to_result(b.call(&p.method, p.params.unwrap_or_else(|| json!({}))).await),

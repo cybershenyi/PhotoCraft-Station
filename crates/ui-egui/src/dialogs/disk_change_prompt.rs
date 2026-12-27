@@ -37,12 +37,29 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, doc: DocId, path: &str, flat: b
 
 /// The `PROMPTS` entry: Replace runs the save the prompt held back, Cancel leaves the file. `false`
 /// for another family's answer.
-pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(held) = answer.take_tag::<HeldSave>() else { return false };
-    if answer.choice == PromptChoice::Proceed {
-        let result = replace(app, held);
-        alerts::report(app, result);
+    let doc = held.doc;
+    let result = match answer.choice {
+        PromptChoice::Proceed => replace(app, held),
+        PromptChoice::Alternate => app.with_document(doc, |app| app.save_as_with(None, held.choices)),
+        _ => {
+            // Cancel the pending close as well. Never discard a dirty document.
+            app.discard = None;
+            return true;
+        }
+    };
+    if result.is_ok() && app.file_dialog_open() {
+        let ctx = ctx.clone();
+        app.after_file_dialog(move |app, result| {
+            let value = result?;
+            super::discard_ui::saved_document(app, &ctx, doc);
+            Ok(value)
+        });
+    } else if result.is_ok() && !app.saving() {
+        super::discard_ui::saved_document(app, ctx, doc);
     }
+    alerts::report(app, result);
     true
 }
 

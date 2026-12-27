@@ -396,6 +396,14 @@ impl LayerTree for PhotoLayers {
         }else{l.name.clone()},kind);
         info.italic = doc.is_background(l.id);
         info.visible = l.visible;
+        let mut parent = index.parent(*id);
+        while let Some(p) = parent {
+            if self.layer(&p).is_some_and(|ancestor| !ancestor.visible) {
+                info.hidden_by_parent = true;
+                break;
+            }
+            parent = index.parent(p);
+        }
         info.label = ui_label(l.label);
         info.custom_label = photocraft_engine::layer_label_cmds::custom_rgb(l);
         let mut locks = LayerLocks::default();
@@ -436,6 +444,19 @@ impl LayerTree for PhotoLayers {
             Some(_) => l.children().and_then(<[Layer]>::first).and_then(thumb_badge),
             None => thumb_badge(l),
         };
+        if matches!(l.content, LayerContent::Group(_)) {
+            info.icon = if let Some((_, master)) = photocraft_engine::components::link(l) {
+                Some(IconId::new(if master { "station-master" } else { "station-instance" }))
+            } else {
+                photocraft_engine::flow::settings(l).map(|f| IconId::new(if f.button {
+                    "station-button"
+                } else if f.vertical {
+                    "station-flow-v"
+                } else {
+                    "station-flow-h"
+                }))
+            };
+        }
         // Each adjustment shows its own glyph, the one its Adjustments panel button has (#9038).
         if let LayerContent::Adjustment(adj) = &l.content {
             info.icon = adjustment_kind(adj).map(AdjustmentKind::icon);
@@ -856,6 +877,19 @@ fn replace_adjustment_row(app: &PhotocraftApp, current: &Adjustment) -> MenuRow<
     MenuRow::Submenu(tl!("Replace Adjustment").to_string().into(), rows.collect())
 }
 
+#[cfg(any(target_os="macos",windows))]
+fn component_menu(layer:&Layer) -> MenuRow<String> {
+    let link=photocraft_engine::components::link(layer);
+    let mut items=Vec::new();
+    for (i,label) in ["创建组件母版","创建关联实例","推回母版","从母版恢复","定位母版","解除关联"].iter().enumerate() {
+        let allowed=match i {0=>link.is_none(),1|5=>link.is_some(),_=>matches!(link,Some((_,false)))};
+        if allowed {
+            items.push(Entry::new(format!("layersPanel:component:{i}"),crate::i18n::station(label).to_owned()).into());
+        }
+    }
+    MenuRow::Submenu(crate::i18n::station("创建与管理组件").to_owned().into(),items)
+}
+
 /// The row menu at `target`: the layer menu (Photoshop's order, trimmed to the kind),
 /// a mask thumbnail's menu, a layer thumbnail's, an effects row's, or the empty space's.
 pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> Vec<MenuRow<String>> {
@@ -962,9 +996,16 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             #[cfg(any(target_os="macos",windows))]
             out.push(Entry::new("layer.stationCreateComponent".to_owned(),"创建组件    ⌥⌘K".to_owned()));
             #[cfg(any(target_os="macos",windows))]
-            out.push(Entry::new("layer.stationComponent".to_owned(),crate::i18n::station("创建与管理组件…").to_owned()));
+            let components=component_menu(l);
             out.push(Entry::new("layer.externalAiSelection".to_owned(),"导出选区供外部 AI 编辑".to_owned()));
             thumbnail_items(&mut out);
+            #[cfg(any(target_os="macos",windows))]
+            {
+                let mut rows:Vec<_>=out.into_iter().map(MenuRow::from).collect();
+                rows.push(components);
+                return rows;
+            }
+            #[cfg(not(any(target_os="macos",windows)))]
             out
         }
         MenuKind::Mask(id) => {
@@ -1056,12 +1097,15 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                 if photocraft_engine::components::link(l).is_none() || target.on_selection {
                     out.insert(at, Entry::new("layer.stationCreateComponent".to_owned(), "创建组件".to_owned()));
                 }
-                out.push(Entry::new("layer.stationComponent".to_owned(),crate::i18n::station("创建与管理组件…").to_owned()));
+
             }
             // Every entry shows its command's key, as the Layer menu does (#18478).
             if crate::layer_menu_ui::group_row_menu(l, target.on_selection, with_group) {
                 // The group menus carry Rename in their own place.
-                return out.into_iter().map(|entry| shortcut_row(app, entry)).collect();
+                let mut rows:Vec<_>=out.into_iter().map(|entry| shortcut_row(app, entry)).collect();
+                #[cfg(any(target_os="macos",windows))]
+                rows.push(component_menu(l));
+                return rows;
             }
             // Rows with the Lock/Rename/Hide block carry Rename in it (#18483); the others get it with the link items
             // (#17254).
@@ -1081,6 +1125,8 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                 let edit = Entry::new(command.to_string(), tl!("Edit Adjustment…").to_string()).enabled(crate::menus::is_enabled(app, command));
                 rows.splice(blending + 1..blending + 1, [shortcut_row(app, edit), replace_adjustment_row(app, adjustment)]);
             }
+            #[cfg(any(target_os="macos",windows))]
+            rows.push(component_menu(l));
             return rows;
         }
         MenuKind::Arrow(id) => arrow_entries(tree.doc(), id).map(Vec::from).unwrap_or_default(),

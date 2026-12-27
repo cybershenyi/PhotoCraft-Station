@@ -277,7 +277,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, com
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut f.vertical, false, "横向");
                 ui.selectable_value(&mut f.vertical, true, "纵向");
-                ui.add(egui::DragValue::new(&mut f.gap).prefix("间距 ").range(0..=100000));
+                flow_number(ui, &mut f.gap, "间距 ");
             });
         }
         ui.horizontal(|ui| {
@@ -299,7 +299,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, com
                 for row in 0..2 {
                     ui.horizontal(|ui| {
                         for i in row * 2..row * 2 + 2 {
-                            ui.add(egui::DragValue::new(&mut f.pad[i]).prefix(["左 ", "上 ", "右 ", "下 "][i]).range(0..=100000));
+                            flow_number(ui, &mut f.pad[i], ["左 ", "上 ", "右 ", "下 "][i]);
                         }
                     });
                 }
@@ -699,3 +699,57 @@ mod tests {
 #[cfg(test)]
 #[path = "path_components_properties_tests.rs"]
 mod path_components_properties_tests;
+
+fn flow_number(ui: &mut egui::Ui, value: &mut i32, prefix: &str) -> egui::Response {
+    let response = ui.add(egui::DragValue::new(value).prefix(prefix).range(0..=100000));
+    if response.contains_pointer() && ui.is_enabled() {
+        let focused = response.has_focus();
+        let mut steps = 0.;
+        ui.input_mut(|input| {
+            input.events.retain(|event| {
+                let egui::Event::MouseWheel { delta, modifiers, unit, .. } = event else {return true};
+                if modifiers.command || modifiers.ctrl || modifiers.alt {return true}
+                let d = if delta.y != 0. {delta.y} else if modifiers.shift {delta.x} else {0.};
+                if d == 0. {return true}
+                let lines = match unit {
+                    egui::MouseWheelUnit::Point => d / 12.,
+                    egui::MouseWheelUnit::Line => d,
+                    egui::MouseWheelUnit::Page => d.signum(),
+                };
+                steps += lines * if modifiers.shift {10.} else {1.};
+                false
+            });
+            if steps != 0. || focused {
+                input.smooth_scroll_delta = egui::Vec2::ZERO;
+            }
+        });
+        if steps != 0. {
+            let key = response.id.with("wheel-fraction");
+            let n = ui.data_mut(|data| {
+                let sum = steps + data.get_temp::<f32>(key).unwrap_or_default();
+                data.insert_temp(key, sum.fract());
+                sum.trunc() as i32
+            });
+            *value = value.saturating_add(n).clamp(0, 100000);
+            ui.ctx().request_repaint();
+        }
+    }
+    response
+}
+
+#[test]
+fn station_component_flow_wheel_focused() {
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(280.,100.)).build_ui_state(|ui, state: &mut (i32,egui::Pos2)| {
+        let r = flow_number(ui,&mut state.0,"Gap ");
+        state.1 = r.rect.center();
+        r.request_focus();
+    },(94,egui::Pos2::ZERO));
+    h.run_steps(3);
+    for (delta,modifiers,want) in [(1.,egui::Modifiers::NONE,95),(-1.,egui::Modifiers::SHIFT,85)] {
+        h.hover_at(h.state().1);
+        h.event(egui::Event::MouseWheel {source:egui::MouseWheelSource::Unknown, unit:egui::MouseWheelUnit::Line,
+            delta:egui::vec2(0.,delta),phase:egui::TouchPhase::Move,modifiers});
+        h.run_steps(3);
+        assert_eq!(h.state().0,want);
+    }
+}

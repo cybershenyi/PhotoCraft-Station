@@ -174,6 +174,8 @@ pub struct LayerInfo {
     pub kind: LayerKind,
     /// Whether the layer's own eye is on: off leaves the eye cell empty.
     pub visible: bool,
+    /// A parent hides the layer. Draw a muted eye without changing the local switch.
+    pub hidden_by_parent: bool,
     /// Whether the row draws faint: hidden itself or inside a hidden group (the app decides).
     pub dimmed: bool,
     /// The label colour that fills the eye cell; `None` for none.
@@ -264,6 +266,7 @@ impl LayerInfo {
             name: name.into(),
             kind,
             visible: true,
+            hidden_by_parent: false,
             dimmed: false,
             label: None,
             custom_label: None,

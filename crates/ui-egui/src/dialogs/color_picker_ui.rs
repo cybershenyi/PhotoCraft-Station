@@ -172,10 +172,45 @@ fn converter(app: &PhotocraftApp) -> CmykConverter {
     CmykConverter::new(app.session.color().working(photocraft_doc::ColorMode::Cmyk)).ok().unwrap_or_else(|| CmykConverter::coated().clone())
 }
 
+/// Collect only editable colours. Sampling the composite would fill the palette with photo pixels.
+fn document_swatches(app: &PhotocraftApp) -> Option<craft::color_ui::ui::PickerSwatches> {
+    use craft::color_ui::ui::{PickerLibrary, PickerSwatches};
+    use photocraft_doc::{Fill, LayerContent};
+    let st = app.session.active()?;
+    let mut colors = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (_, _, layer) in st.doc.walk().iter().rev() {
+        let mut add = |color: &photocraft_color::Color| {
+            if colors.len() < 48 && seen.insert(color.to_rgba8()) {
+                let rgb = color.to_rgb();
+                colors.push((hex(rgb).into(), Srgba::from_rgb_array(rgb)));
+            }
+        };
+        match &layer.content {
+            LayerContent::Text(t) => {
+                add(&t.color);
+                for run in t.char_runs() { add(&run.style.color); }
+            }
+            LayerContent::Shape(s) => {
+                for paint in s.fill.iter().chain(s.stroke.iter().map(|stroke| &stroke.paint)) {
+                    if let Fill::Solid(c) = paint { add(c); }
+                }
+            }
+            _ => {}
+        }
+        if colors.len() >= 48 {break;}
+    }
+    let title=if crate::i18n::current().code()=="zh-hans" {"当前文档颜色"}else{"Document colors"};
+    (!colors.is_empty()).then(|| PickerSwatches::new(vec![PickerLibrary::new(title, colors)], title))
+}
+
 /// Opens `dialog` for `target` with the app's picker features, under `parent` when it has one. No screen eyedropper
 /// button: the reference application's picker has none and samples by a click on the canvas (#17017).
 fn launch(app: &mut PhotocraftApp, dialog: ColorPickerDialog, parent: Option<DialogId>, target: PickTarget) -> DialogId {
     let mut dialog = dialog.remember_placement(TOOL_COLOR_PLACEMENT).cmyk(&converter(app)).canvas_samples(true).eyedropper(false).add_to_swatches(true).instance(target.identity());
+    if let Some(colors) = document_swatches(app) {
+        dialog = dialog.swatch_view(colors);
+    }
     // In a Lab document the picker opens on `L:` (#19716) and keeps the Lab values it shows (#19720).
     if lab_document(app) {
         dialog = dialog.focus_lab_lightness().lab_values_as_shown();

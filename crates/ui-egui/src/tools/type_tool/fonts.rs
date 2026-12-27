@@ -480,7 +480,11 @@ pub(super) fn search_field(app: &mut PhotocraftApp, ui: &mut egui::Ui, compact: 
             .unwrap_or_else(|| "Regular".into());
         app.ui.tool_options.type_font = family.clone();
         app.ui.tool_options.type_style = style.clone();
-        super::defaults::apply(app, serde_json::json!({"font":family,"fontStyle":style}), None);
+        if picked_style.is_none() && super::defaults::formatting_params(app).is_some() {
+            super::defaults::apply(app, serde_json::json!({"font":family,"matchFamilyWeight":true}), None);
+        } else {
+            super::defaults::apply(app, serde_json::json!({"font":family,"fontStyle":style,"keepMissingGlyphs":true}), None);
+        }
     }
 }
 

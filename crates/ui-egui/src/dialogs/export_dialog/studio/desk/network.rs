@@ -1,6 +1,7 @@
 //! Provider adapters. Keys are never persisted with account JSON. Authenticated
 //! requests reject redirects. Image downloads use a fresh unauthenticated request.
 use super::*;
+mod tasks;
 use base64::engine::general_purpose::STANDARD;
 use std::io::Write;
 const LIMIT: u64 = 80 * 1024 * 1024;
@@ -18,6 +19,7 @@ fn error(e: ureq::Error) -> String {
         ureq::Error::StatusCode(429) => "请求过于频繁或额度不足".into(),
 
         ureq::Error::StatusCode(400|422)=>"请求参数不兼容，请确认模型是否支持当前编辑方式".into(),
+        ureq::Error::StatusCode(413)=>"上传内容过大（HTTP 413），请缩小选区或参考图".into(),
         ureq::Error::StatusCode(404)=>"未找到接口或模型，请核对根地址和模型 ID".into(),
         ureq::Error::Timeout(stage)=>format!("请求超时（{stage:?}），请检查代理和网络"),
         ureq::Error::HostNotFound=>"域名解析失败".into(),
@@ -82,7 +84,7 @@ fn proxy()->Option<ureq::Proxy>{
 fn agent() -> ureq::Agent {
     ureq::Agent::new_with_config(ureq::Agent::config_builder().proxy(proxy()).timeout_connect(Some(Duration::from_secs(20))).timeout_global(Some(Duration::from_secs(300))).max_redirects(0).build())
 }
-pub(super) fn models(base: &str, key: &str) -> Result<Vec<String>, String> {
+pub(super) fn models(base: &str, key: &str, gemini: bool) -> Result<Vec<String>, String> {
     if base==ARK_PLAN {
         // A missing model is rejected before inference. Never send user content in a probe.
         let mut response=agent().post(format!("{ARK_PLAN}/images/generations"))
@@ -99,10 +101,10 @@ pub(super) fn models(base: &str, key: &str) -> Result<Vec<String>, String> {
     }
     let base=base.trim_end_matches('/');
     let req=agent().get(format!("{base}/models"));
-    let mut response=if base==GEMINI{req.header("x-goog-api-key",key)}else{req.header("Authorization",format!("Bearer {key}"))}.call().map_err(error)?;
+    let mut response=if base==GEMINI || gemini{req.header("x-goog-api-key",key)}else{req.header("Authorization",format!("Bearer {key}"))}.call().map_err(error)?;
     let raw = response.body_mut().with_config().limit(2 * 1024 * 1024).read_to_vec().map_err(error)?;
     let json: Value = serde_json::from_slice(&raw).map_err(|_| "模型列表无法读取")?;
-    parse_model_list(base, &json)
+    parse_model_list(if gemini { GEMINI } else { base }, &json)
 }
 
 fn parse_model_list(base: &str, json: &Value) -> Result<Vec<String>, String> {
@@ -152,7 +154,7 @@ fn request_body(seat: &Seat, base: &str, prompt: &str, inputs: &[Arc<Vec<u8>>], 
                 if let Some(q)=seat.gpt_quality(){body["quality"]=json!(q);}
                 return (format!("{base}/images/edits"),body);
             }
-            GEMINI=>{
+            _ if base==GEMINI || seat.protocol==5=>{
                 let mut parts=vec![json!({"text":prompt})];
                 parts.extend(inputs.iter().map(|im|json!({"inlineData":{"mimeType":"image/png","data":STANDARD.encode(im.as_slice())}})));
                 return (format!("{base}/models/{}:generateContent",seat.model),json!({"contents":[{"role":"user","parts":parts}],"generationConfig":{"responseModalities":["TEXT","IMAGE"]}}));
@@ -179,7 +181,7 @@ fn request_body(seat: &Seat, base: &str, prompt: &str, inputs: &[Arc<Vec<u8>>], 
             _=>{}
         }
     }
-    if !describe && seat.image && base=="https://openrouter.ai/api/v1"{
+    if !describe && seat.image && (base=="https://openrouter.ai/api/v1" || seat.protocol==4){
         let mut contents=vec![json!({"type":"text","text":prompt})];
         contents.extend(pictures.into_iter().map(|s|json!({"type":"image_url","image_url":{"url":s}})));
         let modalities=if seat.model.starts_with("google/"){json!(["image","text"])}else{json!(["image"])};
@@ -261,14 +263,16 @@ fn multipart(seat: &Seat, prompt: &str, inputs: &[Arc<Vec<u8>>], guide: Option<(
     Ok((format!("multipart/form-data; boundary={boundary}"), data))
 }
 fn read_image(item: &Value, origin:&str) -> Result<Vec<u8>, String> {
-    let data = item["b64_json"].as_str().or_else(||item["image_url"]["url"].as_str()).or_else(|| item["image"].as_str()).or_else(|| item["url"].as_str()).ok_or("缺少图像")?;
+    let data = item["image_url"].as_str().or_else(||item["b64_json"].as_str()).or_else(||item["image_url"]["url"].as_str()).or_else(|| item["image"].as_str()).or_else(|| item["url"].as_str()).ok_or("缺少图像")?;
     if let Some(path) = data.strip_prefix("https://") {
         // Signed output URLs are accepted only on the providers' delivery domains.
         let host = path.split('/').next().unwrap_or_default();
-        if host.contains(['@', ':', '\\'])
-            || !(origin==HY && host.starts_with("aigc-output-image-file-") && host.ends_with(".cos.ap-guangzhou.myqcloud.com"))
+        if host.contains(['@', ':', '\\', '?', '#']) || host.is_empty()
+            || (origin.strip_prefix("https://").and_then(|s| s.split('/').next()) != Some(host)
+            && !(origin==HY && host.starts_with("aigc-output-image-file-") && host.ends_with(".cos.ap-guangzhou.myqcloud.com"))
+            && !(matches!(origin,"https://api.hiapi.sh/v1"|"https://api.hiapi.ai/v1") && (host.ends_with(".hiapi.ai") || host.ends_with(".hiapi.sh")))
             && !(origin==BFL && (host.ends_with(".bfl.ai")||host.ends_with(".bfl.delivery")))
-            && ![".aliyuncs.com", ".volces.com", ".volccdn.com", ".openai.com", ".blob.core.windows.net", ".x.ai"].iter().any(|suffix| host.ends_with(suffix))
+            && ![".aliyuncs.com", ".volces.com", ".volccdn.com", ".openai.com", ".blob.core.windows.net", ".x.ai"].iter().any(|suffix| host.ends_with(suffix)))
         {
             return Err("请将中转站配置为返回 b64_json 图像".into());
         }
@@ -328,9 +332,12 @@ fn poll_flux(v:&Value,key:&str)->Result<Value,String>{
     }
     Err("FLUX 等待超时".into())
 }
-pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>], mask: Option<&[u8]>, describe: bool, gpt_edit: Option<(bool,bool)>, studio: bool) -> Result<Reply, String> {
+pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>], mask: Option<&[u8]>, describe: bool, gpt_edit: Option<(bool,bool)>, studio: bool, state:&std::sync::atomic::AtomicU8) -> Result<Reply, String> {
     if !seat.valid() || (key.trim().is_empty() && !seat.is_local()) {
         return Err("请先配置接口和密钥".into());
+    }
+    if suspect_key(&seat.model) || (!key.trim().is_empty() && seat.model.trim()==key.trim()) {
+        return Err("模型 ID 疑似密钥，请先移除或修改".into());
     }
     if inputs.iter().map(|v| v.len()).sum::<usize>() > 48 * 1024 * 1024 {
         return Err("发送图片过大，请缩小参考范围".into());
@@ -340,14 +347,22 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
         return Err("请在接口预设中选择 Agent Plan 支持的豆包模型".into());
     }
     if matches!(base,GEMINI|BFL|HY) && describe{return Err("该官方图像接口不支持此分析操作".into());}
-    if matches!(base,GEMINI|BFL) && (seat.model.is_empty()||!seat.model.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_.".contains(&b))||seat.model.starts_with('.')){
+    if (matches!(base,GEMINI|BFL)||seat.protocol==5) && (seat.model.is_empty()||!seat.model.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_.".contains(&b))||seat.model.starts_with('.')){
         return Err("请使用官方模型 ID，不含路径前缀".into());
     }
     let mut frame = None;
     let requested;
     // Masked canvas edits keep the geometry-aware multipart path.
     let reference_json=studio && base=="https://api.openai.com/v1" && seat.model.starts_with("gpt-image") && mask.is_none() && gpt_edit.is_none();
-    let (url, mime, data) = if !reference_json && !matches!(base,"https://openrouter.ai/api/v1"|GEMINI|BFL|HY|GROK|XAI) && seat.protocol == 0 && !inputs.is_empty() && seat.image && !describe {
+    if suspect_key(&seat.model)||seat.model.trim().is_empty(){return Err("请先填写正确的模型 ID".into())}
+    let submitted = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let started = Instant::now();
+    let v:Value=if seat.tasks_api() && seat.image && !describe {
+        requested=None;
+        if !seat.visible_model(&seat.model,None){return Err("请选择图像模型".into())}
+        tasks::run(seat,key,prompt,inputs,state)?
+    }else{
+    let (url, mime, data) = if !reference_json && !matches!(base,"https://openrouter.ai/api/v1"|GEMINI|BFL|HY|GROK|XAI) && matches!(seat.protocol,0|6) && !inputs.is_empty() && seat.image && !describe {
         let mut prepared = inputs.to_vec();
         let mut instructions = prompt.to_owned();
         let mut size = None;
@@ -379,9 +394,7 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
         (url, "application/json".to_owned(), v.to_string().into_bytes())
     };
     let request = agent().post(url).header("Content-Type", mime);
-    let request = if base==GEMINI{request.header("x-goog-api-key",key.trim())}else if base==BFL{request.header("x-key",key.trim())}else if key.trim().is_empty() { request } else { request.header("Authorization", format!("Bearer {}", key.trim())) };
-    let submitted = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    let started = Instant::now();
+    let request = if base==GEMINI || seat.protocol==5{request.header("x-goog-api-key",key.trim())}else if base==BFL{request.header("x-key",key.trim())}else if key.trim().is_empty() { request } else { request.header("Authorization", format!("Bearer {}", key.trim())) };
     let mut response = request.config().http_status_as_error(false).build().send(data.as_slice()).map_err(error)?;
     drop(data);
     let status = response.status().as_u16();
@@ -402,7 +415,8 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
         return Err("请使用最终服务地址，未跟随重定向".into());
     }
     let data = response.body_mut().with_config().limit(LIMIT).read_to_vec().map_err(error)?;
-    let v: Value = serde_json::from_slice(&data).map_err(|_| "回复格式错误")?;
+    serde_json::from_slice(&data).map_err(|_| "回复格式错误")?
+    };
     let tokens = receipt::Tokens::read(&v);
     let usage = tokens.total;
     if describe || !seat.image {
@@ -410,12 +424,12 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
         return Ok(Reply { images: vec![], text, usage, dimensions: None, cost: None });
     }
     let normalized=match base {
-        GEMINI=>Some(gemini_images(&v)),
+        _ if base==GEMINI || seat.protocol==5=>Some(gemini_images(&v)),
         HY=>Some(vec![json!({"url":v.pointer("/choices/0/delta/image/url").ok_or("混元未返回最终图片")?})]),
         BFL=>Some(vec![poll_flux(&v,key)?]),
         _=>None,
     };
-    let items = normalized.as_ref().or_else(||v["data"].as_array()).or_else(||v["choices"][0]["message"]["images"].as_array()).or_else(|| v["output"]["choices"][0]["message"]["content"].as_array()).ok_or("服务未返回图像")?;
+    let items = normalized.as_ref().or_else(||v["data"].as_array()).or_else(||v["choices"][0]["message"]["images"].as_array()).or_else(||v["choices"][0]["message"]["content"].as_array()).or_else(|| v["output"]["choices"][0]["message"]["content"].as_array()).ok_or("服务未返回图像")?;
     let mut images = Vec::new();
     let mut sizes = Vec::new();
     let mut returned_bytes = Vec::new();

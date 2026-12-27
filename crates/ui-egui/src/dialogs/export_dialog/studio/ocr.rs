@@ -1,12 +1,80 @@
 //! Offline recognition of a snapshot. Never insert a result into a different revision.
 use super::*;
+mod hsb;
+mod library;
 use std::{
     io::Write,
     process::{Command, Stdio},
     sync::mpsc::{Receiver, TryRecvError, channel},
 };
-#[derive(serde::Deserialize)]
+fn ios_runs(text: &str, weight: u16, display: bool, wide_date: bool) -> Vec<Value> {
+    let mut runs = Vec::new();
+    let mut last = None;
+    let mut end = 0;
+    for c in text.chars() {
+        let date_separator = wide_date && c == '-' && matches!(end, 4 | 7);
+        let western = !date_separator && (c.is_ascii() || matches!(c, 'À'..='ɏ' | '–' | '—' | '−' | '¥'));
+        if last != Some(western) {
+            let family = if western { western_family(display) } else { "PingFang SC" };
+            runs.push(json!({"start":end, "font":family, "weight":weight}));
+            last = Some(western);
+        }
+        end += 1;
+        if let Some(run) = runs.last_mut() {run["end"] = json!(end);}
+    }
+    runs
+}
+
+fn western_family(display: bool) -> &'static str {
+    if display { "SF Pro Display" } else { "SF Pro Text" }
+}
+
+fn ios_screenshot(w:u32,h:u32, lines:&[Line]) -> bool {
+    // Full-size phone captures, or a consistent set of matched system faces.
+    let phone = matches!((w.min(h),w.max(h)), (640,1136)|(750,1334)|(828,1792)|(1125,2436)
+        |(1242,2208)|(1242,2688)|(1080,2340)|(1170,2532)|(1179,2556)|(1284,2778)
+        |(1290,2796)|(1206,2622)|(1320,2868)|(1260,2736));
+    let sf = lines.iter().filter_map(|l|l.style.as_ref()).filter(|m|m.font.starts_with("SF Pro")
+        && (m.source.contains("样本命中") || m.source.contains("版式推测"))).count();
+    sf >= 2 || (phone && (sf>0 || lines.iter().any(|l| {
+        let t=l.text.replace('：',":");
+        l.y<0.09 && t.chars().take(3).any(|c|c==':') && t.chars().filter(char::is_ascii_digit).count()>=3
+    })))
+}
+
+fn ios_available(display:bool) -> bool {
+    let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+    engine.fonts.has_family("PingFang SC") && engine.fonts.has_family(western_family(display))
+}
+
+fn ios_controls(ui:&mut egui::Ui,m:&mut Match)->bool {
+    let mut changed=false;
+    let available = [ios_available(false),ios_available(true)];
+    if !available[m.ios_display as usize] { m.ios_display = available[1]; }
+    ui.horizontal(|ui| {
+        changed |= ui.add_enabled(available[0] || available[1],egui::Checkbox::new(&mut m.ios_mixed,"iOS 混排")).changed();
+        ui.vertical(|ui| {
+            for display in [false,true] {
+                let family = western_family(display);
+                let enabled = available[display as usize];
+                let label = if enabled {format!("苹方 + {family}")} else {format!("苹方 + {family}（缺字体）")};
+                if ui.add_enabled(enabled, egui::RadioButton::new(m.ios_display==display,label)).clicked() {
+                    m.ios_display=display;
+                    m.ios_mixed=true;
+                    changed=true;
+                }
+            }
+        });
+    });
+    changed
+}
+
+#[derive(Clone,serde::Deserialize)]
 struct Match {
+    #[serde(default)] wide_date: bool,
+    #[serde(default)] ios_mixed: bool,
+    #[serde(default)] ios_display: bool,
+    #[serde(default)] align: String,
     font: String,
     #[serde(default)] source: String,
     weight: u16,
@@ -37,6 +105,11 @@ struct Line {
 pub(super) struct Ocr {
     pending: Option<Receiver<Result<Vec<Line>, String>>>,
     target: (u64, u64),
+    popup_at: Option<egui::Pos2>,
+    popup_rect: Option<egui::Rect>,
+    import_notice: String,
+    source_doc: Option<std::sync::Arc<Document>>,
+    checked_rev: Option<u64>,
     area: Option<photocraft_geom::Rect>,
     scheduled: Option<(u64, u64, std::time::Instant)>,
     live: std::sync::Arc<()>,
@@ -88,6 +161,7 @@ fn suggest_lines(positions:Vec<Line>)->Result<String,String>{
 fn run_vision(bytes: Vec<u8>, need_style: bool, original: Option<&Path>,crop:Option<(DocRect,DocRect)>) -> Result<Vec<Line>, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("recognize");
     let mut command = Command::new(exe);
+    command.env("PCS_OCR_FIELDS",library::path());
     command.env_remove("PCS_OCR_ORIGINAL").env_remove("PCS_OCR_GEOMETRY");
     if let Some((a,c))=crop{command.env("PCS_OCR_GEOMETRY",format!("{},{},{},{}",a.x0,a.y0,c.width(),c.height()));}
     if let Some(path) = original { command.env("PCS_OCR_ORIGINAL", path); }
@@ -141,6 +215,43 @@ fn begin_quick(app: &mut PhotocraftApp) -> Result<(), String> {
     Ok(())
 }
 
+// Only the base artwork participates in OCR. Generated layers may be hidden,
+// deleted, undone or replaced without invalidating unrelated fields.
+fn base_document(doc: &Document) -> Document {
+    let mut base = doc.clone();
+    base.layers.retain(|l| !((l.is_group() && matches!(l.name.as_str(), QUICK_GROUP | PREVIOUS_GROUP))
+        || (l.name == COVER && matches!(l.content, LayerContent::Raster(_)))));
+    base
+}
+
+fn sync_written_state(app: &mut PhotocraftApp) {
+    let (Some(job), Some(st)) = (&mut app.delivery.quick_edit, app.session.active()) else { return };
+    if job.target.0 != st.doc.id.0 || job.checked_rev == Some(st.revision) || job.pending.is_some() { return; }
+    job.checked_rev = Some(st.revision);
+    if job.target.1 != st.revision {
+        job.preview = None;
+        if job.area != pixels::bounds(&st.doc).ok()
+            || !job.source_doc.as_deref().is_some_and(|base| *base == base_document(&st.doc)) { return; }
+        job.target.1 = st.revision;
+    }
+    let origins = &app.delivery.quick_origins;
+    let before = job.written.len();
+    job.written.clear();
+    for group in st.doc.layers.iter().filter(|l| matches!(l.name.as_str(), QUICK_GROUP | PREVIOUS_GROUP)) {
+        for layer in group.children().unwrap_or_default() {
+            let LayerContent::Text(t) = &layer.content else {continue};
+            let Some(rect) = origins.get(&(st.doc.id.0,layer.id)) else {continue};
+            if let Some(i) = job.lines.iter().position(|l| field_bounds(l,&st.doc)==*rect) {
+                let bounds = layer.surface().map_or(*rect, |s|rect.union(&s.content_bounds()));
+                job.written.insert(i,(layer.id,bounds,t.text.clone()));
+            }
+        }
+    }
+    if before > job.written.len() {
+        job.status = format!("识别到 {} 行", job.lines.len());
+    }
+}
+
 fn matches_source(app: &PhotocraftApp) -> bool {
     let (Some(job), Some(st)) = (&app.delivery.quick_edit, app.session.active()) else { return false };
     job.target == (st.doc.id.0, st.revision) && job.area == pixels::bounds(&st.doc).ok()
@@ -182,6 +293,7 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         return;
     }
 
+    sync_written_state(app);
     let current = matches_source(app);
     let Some(job) = &mut app.delivery.quick_edit else { return };
     let mut done = false;
@@ -203,6 +315,12 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
         }
         retry = ui.button("重新识别").clicked();
+        if ui.button("导入训练库").clicked() && let Some(result)=library::choose() {
+            job.import_notice=match result {
+                Ok(info)=>format!("已导入 {} 个样本、{} 个字段，重新识别后生效",info["profiles"],info["fields"]),
+                Err(e)=>format!("导入失败 · {e}"),
+            };
+        }
         done = ui.button("完成").clicked();
     });
     if done {
@@ -215,6 +333,7 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
         return;
     }
+    if !job.import_notice.is_empty() {ui.label(&job.import_notice);}
     if !current {
         ui.label("文档或选区已变化，以下为上次识别结果。重新识别后可编辑。");
     }
@@ -227,10 +346,24 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if job.editing.is_none() && !job.status.is_empty() { ui.label(&job.status); }
     egui::ScrollArea::vertical().id_salt("words-lines").max_height((ui.ctx().content_rect().height() - 113.).max(48.)).show(ui, |ui| {
         for (i, line) in job.lines.iter().enumerate() {
-            let mark = if job.written.contains_key(&i) { "✓ " } else { "" };
-            let text = job.written.get(&i).map_or(line.text.as_str(), |entry| entry.2.as_str());
-            let response = ui.add_sized([ui.available_width(), 20.],
-                egui::Button::selectable(job.editing == Some(i), format!("{:02}   {mark}{}",i+1,text)).truncate());
+            let written = job.written.get(&i);
+            let text = written.map_or(line.text.as_str(), |entry| entry.2.as_str());
+            let selected = job.editing == Some(i);
+            let response = ui.add_sized([ui.available_width(), 22.], egui::Button::selectable(selected, ""));
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{:02}   {text}", i+1)));
+            let rect = response.rect.shrink2(egui::vec2(8.,0.));
+            let fg = ui.style().interact_selectable(&response,selected).fg_stroke.color;
+            let accent = if selected { fg } else { ui.visuals().hyperlink_color };
+            let ink = if written.is_some() { accent } else { fg };
+            let num = if selected || written.is_some() { ink } else { ui.visuals().weak_text_color() };
+            ui.painter().text(rect.left_center(),egui::Align2::LEFT_CENTER,format!("{:02}",i+1),egui::FontId::monospace(10.5),num);
+            let mut body = rect;
+            body.min.x += 36.;
+            body.max.x -= 19.;
+            ui.painter().with_clip_rect(body.intersect(ui.clip_rect())).text(body.left_center(),egui::Align2::LEFT_CENTER,text,egui::FontId::proportional(13.),ink);
+            if written.is_some() {
+                ui.painter().text(rect.right_center(),egui::Align2::RIGHT_CENTER,"✓",egui::FontId::proportional(13.),accent);
+            }
             if current && response.clicked() && job.editing != Some(i) { pick = Some(i); }
         }
     });
@@ -245,9 +378,9 @@ fn scan_mode(app: &PhotocraftApp, need_style: bool) -> Result<Ocr, String> {
     let area = pixels::bounds(&st.doc)?;
     let canvas = st.doc.bounds();
     let original = if need_style { st.path.clone() } else { None };
-    let doc = st.doc.clone();
+    let doc = if need_style { std::sync::Arc::new(base_document(&st.doc)) } else { st.doc.clone() };
     let (tx, rx) = channel();
-    let scan = Ocr { mode: 1, area: Some(area), pending: Some(rx), target: (st.doc.id.0, st.revision), ..Default::default() };
+    let scan = Ocr { source_doc: need_style.then(||doc.clone()), mode: 1, area: Some(area), pending: Some(rx), target: (st.doc.id.0, st.revision), ..Default::default() };
     let alive = std::sync::Arc::downgrade(&scan.live);
     std::thread::spawn(move || {
         // Limit concurrent Vision jobs while switching documents.
@@ -260,7 +393,7 @@ fn scan_mode(app: &PhotocraftApp, need_style: bool) -> Result<Ocr, String> {
         }).map(|mut lines| {
             for line in &mut lines {
                 if need_style && line.style.is_none(){
-                    line.style=Some(Match{scale:None,font:"PingFang SC".into(),weight:400,source:"需核对".into(),rgb:[0;3],
+                    line.style=Some(Match{wide_date:false,ios_display:false,ios_mixed:false,align:"left".into(),scale:None,font:"PingFang SC".into(),weight:400,source:"需核对".into(),rgb:[0;3],
                         px:line.height*area.height() as f32,x:line.x*area.width() as f32,baseline:line.y*area.height() as f32});
                 }
                 if let Some(fit) = &mut line.style {
@@ -272,16 +405,19 @@ fn scan_mode(app: &PhotocraftApp, need_style: bool) -> Result<Ocr, String> {
                 line.width *= area.width() as f32 / canvas.width() as f32;
                 line.height *= area.height() as f32 / canvas.height() as f32;
             }
-            if need_style {
-                let used:Vec<_>=doc.layers.iter().filter(|g|g.name==QUICK_GROUP || g.name==PREVIOUS_GROUP)
-                    .filter_map(|g|g.children()).flatten().filter_map(|l|l.surface()).map(|p|p.content_bounds()).collect();
-                lines.retain(|line|{
-                    let b=field_bounds(line,&doc);
-                    !used.iter().any(|r|{
-                        let overlap=b.intersect(r);
-                        !overlap.is_empty() && overlap.height()*2>=b.height() && overlap.width()*2>=b.width().min(r.width())
-                    })
-                });
+            let ios=ios_screenshot(canvas.width(),canvas.height(),&lines);
+            if need_style && (ios || lines.iter().any(|l|l.style.as_ref().is_some_and(|m|m.wide_date))) && ios_available(false) {
+                for l in &mut lines {
+                    let Some(m)=l.style.as_mut() else {continue};
+                    if !ios && !m.wide_date {continue;}
+                    m.ios_display=m.wide_date && ios_available(true);
+                    m.ios_mixed = !m.font.starts_with("WeChat Sans") && !m.font.contains("Num_Alipay");
+                    if m.ios_mixed {
+                        m.font=if l.text.is_ascii() {western_family(m.ios_display)} else {"PingFang SC"}.into();
+                        m.source="iOS 混排".into();
+                        m.scale=None;
+                    }
+                }
             }
             lines
         });
@@ -472,8 +608,13 @@ impl Ocr {
             let line = &self.lines[i];
             if let Some(m) = &line.style {
                 let [r, g, b] = m.rgb;
-                return json!({"text":line.text,"font":m.font,"color":format!("#{r:02x}{g:02x}{b:02x}"),"x":m.x,"y":m.baseline,
-                    "weight":m.weight,"align":"left","horizontalScale":m.scale.unwrap_or(100.).clamp(80.,125.),"verticalScale":100.0,"size":(m.px*72./doc.resolution_dpi).clamp(0.1,1296.)});
+                let (align,x) = match m.align.as_str() {
+                    "center" => ("center", (line.x + line.width*0.5)*doc.size.width as f32),
+                    "right" => ("right", (line.x + line.width)*doc.size.width as f32),
+                    _ => ("left",m.x),
+                };
+                return json!({"text":line.text,"font":m.font,"color":format!("#{r:02x}{g:02x}{b:02x}"),"x":x,"y":m.baseline,
+                    "weight":m.weight,"align":align,"horizontalScale":m.scale.unwrap_or(100.).clamp(80.,125.),"verticalScale":100.0,"size":(m.px*72./doc.resolution_dpi).clamp(0.1,1296.)});
             }
                 json!({"text":line.text,"horizontalScale":100.0,"verticalScale":100.0,"x":line.x*doc.size.width as f32,"y":line.y*doc.size.height as f32,"size":(line.height*doc.size.height as f32*72./doc.resolution_dpi).clamp(1.,1000.)})
     }
@@ -579,6 +720,10 @@ impl Ocr {
         out.write_region(original,&data);
         let mut params=self.params(i,&doc);
         params["text"]=json!(&self.draft);
+        if let Some(m) = self.lines[i].style.as_ref().filter(|m| m.ios_mixed) {
+            params["runs"] = json!(ios_runs(&self.draft, m.weight, m.ios_display, m.wide_date));
+            params["horizontalScale"] = json!(100.);
+        }
         let mut t=photocraft_engine::type_cmds::new_text_layer(&app.session,&params,"type.create").map_err(|e|e.to_string())?;
         t.antialias=photocraft_doc::text::AntiAlias::Smooth;
         photocraft_engine::type_cmds::refresh(&doc,&mut t);
@@ -617,7 +762,9 @@ impl Ocr {
             Ok(())
         }).map_err(|e|e.to_string())?;
         self.written.insert(i,(text,region,self.draft.clone()));
-        if let Some(st)=app.session.active(){self.accept_revision(st.doc.id.0,st.revision);self.area=pixels::bounds(&st.doc).ok();}
+        if let Some(st)=app.session.active(){self.accept_revision(st.doc.id.0,st.revision);self.checked_rev=Some(st.revision);
+            app.delivery.quick_origins.insert((st.doc.id.0,text),field_bounds(&self.lines[i],&st.doc));
+            self.area=pixels::bounds(&st.doc).ok();}
         self.editing=None;
         Ok(())
     }
@@ -625,6 +772,7 @@ impl Ocr {
 
 pub(crate) fn overlay(app:&mut PhotocraftApp,ui:&mut egui::Ui){
     if !app.delivery.words_open || !app.delivery.quick_active || app.dialog_open()||app.ui.text_edit.is_some(){return}
+    sync_written_state(app);
     let (Some(view),Some(canvas),Some(st))=(crate::canvas::active_view(app),app.drop_canvas_rect,app.session.active()) else{return};
     let Some(mut scan)=app.delivery.quick_edit.take() else{return};
     let ctx=ui.ctx().clone();
@@ -666,7 +814,7 @@ pub(crate) fn overlay(app:&mut PhotocraftApp,ui:&mut egui::Ui){
                     return;
                 }
                 let active=response.hovered()||selected;
-                let color=if active{ui.visuals().hyperlink_color}else if scan.written.contains_key(&i){egui::Color32::from_rgb(28,180,134)}else if line.confidence<0.4{ui.visuals().warn_fg_color}else{egui::Color32::from_rgb(40,154,240)};
+                let color=if active{ui.visuals().hyperlink_color}else if scan.written.contains_key(&i){ui.visuals().hyperlink_color}else if line.confidence<0.4{ui.visuals().warn_fg_color}else{egui::Color32::from_rgb(40,154,240)};
                 if active{ui.painter().rect_filled(r,2.,color.gamma_multiply(0.12));}
                 ui.painter().rect_stroke(r,2.,egui::Stroke::new(if active{2.}else{1.},color),egui::StrokeKind::Inside);
                 response.widget_info(||egui::WidgetInfo::labeled(egui::Role::Button,true,&line.text));
@@ -699,7 +847,9 @@ pub(crate) fn overlay(app:&mut PhotocraftApp,ui:&mut egui::Ui){
         let y=if x<rect.right() && x+width>rect.left(){if rect.bottom()+210.<canvas.bottom(){rect.bottom()+12.}else{rect.top()-209.}}else{rect.center().y-52.};
         let pos=if scan.segment.is_some(){egui::pos2(rect.center().x-width/2.,if rect.bottom()+185.<canvas.bottom(){rect.bottom()+7.}else{rect.top()-181.})}else{egui::pos2(x.max(canvas.left()),y.min(canvas.bottom()-205.).max(canvas.top()+60.))};
         let (doc_w, doc_h) = (doc.size.width as f32, doc.size.height as f32);
-        let panel = egui::Area::new(egui::Id::unique("words-edit")).order(egui::Order::Foreground).fixed_pos(pos).movable(false).show(&ctx,|ui|{
+        let mut editor = egui::Area::new(egui::Id::unique(("words-edit",doc.id.0,i))).order(egui::Order::Foreground).default_pos(pos).movable(true).constrain_to(canvas);
+        if let Some(at)=scan.popup_at.take(){editor=editor.current_pos(at);}
+        let panel=editor.show(&ctx,|ui|{
             egui::Frame::popup(ui.style()).inner_margin(10.).show(ui,|ui|{
                 ui.set_width(width);
                 let segmented = scan.segment.is_some();
@@ -709,7 +859,7 @@ pub(crate) fn overlay(app:&mut PhotocraftApp,ui:&mut egui::Ui){
                     if action.full {scan.segment=None;scan.focus=true;scan.searching=false;changed=true;}
                 } else {
                 ui.horizontal(|ui|{
-                    ui.strong("原位快改");
+                    ui.strong("原位快改").on_hover_text("拖动标题移动窗口");
                     if scan.lines[i].confidence<0.4{ui.colored_label(ui.visuals().warn_fg_color,"请核对识别结果");}
                 });
                 let id=ui.make_persistent_id(("quick-input",i));
@@ -730,7 +880,7 @@ pub(crate) fn overlay(app:&mut PhotocraftApp,ui:&mut egui::Ui){
                 if scan.lines[i].style.is_none() {
                     let line=&scan.lines[i];
                     let (x,baseline,px)=(line.x*doc_w,line.y*doc_h,line.height*doc_h);
-                    scan.lines[i].style=Some(Match{font:String::new(),source:"默认".into(),weight:400,rgb:[0;3],px,scale:None,x,baseline});
+                    scan.lines[i].style=Some(Match{wide_date:false,ios_display:false,ios_mixed:false,align:"left".into(),font:String::new(),source:"默认".into(),weight:400,rgb:[0;3],px,scale:None,x,baseline});
                 }
                 if let Some(m)=&mut scan.lines[i].style{
                     ui.weak(format!("{}  ·  字重 {}",m.source,m.weight));
@@ -744,7 +894,7 @@ pub(crate) fn overlay(app:&mut PhotocraftApp,ui:&mut egui::Ui){
                         });
                     }
                     ui.horizontal(|ui|{
-                        changed|=ui.color_edit_button_srgb(&mut m.rgb).changed();
+                        changed|=hsb::button(ui,&mut m.rgb);
                         let search=ui.add(egui::TextEdit::singleline(&mut scan.font_query).desired_width((width-148.).max(60.)));
                         if search.clicked()||search.changed(){scan.searching=true;scan.choice=0;}
                         if search.gained_focus(){
@@ -758,21 +908,32 @@ pub(crate) fn overlay(app:&mut PhotocraftApp,ui:&mut egui::Ui){
                         if ui.small_button("⌄").clicked(){scan.searching=!scan.searching;scan.font_query=m.font.clone();scan.choice=0;}
                         changed|=ui.add(egui::DragValue::new(&mut m.px).range(1.0..=1200.).suffix(" px")).changed();
                     });
+                    if ios_controls(ui,m) {
+                        changed=true;
+                        if m.ios_mixed {
+                            m.font=if scan.draft.is_ascii() {western_family(m.ios_display)} else {"PingFang SC"}.into();
+                            scan.font_query=m.font.clone();
+                        }
+                    }
                     if scan.searching{
                         let fonts=crate::type_tool::families();
                         let query=scan.font_query.to_lowercase().replace(' ',"");
                         let all=scan.font_query==m.font;
                         use crate::type_tool::fonts::{rank,display_family};
                         let mut matches:Vec<_>=fonts.iter().filter(|f|all||rank(f,&query)<3).collect();
-                        if !all {matches.sort_by_cached_key(|f|rank(f,&query));}
+                        let recents=&app.ui.recent_fonts;
+                        matches.sort_by_cached_key(|f| (recents.iter().position(|n| n==*f).unwrap_or(usize::MAX),if all {0} else {rank(f,&query)}));
+                        let n_recent=matches.iter().take_while(|f|recents.contains(**f)).count();
                         scan.choice=scan.choice.min(matches.len().saturating_sub(1));
                         egui::ScrollArea::vertical().max_height(128.).show(ui,|ui|{
                             if matches.is_empty(){ui.weak("没有匹配的本机字体，保留当前字体");}
                             for (n,font) in matches.into_iter().enumerate(){
+                                if n_recent>0 && n==0 {ui.weak("最近使用");}
+                                if n_recent>0 && n==n_recent {ui.separator();}
                                 let item=ui.selectable_label(n==scan.choice,display_family(font,false));
                                 if n==scan.choice&&nav{item.scroll_to_me(None);}
                                 if item.clicked()||choose&&n==scan.choice {
-                                    crate::type_tool::fonts::recent(app,font);m.scale=None;m.font=font.clone();scan.font_query=font.clone();scan.searching=false;changed=true;
+                                    crate::type_tool::fonts::recent(app,font);m.ios_mixed=false;m.scale=None;m.font=font.clone();scan.font_query=font.clone();scan.searching=false;changed=true;
                                     m.source="手动选择".into();break;
                                 }
                             }
@@ -784,6 +945,14 @@ pub(crate) fn overlay(app:&mut PhotocraftApp,ui:&mut egui::Ui){
                     return;
                 }
                 ui.horizontal(|ui|{
+                    if let Some(m)=&mut scan.lines[i].style {
+                        for (key,label) in [("left","左对齐"),("center","居中"),("right","右对齐")] {
+                            if ui.selectable_label(m.align==key,label).clicked() {
+                                m.align=key.into();
+                                changed=true;
+                            }
+                        }
+                    }
                     original=ui.button("按住看原图").is_pointer_button_down_on();
                 });
                 if scan.preview.as_ref().is_some_and(|v|v.warning){ui.colored_label(ui.visuals().warn_fg_color,"背景复杂，请检查修复效果");}
@@ -794,6 +963,7 @@ pub(crate) fn overlay(app:&mut PhotocraftApp,ui:&mut egui::Ui){
                 });
             });
         }).response.rect;
+        scan.popup_rect=Some(panel);
         if changed{scan.preview=None;scan.status.clear();}
         if !cancel && !close && !scan.draft.trim().is_empty(){
             if scan.preview.is_none()&&scan.status.is_empty(){
@@ -840,29 +1010,71 @@ fn local_repair_preserves_paper(){
 
 // Called through the existing authenticated GUI bridge (MCP control_call).
 pub(crate) fn control(app:&mut PhotocraftApp,ctx:&egui::Context,method:&str,p:&Value)->Result<Value,String>{
+    if method=="studio.quick.import" {
+        if p["confirm"]!=true {return Err("请确认导入训练库".into())}
+        return library::import(&p["library"],&library::path());
+    }
     if method=="studio.quick.start"{
         begin_quick(app)?;
         ctx.request_repaint();
         return Ok(json!({"pending":true}))
     }
     if !app.delivery.quick_active { return Err("请先切换到原位快改".into()); }
+    sync_written_state(app);
     let mut job=app.delivery.quick_edit.take().ok_or("请先启动原位快改")?;
     let result=(||{
         let st=app.session.active().ok_or("请先打开文档")?;
         if (st.doc.id.0,st.revision)!=job.target||pixels::bounds(&st.doc).ok()!=job.area{return Err("文档或选区已变化，请重新识别".into());}
+        if method=="studio.quick.window"{
+            if let Some(h)=p["height"].as_f64(){
+                let size=app.delivery.words_size.get_or_insert(egui::vec2(414.,600.));
+                size.y=(h as f32).clamp(200.,ctx.content_rect().height().max(200.));
+            }
+            if let Some(pos)=p["position"].as_array(){
+                let coords=|k:usize|pos.get(k).and_then(Value::as_f64).filter(|n|n.abs()<100000.).map(|n|n as f32).ok_or("位置需为 [x,y]");
+                job.popup_at=Some(egui::pos2(coords(0)?,coords(1)?));
+            }
+            return Ok(json!({"updated":true}));
+        }
         if method=="studio.quick.state"{
             let fields=job.lines.iter().enumerate().map(|(i,l)|{
                 let r=field_bounds(l,&st.doc);
-                json!({"index":i,"original":l.text,"bounds":[r.x0,r.y0,r.x1,r.y1],"written":job.written.get(&i).map(|v|&v.2),"font":l.style.as_ref().map(|m|&m.font),"source":l.style.as_ref().map(|m|&m.source),"review":l.confidence<0.4})
+                json!({"index":i,"original":l.text,"iosVariant":if l.style.as_ref().is_some_and(|m|m.ios_display){"display"}else{"text"},"iosMixed":l.style.as_ref().is_some_and(|m|m.ios_mixed),"align":l.style.as_ref().map(|m|&m.align),"hsb":l.style.as_ref().map(|m|hsb::components(m.rgb)),"px":l.style.as_ref().map(|m|m.px),"layer":job.written.get(&i).map(|v|v.0.0),"bounds":[r.x0,r.y0,r.x1,r.y1],"written":job.written.get(&i).map(|v|&v.2),"font":l.style.as_ref().map(|m|&m.font),"source":l.style.as_ref().map(|m|&m.source),"review":l.confidence<0.4})
             }).collect::<Vec<_>>();
             return Ok(json!({"doc":job.target.0,"revision":job.target.1,"pending":job.pending.is_some(),"fields":fields,
-                "editing":job.editing,"draft":job.editing.map(|_|&job.draft),"preview":job.preview.is_some(),"status":job.status}));
+                "recentFonts":app.ui.recent_fonts,"position":job.popup_rect.map(|r|[r.left(),r.top()]),"height":app.delivery.words_size.map(|s|s.y),"editing":job.editing,"draft":job.editing.map(|_|&job.draft),"preview":job.preview.is_some(),"status":job.status}));
         }
         if job.pending.is_some()||app.dialog_open()||app.ui.text_edit.is_some(){return Err("当前无法编辑".into());}
         let i=p["index"].as_u64().and_then(|v|usize::try_from(v).ok()).filter(|&i|i<job.lines.len()).ok_or("请选择有效字段")?;
         if p["doc"]!=job.target.0 || p["revision"]!=job.target.1{return Err("请核对文档和修订号".into());}
+        if method=="studio.quick.select"{
+            job.select(i);
+            return Ok(json!({"index":i,"draft":job.draft}));
+        }
         let text=p["text"].as_str().filter(|s|!s.trim().is_empty()&&s.chars().count()<=500&&!s.chars().any(char::is_control)).ok_or("请输入单行文字")?;
         if method=="studio.quick.preview"{
+            let mut style=job.lines[i].style.clone().ok_or("未识别样式")?;
+            if let Some(v)=p.get("align"){
+                style.align=v.as_str().filter(|s|matches!(*s,"left"|"center"|"right")).ok_or("对齐方式无效")?.to_owned();
+            }
+            if let Some(v)=p.get("hsb"){style.rgb=hsb::parse(v)?;}
+            if let Some(v)=p.get("font"){
+                style.font=v.as_str().filter(|s|crate::type_tool::families().iter().any(|f|f==s)).ok_or("本机缺少该字体")?.to_owned();
+                style.ios_mixed=false;
+                style.scale=None;
+                crate::type_tool::fonts::recent(app,&style.font);
+            }
+            if let Some(v)=p.get("iosVariant"){
+                style.ios_display=match v.as_str(){Some("text")=>false,Some("display")=>true,_=>return Err("请选择 text 或 display".into())};
+                style.ios_mixed=true;
+            }
+            if let Some(v)=p.get("iosMixed"){
+                style.ios_mixed=v.as_bool().ok_or("iosMixed 需要布尔值")?;
+            }
+            if style.ios_mixed && !ios_available(style.ios_display){return Err(format!("需安装苹方和 {}",western_family(style.ios_display)))}
+            if style.ios_mixed {style.font=if text.is_ascii(){western_family(style.ios_display)}else{"PingFang SC"}.into();}
+            if let Some(v)=p.get("px"){style.px=v.as_f64().filter(|n|(1.0..=1200.0).contains(n)).ok_or("字号无效")? as f32;}
+            job.lines[i].style=Some(style);
             job.select(i);job.draft=text.to_owned();
             let preview=job.prepare(app,ctx,i)?;
             let warning=preview.warning;
@@ -917,4 +1129,147 @@ fn words_modes_keep_draft_until_closed() {
     }
     super::set_special(h.state_mut(), "studioWords", false);
     assert!(!h.state().delivery.words_open && h.state().delivery.quick_edit.is_none());
+}
+
+#[test]
+fn quick_continuous_write_and_controls() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new",json!({"width":400,"height":240})).unwrap();
+    let ctx=app.ctx().clone();
+    let st=app.session.active().unwrap();
+    let bg=st.doc.layers[0].id;
+    let id=st.doc.id.0;
+    let lines:Vec<Line>=serde_json::from_value(json!([
+        {"text":"First","confidence":1.0,"x":0.25,"y":0.3,"width":0.5,"height":0.1,
+        "style":{"font":"Inter","align":"center","weight":400,"rgb":[5,6,7],"x":100,"baseline":72,"px":20}},
+        {"text":"Second","confidence":1.0,"x":0.25,"y":0.6,"width":0.5,"height":0.1,
+        "style":{"font":"Inter","align":"left","weight":400,"rgb":[5,6,7],"x":100,"baseline":144,"px":20}}
+    ])).unwrap();
+    let job=Ocr{source_doc:Some(st.doc.clone()),target:(id,st.revision),area:Some(st.doc.bounds()),lines,..Default::default()};
+    assert_eq!(job.params(0,&st.doc)["x"],200.);
+    app.delivery.quick_edit=Some(job);
+    app.delivery.quick_active=true;
+    app.delivery.words_open=true;
+    for (i,align,anchor) in [(0,"center",200.),(1,"right",300.),(0,"left",100.)] {
+        let state=control(&mut app,&ctx,"studio.quick.state",&json!({})).unwrap();
+        let mut p=json!({"doc":id,"revision":state["revision"],"index":i,"text":format!("Title {i}"),"align":align,"hsb":[210,80,100]});
+        control(&mut app,&ctx,"studio.quick.select",&p).unwrap();
+        control(&mut app,&ctx,"studio.quick.preview",&p).unwrap();
+        assert!(control(&mut app,&ctx,"studio.quick.commit",&p).is_err());
+        p["confirm"]=json!(true);
+        control(&mut app,&ctx,"studio.quick.commit",&p).unwrap();
+        let layer=app.delivery.quick_edit.as_ref().unwrap().written[&i].0;
+        let LayerContent::Text(t)=&app.session.active().unwrap().doc.layer(layer).unwrap().content else {panic!()};
+        assert_eq!(t.transform.m[4],anchor);
+        app.session.select_layer(bg).unwrap();
+        sync_written_state(&mut app);
+        assert!(matches_source(&app));
+    }
+    assert!(hsb::parse(&json!([361,20,10])).is_err());
+    assert_eq!(hsb::parse(&json!([120,100,100])).unwrap(),[0,255,0]);
+    assert!(app.session.undo());
+    sync_written_state(&mut app);
+    assert!(matches_source(&app));
+    let deleted = app.delivery.quick_edit.as_ref().unwrap().written[&0].0;
+    app.session.select_layer(deleted).unwrap();
+    app.run("layer.delete",json!({})).unwrap();
+    sync_written_state(&mut app);
+    assert!(matches_source(&app));
+    let written = &app.delivery.quick_edit.as_ref().unwrap().written;
+    assert!(!written.contains_key(&0) && written.contains_key(&1));
+    for i in [0,1] {
+        let state=control(&mut app,&ctx,"studio.quick.state",&json!({})).unwrap();
+        let p=json!({"doc":id,"revision":state["revision"],"index":i,"text":"Chapter","confirm":true});
+        control(&mut app,&ctx,"studio.quick.preview",&p).unwrap();
+        control(&mut app,&ctx,"studio.quick.commit",&p).unwrap();
+        let st = app.session.active().unwrap();
+        let group_id = st.doc.layers.iter().find(|l|l.name==QUICK_GROUP).unwrap().id;
+        if i==0 {
+            app.session.select_layer(group_id).unwrap();
+            app.session.execute("layer.delete",json!({"layer":group_id.0})).unwrap();
+            assert!(app.session.active().unwrap().doc.layer(group_id).is_none());
+            sync_written_state(&mut app);
+            assert!(matches_source(&app));
+            assert!(app.delivery.quick_edit.as_ref().unwrap().written.is_empty());
+        }
+    }
+    let root=app.session.active().unwrap().doc.layers.first().unwrap().id;
+    app.session.select_layer(root).unwrap();
+    app.session.execute("layer.new.layer",json!({"name":"Unrelated"})).unwrap();
+    sync_written_state(&mut app);
+    assert!(!matches_source(&app));
+    app.run("file.new",json!({"width":400,"height":240})).unwrap();
+    sync_written_state(&mut app);
+    assert!(!matches_source(&app));
+}
+
+#[test]
+fn quick_list_theme_and_hsb() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    for theme in [egui::Theme::Light,egui::Theme::Dark] {
+        let mut app=PhotocraftApp::new(photocraft_engine::Session::new(),crate::Services::default());
+        app.run("file.new",json!({"width":400,"height":240})).unwrap();
+        let st=app.session.active().unwrap();
+        let lines:Vec<Line>=serde_json::from_value(json!([
+            {"text":"Title","confidence":1.0,"x":0.25,"y":0.3,"width":0.5,"height":0.1},
+            {"text":"Second line","confidence":1.0,"x":0.25,"y":0.6,"width":0.5,"height":0.1}
+        ])).unwrap();
+        let mut job=Ocr{checked_rev:Some(st.revision),target:(st.doc.id.0,st.revision),area:Some(st.doc.bounds()),lines,..Default::default()};
+        job.written.insert(0,(st.doc.layers[0].id,st.doc.bounds(),"Heading".into()));
+        app.delivery.quick_edit=Some(job);
+        app.delivery.words_open=true;
+        app.delivery.quick_active=true;
+        let mut h=Harness::builder().allow_missing_glyphs().with_theme(theme).with_size(egui::vec2(410.,480.))
+            .build_ui_state(|ui,app:&mut Box<PhotocraftApp>|panel(app,ui),app);
+        h.run_steps(4);
+        h.get_by_label("02   Second line").click();
+        h.run_steps(3);
+        assert_eq!(h.state().delivery.quick_edit.as_ref().unwrap().editing,Some(1));
+        if let Ok(dir)=std::env::var("PCS_SCREENSHOTS"){
+            h.render().unwrap().save(format!("{dir}/quick-{theme:?}.png")).unwrap();
+        }
+        let style:Match=serde_json::from_value(json!({"font":"PingFang SC","weight":400,"rgb":[5,6,7],"x":100,"baseline":72,"px":20})).unwrap();
+        let mut pair=Harness::builder().allow_missing_glyphs().with_theme(theme).with_size(egui::vec2(320.,96.))
+            .build_ui_state(|ui,m:&mut Match|{ios_controls(ui,m);},style);
+        pair.run_steps(3);
+        if ios_available(true) {
+            pair.get_by_label("苹方 + SF Pro Display").click();
+            pair.run_steps(3);
+            assert!(pair.state().ios_mixed && pair.state().ios_display);
+        }
+        if let Ok(dir)=std::env::var("PCS_SCREENSHOTS"){
+            pair.render().unwrap().save(format!("{dir}/pairs-{theme:?}.png")).unwrap();
+        }
+        let mut picker=Harness::builder().allow_missing_glyphs().with_theme(theme).with_size(egui::vec2(340.,400.))
+            .build_ui_state(|ui,v:&mut [u8;3]|{hsb::button(ui,v);},[117,80,200]);
+        picker.run_steps(4);
+        let pos=egui::pos2(16.,16.);
+        picker.event(egui::Event::PointerMoved(pos));
+        picker.step();
+        for pressed in [true,false]{
+            picker.event(egui::Event::PointerButton {pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE});
+            picker.step();
+        }
+        picker.run_steps(5);
+        picker.get_by_label("H");
+        assert_eq!(*picker.state(),[117,80,200]);
+        if let Ok(dir)=std::env::var("PCS_SCREENSHOTS"){
+            picker.render().unwrap().save(format!("{dir}/hsb-{theme:?}.png")).unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn ios_pair_variants() {
+    let lines:Vec<Line>=serde_json::from_value(json!([{"text":"09:41","confidence":1.0,"x":0.1,"y":0.04,"width":0.12,"height":0.03}])).unwrap();
+    assert!(ios_screenshot(1170,2532,&lines));
+    assert!(!ios_screenshot(1920,1080,&lines));
+    for display in [false,true] {
+        let runs=ios_runs("第12章 A:3",500,display,false);
+        assert_eq!(runs.len(),4);
+        assert_eq!(runs[0]["font"],"PingFang SC");
+        assert_eq!(runs[1]["font"],western_family(display));
+        assert_eq!(runs[3]["end"],8);
+    }
 }

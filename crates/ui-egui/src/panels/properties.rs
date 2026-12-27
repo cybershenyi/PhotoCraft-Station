@@ -95,6 +95,26 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let adjustment = shown == Body::Layer && layer.is_some_and(|l| matches!(l.content, LayerContent::Adjustment(_)));
     let mut controls = |ui: &mut egui::Ui| {
         if selected > 1 && matches!(shown, Body::Document | Body::Layer) {
+            if let Some(state) = app.session.active() {
+                let ids = state.selected_layers();
+                if ids.len() == 2
+                    && let (Some(a), Some(b)) = (doc.layer(ids[0]), doc.layer(ids[1]))
+                    && photocraft_engine::flow::is_button_pair(a, b)
+                {
+                    let enabled = crate::menus::is_enabled(app, "layer.flow");
+                    let mut action = egui::Button::new("创建自适应按钮");
+                    if let Some(key) = crate::shortcuts::shortcut_label(app, "layer.flow") {
+                        action = action.shortcut_text(key);
+                    }
+                    if ui.add_enabled(enabled, action).on_hover_text("文字居中，矩形随文字伸缩").clicked() {
+                        if let Err(e) = app.run("layer.flow", serde_json::json!({})) {
+                            app.ui.status = e;
+                            app.ui.status_error = true;
+                        }
+                        return;
+                    }
+                }
+            }
             crate::layer_props_ui::combine_shapes(app, ui);
         }
         // Path components selected with Path Selection: their Transform comes first, whatever the body below is, as

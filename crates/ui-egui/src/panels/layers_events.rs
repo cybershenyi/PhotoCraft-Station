@@ -672,6 +672,13 @@ fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>, 
 /// A pick in a row menu.
 fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, target: &MenuTarget<LayerId>, command: &str, actions: &mut Vec<Action>) {
     let layer = target.row.as_ref().map(|r| *r.layer());
+    #[cfg(any(target_os="macos",windows))]
+    if let Some(cmd)=command.strip_prefix("layersPanel:component:").and_then(|v|v.parse::<usize>().ok()).filter(|i|*i<=5) {
+        use crate::export_dialog::studio::workshop;
+        let result=if cmd==0 {workshop::create_component(app).map(|_|())} else {workshop::component(app,cmd)};
+        if let Err(err)=result {app.ui.status=err;app.ui.status_error=true;}
+        return;
+    }
     // Lock Layers… in a layer or multi-selection menu opens the Lock Layers dialog, as the panel menu's entry does;
     // only a lone group's Lock Group locks at once. Cmd+/ and the Layer menu keep the direct command.
     if command == "layer.lockLayers" {

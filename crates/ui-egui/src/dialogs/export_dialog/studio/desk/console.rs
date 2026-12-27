@@ -61,7 +61,7 @@ fn field_paste(ui: &mut Ui, field: egui::Id) -> Option<Option<String>> {
 fn paste_model(model: &mut String, message: &mut String, supplied: Option<String>) {
     let text = supplied.or_else(|| arboard::Clipboard::new().ok()?.get_text().ok()).unwrap_or_default();
     let id = text.trim();
-    if id.is_empty() || id.len() > 256 || id.chars().any(char::is_whitespace) || id.starts_with("ark-") || id.starts_with("sk-") {
+    if id.is_empty() || id.len() > 256 || id.chars().any(char::is_whitespace) || suspect_key(id) {
         *message = "请复制单个模型 ID，请勿粘贴密钥。".into();
     } else {
         *model = id.into();
@@ -75,6 +75,7 @@ impl Desk {
         self.key_status = None;
         self.models_rx = None; self.model_feedback.clear();
         self.index = i;
+        self.key_pending=false; self.model_query.clear(); self.edit_model=None;
         self.key.clear();
         self.confirm = false;
         self.revealed = None;
@@ -87,6 +88,8 @@ impl Desk {
         if !s.valid() {
             return Err(crate::i18n::station("请填写完整的 HTTPS 服务根地址").into());
         }
+        if self.key_pending && !self.key.is_empty(){return Err("请确认将新密钥用于当前地址".into())}
+        if suspect_key(&s.model)||(!self.key.is_empty() && s.model.trim()==self.key.trim()){return Err("模型 ID 疑似密钥，请更正".into())}
         if s.model.trim().is_empty() {
             return Err(crate::i18n::station("请填写模型 ID").into());
         }
@@ -402,7 +405,7 @@ impl Desk {
                     });
                 });
             }
-            ui.add(egui::TextEdit::singleline(&mut s.name).hint_text(crate::i18n::station("账户名称")).desired_width(140.));
+            ui.add(egui::TextEdit::singleline(&mut s.name).vertical_align(egui::Align::Center).hint_text(crate::i18n::station("账户名称")).desired_width(140.));
             ui.weak(if !s.valid() || s.model.is_empty() {
                 "待配置"
             } else if self.session_keys.contains_key(&s.account(i)) || self.key_status.as_ref().is_some_and(|(id, n)| *id == s.account(i) && *n > 0) {
@@ -411,6 +414,47 @@ impl Desk {
                 "未配置密钥"
             });
         });
+        if i==3 || i>=8 {
+        ui.small("接口预设");
+        let mut change = None;
+        let button_width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.;
+        ui.horizontal_wrapped(|ui| {
+            if ui.add(Button::new("HiAPI").selected(s.base.trim_end_matches('/')=="https://api.hiapi.sh/v1").min_size(vec2(0.,32.))).clicked(){change=Some(("https://api.hiapi.sh/v1".to_owned(),"grok-imagine-image-2.0/image-to-image".to_owned(),0));}
+            for j in [0, 1, 2, 4, 5, 6, 7] {
+                if i != j && i != 3 && i < 8 {
+                    continue;
+                }
+                let preset = Seat::preset(j);
+                let name = if i==j && i>=4 {format!("{} 官方直连",preset.title(j))} else if i == j { "按量付费 API".to_owned() } else { preset.title(j) };
+                if ui.add(Button::new(name).selected(s.base == preset.base).min_size(vec2(if i == j { button_width } else { 0. }, 32.))).clicked() {
+                    change = Some((preset.base, preset.model, preset.protocol));
+                }
+                let (label, url, model) = match j {
+                    1 => (if crate::i18n::current().code().starts_with("zh") {"火山引擎 Agent Plan"} else {"Volcengine Agent Plan"}, ARK_PLAN, SEED_PLAN_MODELS[0]),
+                    2 => (if crate::i18n::current().code().starts_with("zh") {"阿里云百炼 Token Plan"} else {"Alibaba Cloud Token Plan"}, QWEN_PLAN, QWEN_PLAN_MODEL),
+                    _ => continue,
+                };
+                if ui.add(Button::new(label).selected(s.base == url).min_size(vec2(if i == j { button_width } else { 0. }, 32.))).clicked() {
+                    change = Some((url.into(), model.into(), preset.protocol));
+                }
+            }
+        });
+        if let Some((url, model, protocol)) = change
+            && s.base != url
+        {
+            s.base = url;
+            s.model = model;
+            s.protocol = protocol;
+            s.alternatives.clear();
+            s.normalize_image_endpoint();
+            self.studio_models[i].clear();
+            self.studio_providers.remove(&i);
+            self.models_rx=None; self.model_feedback.clear(); self.model_query.clear(); self.edit_model=None;
+            self.revealed=None; self.key_status=None; self.configured.clear(); self.confirm=false;
+            self.key_pending=!self.key.is_empty();
+            ui.ctx().request_repaint();
+        }
+        }
         let provider = setup_provider(&s.base);
         let mut link = |ui: &mut Ui, name: &str, url: &str| {
             let response = ui.link(name).on_hover_text(url);
@@ -512,7 +556,7 @@ impl Desk {
         ui.separator();
         let old = s.account(i);
         ui.strong(crate::i18n::station("接口地址"));
-        if ui.add(egui::TextEdit::singleline(&mut s.base).desired_width(f32::INFINITY).hint_text("https://…/v1")).changed() {
+        if ui.add(egui::TextEdit::singleline(&mut s.base).vertical_align(egui::Align::Center).desired_width(f32::INFINITY).hint_text("https://…/v1")).changed() {
             s.normalize_image_endpoint();
         }
         if old != s.account(i) {
@@ -523,7 +567,8 @@ impl Desk {
             s.alternatives.clear();
             self.key_status = None;
             self.configured.clear();
-            self.key.clear();
+            self.key_pending=!self.key.is_empty();
+            self.edit_model=None; self.model_query.clear();
             self.confirm = false;
             self.message.clear();
         }
@@ -539,15 +584,25 @@ impl Desk {
         } else if s.image {
             ui.horizontal_wrapped(|ui| {
                 for (idx, text) in
-                    [crate::i18n::station("OpenAI 兼容"), crate::i18n::station("火山方舟"), crate::i18n::station("千问原生")].into_iter().enumerate()
+                    ["智能兼容","火山方舟","千问原生","异步任务","Chat 生图","Gemini 原生","OpenAI 兼容"].into_iter().enumerate()
                 {
-                    ui.selectable_value(&mut s.protocol, idx as u8, text);
+                    if i==3||i>=8 {ui.selectable_value(&mut s.protocol, idx as u8, text);}
+                    else if idx==0 {ui.weak("按厂商协议连接");}
                 }
             });
         } else {
             ui.small(crate::i18n::station("使用兼容 OpenAI 的对话接口"));
         }
         let account = s.account(i);
+        if i==3||i>=8 {
+            ui.small("使用自定义接口时，建议尽量使用 1:1 的正方形选区。");
+        }
+        if s.tasks_api(){ui.small("异步任务 · 底图和参考图将上传至服务商临时公开链接，HiAPI 保留 24 小时。");}
+        if self.key.is_empty(){self.key_pending=false}
+        if self.key_pending {
+            ui.label(format!("地址已变化，待确认：{}",s.base));
+            if ui.button("确认将刚输入的密钥用于此地址").clicked(){self.key_pending=false;}
+        }
         let session = self.session_keys.get(&account);
         if session.is_none()
             && self.key_status.as_ref().is_none_or(|(id, _)| id != &account)
@@ -590,19 +645,19 @@ impl Desk {
         {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
         }
-        let hint = if saved_len == 0 { crate::i18n::station("输入 API 密钥").to_owned() } else { "*".repeat(saved_len) };
+        let hint = if saved_len == 0 { crate::i18n::station("输入 API 密钥").to_owned() } else { "•".repeat(saved_len) };
         let mut mask = |ui: &Ui, text: &dyn egui::TextBuffer, _: f32| {
-            ui.painter().layout_no_wrap("*".repeat(text.as_str().chars().count()), egui::TextStyle::Body.resolve(ui.style()), ui.visuals().text_color())
+            ui.painter().layout_no_wrap("•".repeat(text.as_str().chars().count()), egui::TextStyle::Body.resolve(ui.style()), ui.visuals().text_color())
         };
         if self.confirm && self.key.is_empty() && saved_len > 0 {
             if self.revealed.is_none() {
                 self.revealed = session.cloned().or_else(|| stored_key(&account));
             }
             let mut value = self.revealed.as_deref().unwrap_or("");
-            ui.add(egui::TextEdit::singleline(&mut value).id(field.with("saved")).desired_width(f32::INFINITY)).accessible_name("已保存的 API 密钥");
+            ui.add(egui::TextEdit::singleline(&mut value).vertical_align(egui::Align::Center).id(field.with("saved")).desired_width(f32::INFINITY)).accessible_name("已保存的 API 密钥");
         } else {
             self.revealed = None;
-            let mut editor = egui::TextEdit::singleline(&mut self.key).id(field).password(!self.confirm).desired_width(f32::INFINITY).hint_text(hint);
+            let mut editor = egui::TextEdit::singleline(&mut self.key).vertical_align(egui::Align::Center).id(field).password(!self.confirm).desired_width(f32::INFINITY).hint_text(hint);
             if !self.confirm {
                 editor = editor.layouter(&mut mask);
             }
@@ -704,6 +759,7 @@ impl Desk {
     fn query_models(&mut self, test: bool) {
         let i = self.index;
         let s = &self.seats[i];
+        if self.key_pending && !self.key.is_empty(){self.message="请先确认新密钥的目标地址".into();return}
         self.testing = test;
         self.model_feedback = "正在连接…".into();
         let endpoint = s.base.clone();
@@ -713,7 +769,7 @@ impl Desk {
         let (tx, rx) = std::sync::mpsc::channel();
         self.models_rx = Some((i, account, rx));
         std::thread::spawn(move || {
-            let _ = tx.send(jobs::key_for(&seat, i, session).and_then(|k| network::models(&endpoint, &k)));
+            let _ = tx.send(jobs::key_for(&seat, i, session).and_then(|k| network::models(&endpoint, &k, seat.protocol==5)));
         });
     }
     fn model_settings(&mut self, ui: &mut Ui,bottom:f32) {
@@ -730,48 +786,12 @@ impl Desk {
         if !self.testing && !self.model_feedback.is_empty() {
             ui.weak(crate::i18n::station(&self.model_feedback));
         }
-        let mut change = None;
-        let button_width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.;
-        ui.horizontal_wrapped(|ui| {
-            for j in [0, 1, 2, 4, 5, 6, 7] {
-                if i != j && i != 3 && i < 8 {
-                    continue;
-                }
-                let preset = Seat::preset(j);
-                let name = if i==j && i>=4 {format!("{} 官方直连",preset.title(j))} else if i == j { "按量付费 API".to_owned() } else { preset.title(j) };
-                if ui.add(Button::new(name).selected(s.base == preset.base).min_size(vec2(if i == j { button_width } else { 0. }, 32.))).clicked() {
-                    change = Some((preset.base, preset.model, preset.protocol));
-                }
-                let (label, url, model) = match j {
-                    1 => (if crate::i18n::current().code().starts_with("zh") {"火山引擎 Agent Plan"} else {"Volcengine Agent Plan"}, ARK_PLAN, SEED_PLAN_MODELS[0]),
-                    2 => (if crate::i18n::current().code().starts_with("zh") {"阿里云百炼 Token Plan"} else {"Alibaba Cloud Token Plan"}, QWEN_PLAN, QWEN_PLAN_MODEL),
-                    _ => continue,
-                };
-                if ui.add(Button::new(label).selected(s.base == url).min_size(vec2(if i == j { button_width } else { 0. }, 32.))).clicked() {
-                    change = Some((url.into(), model.into(), preset.protocol));
-                }
-            }
-        });
-        if let Some((url, model, protocol)) = change
-            && s.base != url
-        {
-            s.base = url;
-            s.model = model;
-            s.protocol = protocol;
-            s.alternatives.clear();
-            s.normalize_image_endpoint();
-            self.studio_models[i].clear();
-            self.studio_providers.remove(&i);
-            self.switch_account(i);
-            ui.ctx().request_repaint();
-        }
-        let s = &mut self.seats[i];
         let mut ids = Vec::new();
         if s.base == ARK_PLAN {
             ids.extend(SEED_PLAN_MODELS.map(String::from));
         } else if s.base == QWEN_PLAN {
             ids.extend([QWEN_PLAN_MODEL, "qwen-image-2.0-pro", "qwen-image-2.0"].map(String::from));
-        } else if let Some(preset) = [0, 1, 2, 4].into_iter().map(Seat::preset).find(|p| p.base == s.base) {
+        } else if i!=3 && i<8 && let Some(preset) = [0, 1, 2, 4].into_iter().map(Seat::preset).find(|p| p.base == s.base) {
             ids.push(preset.model);
             ids.extend(preset.alternatives);
             if s.protocol == 2 {
@@ -781,7 +801,11 @@ impl Desk {
         ids.extend(s.alternatives.iter().cloned());
         ids.push(s.model.clone());
         let mut seen = std::collections::HashSet::new();
-        ids.retain(|id| !id.is_empty() && seen.insert(id.clone()));
+        ui.add(egui::TextEdit::singleline(&mut self.model_query).vertical_align(egui::Align::Center).hint_text("搜索模型").desired_width(f32::INFINITY)).accessible_name("搜索模型");
+        let filter=self.model_query.trim().to_lowercase();
+        ids.retain(|id| !id.is_empty() && seen.insert(id.clone()) && id.to_lowercase().contains(&filter));
+        let mut remove=None;
+        let mut replace=None;
         ui.horizontal_wrapped(|ui| {
             ui.strong(format!("可用模型  {}", ids.len()));
             if !ids.is_empty() {
@@ -794,14 +818,43 @@ impl Desk {
             }
             for id in ids {
                 let selected = s.model == id;
-                let label = if selected { format!("✓  {id}   ·   默认模型") } else { id.clone() };
-                if ui.add_sized([ui.available_width(), 36.], Button::new(label).selected(selected).truncate()).on_hover_text(&id).clicked() {
-                    s.model = id;
-                }
+                let custom=s.alternatives.contains(&id)||selected;
+                let hidden=suspect_key(&id);
+                ui.horizontal(|ui|{
+                    if self.edit_model.as_ref().is_some_and(|(old,_)|old==&id){
+                        if let Some((_,draft))=&mut self.edit_model{
+                            ui.add(egui::TextEdit::singleline(draft).vertical_align(egui::Align::Center).desired_width((ui.available_width()-125.).max(60.))).accessible_name("修改模型 ID");
+                            if ui.button("确定").clicked(){
+                                if draft.trim().is_empty()||suspect_key(draft)||draft.trim()==self.key.trim()||draft.contains(char::is_whitespace){self.message="请输入有效模型 ID，不能使用密钥".into();}
+                                else{replace=Some((id.clone(),draft.trim().to_owned()));}
+                            }
+                        }
+                        if ui.button("取消").clicked(){self.edit_model=None;}
+                        return;
+                    }
+                    let label=if hidden{"疑似密钥，建议删除".to_owned()}else if selected{format!("✓  {id}   ·   默认模型")}else{id.clone()};
+                    let w=(ui.available_width()-if custom{110.}else{0.}).max(50.);
+                    let r=ui.add_sized([w,32.],Button::new(&label).selected(selected).truncate()).on_hover_text(label.clone());
+                    if r.clicked()&&!hidden{s.model=id.clone();}
+                    if custom{
+                        if ui.small_button("编辑").clicked(){self.edit_model=Some((id.clone(),if hidden{String::new()}else{id.clone()}));}
+                        if ui.small_button("删除").clicked(){remove=Some(id.clone());}
+                    }
+                });
             }
         });
         ui.separator();
         let account = s.account(i);
+        if remove.is_some() || replace.is_some(){
+            let (old,new)=replace.unwrap_or_else(||(remove.unwrap_or_default(),String::new()));
+            s.alternatives.retain(|m|m!=&old);
+            if !new.is_empty()&&!s.alternatives.contains(&new){s.alternatives.push(new.clone());}
+            if s.model==old{s.model=new;}
+            self.studio_models[i].retain(|m|m!=&old);
+            self.models_rx=None; self.edit_model=None; self.model_query.clear();
+            self.persist();
+        }
+        let s=&mut self.seats[i];
         let model_field = ui.scope_id().with(("model-id", &account));
         #[cfg(target_os = "macos")]
         if let Some(data) = field_paste(ui, model_field) {
@@ -813,9 +866,13 @@ impl Desk {
                 paste_model(&mut s.model, &mut self.message, None);
             }
         });
-        ui.add(egui::TextEdit::singleline(&mut s.model).id(model_field).desired_width(f32::INFINITY).hint_text(crate::i18n::station("模型名称或接入点 ID")));
+        let previous=s.model.clone();
+        ui.add(egui::TextEdit::singleline(&mut s.model).vertical_align(egui::Align::Center).password(suspect_key(&previous)).id(model_field).desired_width(f32::INFINITY).hint_text(crate::i18n::station("模型名称或接入点 ID")));
+        if previous!=s.model && (suspect_key(&s.model)||(!self.key.is_empty()&&s.model.trim()==self.key.trim())){
+            s.model=previous; self.message="疑似密钥，已阻止填入模型 ID".into();
+        }
         ui.horizontal_wrapped(|ui| {
-            if ui.button(crate::i18n::station("添加到备选")).clicked() && !s.model.is_empty() && !s.alternatives.contains(&s.model) {
+            if ui.button(crate::i18n::station("添加到备选")).clicked() && !s.model.is_empty() && !suspect_key(&s.model) && !s.alternatives.contains(&s.model) {
                 s.alternatives.push(s.model.clone());
             }
             if s.image && !s.plan() {
@@ -940,6 +997,31 @@ mod tests {
         h.run_steps(3);
         assert_eq!(h.state().avatar_to_delete, None);
         assert_eq!(h.state().avatar_index(1), 123456);
+    }
+
+    #[test]
+    fn station_gateway_themes() {
+        crate::i18n::set_current(crate::i18n::Lang::from_code("zh-hans").unwrap_or(crate::i18n::Lang::EN));
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let mut d = demo();
+            d.add_account();
+            d.seats[8].base = "https://api.hiapi.sh/v1".into();
+            d.seats[8].model = "grok-imagine-image-2.0/image-to-image".into();
+            d.seats[8].protocol = 0;
+            d.key = "example".into();
+            d.key_pending = true;
+            assert!(d.store().is_err());
+            let mut h = egui_kittest::Harness::builder()
+                .allow_missing_glyphs()
+                .with_size(vec2(1064., 690.))
+                .with_theme(theme)
+                .with_context_setup(crate::theme::install_fonts)
+                .build_ui_state(|ui, d: &mut Desk| d.accounts(ui, None), d);
+            h.run_steps(4);
+            if let Ok(dir) = std::env::var("PCS_SCREENSHOTS") {
+                h.render().unwrap().save(format!("{dir}/gateway-{theme:?}.png")).unwrap();
+            }
+        }
     }
 
     #[test]

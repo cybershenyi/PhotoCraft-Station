@@ -687,6 +687,20 @@ impl FontDb {
     }
 
     /// Resolve a menu style to its actual metadata instead of guessing from its spelling.
+    // Query the selected face directly, without font fallback from the shaping engine.
+    pub fn face_coverage(&mut self, family: &str, ps: Option<&str>, weight: u16, italic: bool, text: &str) -> Option<Vec<bool>> {
+        let faces = self.faces(family);
+        let (index, _) = faces.iter().enumerate().min_by_key(|(_, f)| (
+            ps.is_some() && ps != f.postscript_name.as_deref(), f.italic != italic, (f.weight as u16).abs_diff(weight)
+        ))?;
+        let info = self.fcx.collection.family_by_name(family)?;
+        let face = info.fonts().get(index)?;
+        let blob = face.load(Some(&mut self.fcx.source_cache))?;
+        let font = skrifa::FontRef::from_index(blob.as_ref(), face.index()).ok()?;
+        let cmap = font.charmap();
+        Some(text.chars().map(|c| !c.is_control() && cmap.map(c).is_some_and(|g| g.to_u32() != 0)).collect())
+    }
+
     pub fn named_face(&mut self, family: &str, style: &str) -> Option<FaceInfo> {
         self.faces(family).into_iter().find(|f| f.style.eq_ignore_ascii_case(style))
     }
@@ -808,8 +822,23 @@ impl FontDb {
         let first_word = family_guess.split(' ').next().unwrap_or(family_guess).to_lowercase();
         let mut candidates = self.families();
         candidates.sort_by_key(|f| !f.to_lowercase().replace(' ', "").starts_with(&first_word));
+        // CoreText can synthesize Family_Name_Bold for an unnamed fvar instance.
+        // Only accept it when both the family and a real instance match.
+        let compact = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+        let wanted = compact(ps);
+        let mut variable = None;
         for fam in candidates {
-            for face in self.faces(&fam) {
+            let faces = self.faces(&fam);
+            let prefix = compact(&fam);
+            if variable.is_none() && !prefix.is_empty() && wanted.starts_with(&prefix) && wanted.len()>prefix.len()
+                && faces.iter().any(|f| !f.axes.is_empty())
+                && let Some((index, axes)) = self.named_instance(&fam, &faces, ps)
+                && let Some(face) = faces.get(index) {
+                let coord = |tag:&str| axes.iter().find(|(k,_)| k==tag).map(|(_,v)| *v);
+                variable = Some(ResolvedFont { family:face.family.clone(), weight:coord("wght").unwrap_or(face.weight).round() as u16,
+                    italic:coord("ital").map_or(face.italic,|v| v!=0.),exact:true });
+            }
+            for face in faces {
                 let Some(name) = face.postscript_name else { continue };
                 let resolved = ResolvedFont { family: face.family, weight: face.weight.round() as u16, italic: face.italic, exact: true };
                 self.ps_cache.insert(name.clone(), Some(resolved.clone()));
@@ -818,7 +847,7 @@ impl FontDb {
                 }
             }
         }
-        None
+        variable
     }
 }
 

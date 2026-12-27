@@ -58,7 +58,12 @@ cp tools/pcstudio/focus_radio_player.js "$app/Contents/Resources/"
 cp crates/ui-egui/src/dialogs/export_dialog/studio/icons/LICENSE-Patchy LICENSE-APACHE LICENSE-MIT NOTICE assets/app-icon/{studio-fox.icns,LICENSE.txt} "$app/Contents/Resources/"
 cp crates/ui-egui/src/dialogs/export_dialog/studio/roles/NOTICE.txt "$app/Contents/Resources/Model-Artwork-Notice.txt"
 cp -R licenses "$app/Contents/Resources/"
-cp assets/app-icon/studio-fox.icns "$app/Contents/Resources/station-cyan-grid.icns"
+if [[ "$PCS_BETA" == 1 ]]; then
+    swift tools/pcstudio/beta-icon.swift assets/app-icon/studio-fox.png "$doc/station-beta.iconset"
+    iconutil -c icns "$doc/station-beta.iconset" -o "$app/Contents/Resources/station-cyan-grid.icns"
+else
+    cp assets/app-icon/studio-fox.icns "$app/Contents/Resources/station-cyan-grid.icns"
+fi
 python3 - <<'PY'
 import plistlib,os,pathlib
 a=pathlib.Path(os.environ["app"])/"Contents"

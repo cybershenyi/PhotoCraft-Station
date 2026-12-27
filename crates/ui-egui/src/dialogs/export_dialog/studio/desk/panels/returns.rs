@@ -165,6 +165,7 @@ fn image_history_fold_and_pending_scope() {
                 attach: true,
             };
             desk.jobs.push(Task {
+                progress: Default::default(),
                 id,
                 draft,
                 rx: None,

@@ -5,6 +5,7 @@ use std::sync::Arc;
 const KEY: [u8; 4] = *b"PcCm";
 pub fn link(l: &Layer) -> Option<(u128, bool)> {
     let bytes = &l.psd_blocks.iter().find(|(k, _)| *k == KEY)?.1;
+    let bytes = if bytes.len() == 18 && bytes[17] == 0 { &bytes[..17] } else { bytes.as_slice() };
     if bytes.len() != 17 || bytes[16] > 1 {
         return None;
     }
@@ -55,6 +56,31 @@ pub fn sync(doc: &mut Document, from: LayerId, to: LayerId) -> bool {
     }
     false
 }
+// Duplicating a group copies its PSD blocks verbatim. Keep the existing source even
+// if the new layer was inserted below it. Old files default to the bottommost source.
+pub(crate) fn normalize_masters(doc: &mut Document, old: Option<&Document>) {
+    let mut seen = std::collections::HashMap::new();
+    let mut copies = Vec::new();
+    for (_, _, layer) in doc.walk() {
+        let Some((key, true)) = link(layer) else { continue };
+        let source = seen.entry(key).or_insert(layer.id);
+        if *source != layer.id {
+            let original = |id| old.and_then(|d| d.layer(id)).and_then(link) == Some((key, true));
+            if original(layer.id) && !original(*source) {
+                copies.push((*source, key));
+                *source = layer.id;
+            } else {
+                copies.push((layer.id, key));
+            }
+        }
+    }
+    for (id, key) in copies {
+        if let Some(layer) = doc.layer_mut(id) {
+            mark(layer, Some((key, false)));
+        }
+    }
+}
+
 pub(crate) fn propagate(old: &Document, doc: &mut Document) {
     fn any(ls: &[Layer]) -> bool {
         ls.iter().any(|l| link(l).is_some() || l.children().is_some_and(any))
@@ -62,6 +88,7 @@ pub(crate) fn propagate(old: &Document, doc: &mut Document) {
     if !any(&doc.layers) {
         return;
     }
+    normalize_masters(doc, Some(old));
     let mut changed = vec![];
     for (_, _, l) in doc.walk() {
         if let Some((key, true)) = link(l)

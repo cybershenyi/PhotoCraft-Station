@@ -384,7 +384,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // Save can ask for a path and then TIFF or Targa Options, and then write in the background.
     // Wait for all three; cancellation or a failed save brings us back. The question is closed
     // meanwhile: the answer that started the save closed it.
-    if app.file_dialog_open() || app.save_options_open() || app.saving() {
+    if app.file_dialog_open() || app.save_options_open() || app.saving()
+        || super::alerts::prompt_tagged::<super::disk_change_prompt::HeldSave>(app).is_some()
+    {
         return;
     }
     close_stale_question(app, ctx);

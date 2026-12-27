@@ -33,6 +33,7 @@ pub(crate) fn edit_text(app: &mut PhotocraftApp, id: LayerId) -> bool {
         return false;
     }
     app.delivery.workshop.text = Some((st.doc.id.0, l.clone(), id, t.text.clone(), t.text.clone()));
+    crate::type_tool::reveal_type_layer(app, id);
     true
 }
 fn apply_text(app: &mut PhotocraftApp, id: LayerId, a: &str, b: &str) -> Result<(), String> {
@@ -61,7 +62,7 @@ pub(crate) fn create_component(app: &mut PhotocraftApp) -> Result<Value, String>
     component(app, 0)?;
     Ok(json!({}))
 }
-fn component(app: &mut PhotocraftApp, cmd: usize) -> Result<(), String> {
+pub(crate) fn component(app: &mut PhotocraftApp, cmd: usize) -> Result<(), String> {
     let st = app.session.active().ok_or("没有文档")?;
     let id = st.active_layer.ok_or("请先选择图层")?;
     let l = st.doc.layer(id).ok_or("找不到图层")?;
@@ -89,7 +90,7 @@ fn component(app: &mut PhotocraftApp, cmd: usize) -> Result<(), String> {
                     let mut child = doc.layer(master.ok_or_else(err)?).ok_or_else(err)?.duplicate();
                     child.name.push_str(" · 实例");
                     links::mark(&mut child, Some((key, false)));
-                    *active = Some(insert_new(doc, Some(id), child, Place::AutoEditable));
+                    *active = Some(if photocraft_engine::flow::copy_follows(doc,id) {doc.insert_below(Some(id),child)} else {insert_new(doc, Some(id), child, Place::AutoEditable)});
                 }
                 2 | 3 => {
                     let m = master.ok_or_else(err)?;
@@ -226,4 +227,70 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
     }
     app.delivery.workshop = w;
+}
+
+pub(crate) fn control(app: &mut PhotocraftApp, method: &str, p: &Value) -> Result<Value, String> {
+    let st = app.session.active().ok_or("请先打开文档")?;
+    let action = p["action"].as_str().unwrap_or("state");
+    if method == "studio.component" && action == "state" {
+        let items: Vec<_> = st.doc.walk().into_iter().filter_map(|(_, _, l)| {
+            let (key, master) = links::link(l)?;
+            Some(json!({"layer":l.id.0,"family":key.to_string(),"master":master,
+                "symbol":if master {"❖"} else {"◇"}}))
+        }).collect();
+        return Ok(json!({"doc":st.doc.id.0,"revision":st.revision,"layer":st.active_layer.map(|l| l.0),
+            "layout":st.active_layer.and_then(|id| st.doc.layer(id)).and_then(photocraft_engine::flow::settings),
+            "selected":st.selected_layers().iter().map(|l|l.0).collect::<Vec<_>>(),"links":items}));
+    }
+    if p["doc"] != json!(st.doc.id.0) || p["revision"] != json!(st.revision) || p["confirm"] != true {
+        return Err("请核对当前文档版本并确认操作".into());
+    }
+    if method == "studio.text.family" {
+        let family = p["font"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or("需要字体家族")?;
+        if !photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.has_family(family) {
+            return Err("未安装该字体家族".into());
+        }
+        let mut args = json!({"font":family,"matchFamilyWeight":true});
+        if let Some(ids) = p["layers"].as_array().filter(|v| !v.is_empty()) {
+            if p.get("range").is_some() || !ids.iter().all(Value::is_u64) {return Err("请指定文字图层列表或单层文字范围".into())}
+            args["layers"] = json!(ids);
+        } else {
+            args["layer"] = json!(p["layer"].as_u64().ok_or("需要文字图层")?);
+            if let Some(range) = p.get("range") {
+                let pair = range.as_array().filter(|a| a.len()==2 && a.iter().all(Value::is_u64)).ok_or("需要字符范围")?;
+                if pair[0].as_u64() >= pair[1].as_u64() { return Err("字符范围为空".into()) }
+                args["range"] = range.clone();
+            }
+        }
+        return app.run("type.setStyle", args);
+    }
+    if st.active_layer.is_none() || p["layer"] != json!(st.active_layer.map(|l| l.0)) {
+        return Err("请核对当前图层".into());
+    }
+    if method == "studio.layout.step" {
+        let mut flow = st.active_layer.and_then(|id| st.doc.layer(id)).and_then(photocraft_engine::flow::settings).ok_or("请选中自动布局组")?;
+        let n = p["steps"].as_i64().ok_or("需要滚轮格数")?.clamp(-100000,100000) as i32;
+        let amount = n * if p["shift"] == true {10} else {1};
+        let field = match p["field"].as_str() {
+            Some("gap") if !flow.button => &mut flow.gap,
+            Some("left") => &mut flow.pad[0],
+            Some("top") => &mut flow.pad[1],
+            Some("right") => &mut flow.pad[2],
+            Some("bottom") => &mut flow.pad[3],
+            _ => return Err("无效的布局字段".into()),
+        };
+        *field = (*field + amount).clamp(0, 100000);
+        app.run("layer.flowSettings",json!(flow))?;
+        return control(app, "studio.component", &json!({}));
+    }
+    match action {
+        "create" => { create_component(app)?; }
+        "instance" => component(app, 1)?,
+        "push" => component(app, 2)?,
+        "restore" => component(app, 3)?,
+        "locate" => component(app, 4)?,
+        "detach" => component(app, 5)?,
+        _ => return Err("未知组件操作".into()),
+    }
+    control(app, "studio.component", &json!({}))
 }

@@ -322,6 +322,26 @@ impl eframe::App for PhotocraftApp {
 
     /// Drain the platform's tablet reader (WinTab, Wayland) before the frame's input is processed.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // Claim the wheel before either the dock or canvas sees it, even at list boundaries.
+        let wheel=egui::Id::unique("station.model-wheel");
+        if let Some((popup,rect))=ctx.data(|d|d.get_temp::<(egui::Id,egui::Rect)>(wheel))
+            && egui::Popup::is_id_open(ctx,popup) {
+            let mut pos=ctx.pointer_hover_pos();
+            let mut amount=0.;
+            raw_input.events.retain(|e|{
+                match e{
+                    egui::Event::PointerMoved(p)=>pos=Some(*p),
+                    egui::Event::PointerGone=>pos=None,
+                    egui::Event::MouseWheel{unit,delta,..} if pos.is_some_and(|p|rect.contains(p))=>{
+                        amount+=delta.y*match unit{egui::MouseWheelUnit::Point=>1.,egui::MouseWheelUnit::Line=>32.,_=>rect.height()};
+                        return false;
+                    }
+                    _=>{}
+                }
+                true
+            });
+            if amount!=0. {ctx.data_mut(|d|d.insert_temp(popup.with("scroll"),amount));ctx.request_repaint();}
+        }
         // A click that reactivates a Type canvas must not start an insertion.
         if ctx.viewport_id()==egui::ViewportId::ROOT {
             let guard=egui::Id::unique("station.type-reactivation");

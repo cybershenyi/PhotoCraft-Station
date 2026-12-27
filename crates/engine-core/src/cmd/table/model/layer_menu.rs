@@ -159,7 +159,7 @@ fn duplication() -> Vec<CommandSpec> {
                     dup.name.clone_from(name);
                     typed = Some(name.clone());
                 }
-                let nid = doc.insert_above(Some(id), dup);
+                let nid = if crate::flow::copy_follows(doc,id) { doc.insert_below(Some(id),dup) } else { doc.insert_above(Some(id),dup) };
                 // A lone copy joins its original's link group, as in the reference application (#11217).
                 crate::layer_multi_cmds::relink_copies(doc, &[nid])?;
                 if !in_place {

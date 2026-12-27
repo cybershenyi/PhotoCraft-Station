@@ -68,3 +68,63 @@ fn a_colour_in_the_eye_menu_still_colours_the_layer() {
     let label = h.state().session.active().unwrap().doc.layer(id).unwrap().label;
     assert_eq!(label, photocraft_doc::LabelColor::Red, "the pick coloured the layer");
 }
+
+#[test]
+fn station_ancestor_eye() {
+    crate::i18n::set_current(crate::i18n::Lang::EN);
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width":400,"height":300})).unwrap();
+    s.execute("layer.new.layer", json!({"name":"Child"})).unwrap();
+    for name in ["Inner","Outer"] {
+        s.execute("layer.groupLayers", json!({"name":name})).unwrap();
+    }
+    s.execute("layer.layerStyle.colorOverlay", json!({"color":"#ff8000"})).unwrap();
+    let mut h = crate::layers_panel_nodes::harness(s);
+    let toggle = |h: &mut H, name: &str| {
+        let at = h.get_by_label(&format!("Visibility {name}")).rect().center();
+        click(h, at, Modifiers::NONE);
+        h.run_steps(4);
+    };
+    let ctx = h.ctx.clone();
+    for (theme, palette) in [("light", crate::theme::AppTheme::studio_light()), ("dark", crate::theme::AppTheme::studio())] {
+        ctx.set_theme(if theme=="light" {egui::Theme::Light}else{egui::Theme::Dark});
+        h.state_mut().apply_theme(&ctx, palette);
+        h.run_steps(5);
+        for phase in ["on","hidden","restored"] {
+            if phase != "on" { toggle(&mut h, "Outer"); }
+            assert_eq!(visible(&h, "Outer"), phase != "hidden");
+            assert!(visible(&h, "Child") && visible(&h, "Inner"));
+            if let Ok(dir) = std::env::var("PCS_SCREENSHOTS") {
+                h.render().unwrap().save(format!("{dir}/eyes-{theme}-{phase}.png")).unwrap();
+            }
+        }
+    }
+    toggle(&mut h, "Child");
+    toggle(&mut h, "Outer");
+    toggle(&mut h, "Outer");
+    assert!(!visible(&h, "Child"));
+}
+
+#[test]
+fn station_ancestor_eye_text_edit() {
+    use photocraft_doc::{LayerContent, LayerId};
+    let mut app = crate::PhotocraftApp::new(Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width":400,"height":300})).unwrap();
+    app.run("layer.new.layer", json!({"name":"Other item"})).unwrap();
+    app.run("layer.groupLayers", json!({"name":"Other"})).unwrap();
+    app.run("layer.setExpanded", json!({"all":true,"expanded":false})).unwrap();
+    let id = LayerId(app.run("type.create", json!({"text":"Chapter","x":120,"y":80,"size":30})).unwrap()["layer"].as_u64().unwrap());
+    for name in ["Inner","Outer"] {
+        app.run("layer.groupLayers", json!({"name":name})).unwrap();
+    }
+    app.run("layer.setExpanded", json!({"all":true,"expanded":false})).unwrap();
+    app.session.select_layer(id).unwrap();
+    let ctx = app.ctx().clone();
+    crate::type_tool::edit_active(&mut app,&ctx).unwrap();
+    for name in ["Outer","Inner","Other"] {
+        let layer = app.session.active().unwrap().doc.layer(layer_id(&app,name)).unwrap();
+        let LayerContent::Group(g) = &layer.content else { panic!() };
+        assert_eq!(g.expanded,name!="Other");
+    }
+    assert_eq!(app.ui.text_edit.as_ref().unwrap().layer,id.0);
+}

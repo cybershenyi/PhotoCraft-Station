@@ -365,6 +365,8 @@ pub(crate) fn status(app: &mut PhotocraftApp, ui: &mut Ui, bar_width: f32) {
     let mini = bar_width < 1210.;
     ui.horizontal(|ui| {
         let v=ui.visuals_mut();
+        v.widgets.inactive.bg_fill=Color32::TRANSPARENT;
+        v.widgets.inactive.weak_bg_fill=Color32::TRANSPARENT;
         v.widgets.inactive.bg_stroke=egui::Stroke::NONE;
         v.widgets.hovered.bg_stroke=egui::Stroke::NONE;
         v.widgets.active.bg_stroke=egui::Stroke::NONE;
@@ -416,7 +418,7 @@ pub(crate) fn status(app: &mut PhotocraftApp, ui: &mut Ui, bar_width: f32) {
         if r.clicked() {
             panel = Some(("studioTimer", r.rect));
         }
-        let r = ui.button(crate::i18n::station("在线音乐"));
+        let r = ui.add(Button::new(crate::i18n::station("在线音乐")).frame_when_inactive(false));
         if r.clicked() {
             panel = Some(("studioMusic", r.rect));
         }

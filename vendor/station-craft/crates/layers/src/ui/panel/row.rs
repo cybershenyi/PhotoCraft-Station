@@ -307,6 +307,7 @@ fn paint_mask_marks(painter: &ContentPainterCx<'_>, rect: Rect, mask: &MaskInfo,
 fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, row: ListRow<'r>, bar: bool) -> ListRow<'r> {
     let words = cx.words;
     let on = match info.view {
+        LayerView::Preview if info.hidden_by_parent => "station-eye-muted",
         LayerView::Preview => "eye",
         LayerView::Outline => "eye_outline",
         LayerView::Template => "layer_template",
@@ -314,10 +315,14 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
     let face = ToggleFace::icons(IconId::new(on), IconId::new("eye_off"));
     // A hidden layer's eye cell shows an empty square box with no icon, also under the pointer (the reference
     // application, photocraft#16321, #20350).
-    let mut eye = ToggleCell::new(EYE, face, ToggleState::of(info.visible), named(&words.visibility, &info.name)).off_box();
-    if !bar && let Some([r, g, b]) = info.custom_label {
+    // Mixed keeps the open glyph but paints it with the theme's inactive ink.
+    // Toggle handling still reads info.visible, including during click-drag sweeps.
+    let inherited = info.visible && info.hidden_by_parent;
+    let state = if inherited { ToggleState::Mixed } else { ToggleState::of(info.visible) };
+    let mut eye = ToggleCell::new(EYE, face, state, named(&words.visibility, &info.name)).off_box();
+    if !bar && !inherited && let Some([r, g, b]) = info.custom_label {
         eye = eye.fill(DataColor::new(Color32::from_rgb(r, g, b)));
-    } else if !bar && let Some(color) = info.label {
+    } else if !bar && !inherited && let Some(color) = info.label {
         eye = eye.fill(DataColor::new(paint_color(color.fill())));
     }
     let mut row = row.toggle(eye);
@@ -428,7 +433,10 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id, display:
                 if let Some(icon) = glyph.clone() {
                     let side = rect.width().min(rect.height()).min(16.0);
                     let at = Rect::from_center_size(rect.center(), vec2(side, side));
-                    painter.icon(at, &IconSpec::svg(icon).data_color(DataColor::new(Color32::from_rgb(55, 153, 238))));
+                    let color = if icon == IconId::new("station-master") || icon == IconId::new("station-instance") {
+                        if painter.painter.ctx().global_style().visuals.dark_mode {Color32::from_rgb(244,109,217)} else {Color32::from_rgb(173,22,147)}
+                    } else {Color32::from_rgb(55,153,238)};
+                    painter.icon(at, &IconSpec::svg(icon).data_color(DataColor::new(color)));
                 }
                 return;
             }
@@ -529,19 +537,27 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id, display:
 
 fn sub_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id, group: SubRowGroup, index: Option<usize>) -> ListRow<'r> {
     let rows = cx.tree.sub_rows(id, group);
+    let header_hidden = index.is_some() && rows.as_ref().is_some_and(|rows| !rows.header.on);
     let sub = rows.and_then(|rows| match index {
         None => Some(rows.header),
         Some(at) => rows.items.into_iter().nth(at),
     });
     let Some(sub) = sub else { return ListRow::new("").layer(true) };
     let words = cx.words;
-    let layer_name = cx.tree.info(id).name;
+    let owner = cx.tree.info(id);
+    let inherited = owner.hidden_by_parent || !owner.visible || header_hidden;
+    let layer_name = owner.name;
     let mut row = ListRow::new(sub.label.clone()).layer(true).description(sub_row_description(words, group, &layer_name));
     if !sub.on {
         row = row.ink(RowInk::Dimmed);
     }
     if sub.eye_shown {
-        row = row.toggle(ToggleCell::eye(EYE, sub.on).empty_off().name(named(&words.visibility, &sub.label)));
+        let mut eye = ToggleCell::eye(EYE, sub.on).empty_off().name(named(&words.visibility, &sub.label));
+        if sub.on && inherited {
+            eye.face = ToggleFace::icons(IconId::new("station-eye-muted"), IconId::new("eye_off"));
+            eye.state = ToggleState::Mixed;
+        }
+        row = row.toggle(eye);
     }
     let size = cx.options.thumbnail_size;
     let header_mask = group == SubRowGroup::SmartFilters && index.is_none() && sub.mask && size != ThumbSize::None;
