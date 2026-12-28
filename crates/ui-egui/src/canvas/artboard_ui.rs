@@ -3,6 +3,8 @@
 //! the document is `layer.artboard.set` and friends. View › Fit Artboard on Screen is the
 //! canvas's `ViewCommands::FitArtboard`, aimed at the active frame `pages` marks.
 
+mod grid;
+
 use std::sync::Arc;
 
 use craft::behavior::EditEvent;
@@ -147,6 +149,17 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
         let title = request.title.as_ref().map_or_else(|| crate::color_picker_ui::title_for(tl!("Color")), |t| t.as_str().to_string());
         let rgb = request.color.map_or([1.0; 3], Srgba::to_rgb_array);
         crate::color_picker_ui::open_for_command(app, &title, rgb, "layer.artboard.set", json!({"layer": id, "background": "custom"}));
+    }
+    if let Some(st) = app.session.active()
+        && let Some(g) = grid::controls(ui, st.doc.id.0, st.doc.artboards().len())
+    {
+        let params = json!({"rows": g.rows, "columns": g.columns, "gap": g.gap, "vertical": g.vertical});
+        if let Err(e) = app.run("layer.artboard.arrange", params)
+            .and_then(|_| crate::menus::invoke(app, ui.ctx(), "view.fitOnScreen", json!({})))
+        {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
     }
 }
 

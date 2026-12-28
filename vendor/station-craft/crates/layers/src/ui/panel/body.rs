@@ -47,6 +47,7 @@ pub(super) fn show_body<T: LayerTree>(
     reveal: &RevealPlan<T::Id>,
     no_matches_message: Option<(&Label, bool)>,
     lock_name: &Label,
+    statuses: &[(T::Id, String)],
 ) -> BodyOutput<T::Id> {
     let tree = cx.tree;
     let filtered = rows.filtered();
@@ -114,7 +115,12 @@ pub(super) fn show_body<T: LayerTree>(
             hovered = Some(id.clone());
         }
         let label = if let LayerRowKey::Layer(id) = key {
-            let name = tree.info(id).name;
+            let mut name = tree.info(id).name;
+            let status = statuses.iter().find(|(owner, _)| owner == id);
+            if let Some((_, text)) = status {
+                name.push_str(" · ");
+                name.push_str(text);
+            }
             let depth = rows.rows().get(item.at).map_or(0, |r| r.paint_depth);
             let room = item.cells().iter().find(|(k,_)| k == &NAME).map_or(0., |(_,r)| r.width());
             let width = (room - 18. * depth as f32 - 64.).max(38.);
@@ -133,7 +139,7 @@ pub(super) fn show_body<T: LayerTree>(
                     if fits(&shorten(mid)) { lo = mid; } else { hi = mid; }
                 }
                 Some(shorten(lo))
-            } else { None }
+            } else { status.map(|_| name) }
         } else { None };
         let row = build_row(cx, key, label);
         // Sub-row placement indents the glyph. Keep the original column edge for its divider.

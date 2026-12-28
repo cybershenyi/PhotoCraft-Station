@@ -3,9 +3,10 @@
 use super::*;
 use egui::{DragAndDrop, Ui};
 use photocraft_compose::studio_filters::{self as fx, Filter};
-const LABELS: [&str; 7] = ["高斯模糊", "动感模糊", "波纹", "锐化", "马赛克", "颗粒", "浑厚 Plus"];
+use crate::smart_ui::LIVE_NAMES as LABELS;
 #[derive(Default)]
 pub(super) struct Editor {
+    focus: Option<(u64, usize)>,
     source: Option<(u64, u64, Option<usize>)>,
     pending: Option<(u64, u64, Vec<Filter>)>,
 }
@@ -18,7 +19,7 @@ struct Drag {
 }
 fn handle(ui: &mut Ui, doc: u64, source: u64, index: Option<usize>) {
     let (rect, r) = ui.allocate_exact_size(egui::vec2(18., 22.), egui::Sense::drag());
-    let r = r.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("拖到目标图层，按住 Option 可复制");
+    let r = r.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("拖到目标图层，按住 Option / Alt 可复制");
     let ink = ui.style().interact(&r).text_color();
     for y in [-5., 0., 5.] {
         for x in [-2.5, 2.5] {
@@ -96,7 +97,7 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut Ui) {
     let len = stack.len();
     for (i, f) in stack.iter_mut().enumerate() {
         ui.push_id(i, |ui| {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
+            let card = egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     handle(ui, doc, id, Some(i));
                     changed |= crate::export_dialog::studio::station_check(ui, &mut f.enabled, LABELS[f.kind as usize]).changed();
@@ -130,6 +131,10 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut Ui) {
                     changed |= ui.add(egui::Slider::new(&mut f.mix, 0..=100).text("混合").suffix("%")).changed();
                 });
             });
+            if state.focus == Some((id, i)) {
+                card.response.scroll_to_me(Some(egui::Align::Center));
+                state.focus = None;
+            }
         });
     }
     if let Some((i, j)) = swap {
@@ -141,7 +146,7 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut Ui) {
         changed = true;
     }
     if !stack.is_empty() {
-        ui.small("拖到其他图层可移动，按住 Option 拖动可复制。");
+        ui.small("拖到其他图层可移动，按住 Option / Alt 拖动可复制。");
     }
     if let Some(params) = copy {
         app.delivery.message = app.run("layer.liveFilters", params).err().unwrap_or_default();
@@ -160,6 +165,7 @@ fn apply(app: &mut PhotocraftApp, id: u64, stack: Vec<Filter>) {
 
 pub(crate) fn group_filter_kind(id:&str)->Option<u8>{
     Some(match id {
+        "filter.noise.median"=>fx::MEDIAN,
         "filter.blur.gaussianBlur"=>0,
         "filter.blur.motionBlur" => 1,
         "filter.distort.ripple" => 2,
@@ -174,24 +180,31 @@ pub(crate) fn text_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> 
     let kind = group_filter_kind(id)?;
     let st = app.session.active()?;
     let layer = st.doc.layer(st.active_layer?)?;
-    if !(layer.is_group() || matches!(layer.content,photocraft_doc::LayerContent::Text(_)))
+    if !(layer.is_group() || matches!(layer.content,photocraft_doc::LayerContent::Text(_) | photocraft_doc::LayerContent::Raster(_)))
+        || app.layer_mask_targeted() || photocraft_engine::channel_cmds::edits_channel(&app.session)
+        || !matches!(photocraft_engine::color_channels::target(&app.session, params), Ok(None))
+        || st.doc.effective_locks(layer.id).pixels || st.doc.effective_locks(layer.id).all
         || st.doc.mode != photocraft_color::ColorMode::Rgb || st.doc.depth != photocraft_color::SampleType::U8
         || st.doc.selection.is_some() || params.as_object().is_some_and(|o|!o.is_empty()) {return None;}
     let mut stack=fx::read(layer);
     if stack.len() >= fx::MAX {return Some(Err("智能滤镜已达上限，请先移除一个滤镜".into()));}
-    stack.push(Filter{kind,radius:if kind==1 {12}else{4},angle:0,mix:100,enabled:true});
-    Some(write_stack(app,layer.id.0,stack).inspect(|_| {
-        app.delivery.live.pending=None;
-        if let Err(e)=crate::panel_docking::show_panel(app,"studioFilters",Some(true)){app.delivery.message=e;}
+    stack.push(Filter{kind,radius:match kind {1=>12, fx::MEDIAN=>1,_=>4},angle:0,mix:100,enabled:true});
+    let target=layer.id.0;
+    let index=stack.len()-1;
+    Some(write_stack(app,target,stack).inspect(|_| {
+        open_row(app, target, index);
     }))
 }
 
+pub(crate) fn open_row(app:&mut PhotocraftApp, layer:u64, index:usize) {
+    app.delivery.live.pending=None;
+    app.delivery.live.focus=Some((layer,index));
+    if let Err(e)=crate::panel_docking::show_panel(app,"studioFilters",Some(true)){app.delivery.message=e;}
+}
+
 fn write_stack(app: &mut PhotocraftApp, id: u64, stack: Vec<Filter>) -> Result<Value,String> {
-    let values = stack
-        .into_iter()
-        .map(|f| json!({"kind":fx::KINDS[f.kind as usize],"radius":f.radius,"angle":f.angle,"mix":f.mix,"enabled":f.enabled}))
-        .collect::<Vec<_>>();
-    app.run("layer.liveFilters", json!({"layer":id,"filters":values}))
+    let (command, params) = crate::smart_ui::live_action(LayerId(id), &stack);
+    app.run(&command, params)
 }
 
 pub(crate) fn weight_active(app:&PhotocraftApp)->bool{

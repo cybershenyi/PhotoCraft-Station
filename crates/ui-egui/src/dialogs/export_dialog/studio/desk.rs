@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 mod area;
+mod board;
 mod candidates;
 mod console;
 mod contact;

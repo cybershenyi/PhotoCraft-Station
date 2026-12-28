@@ -317,11 +317,13 @@ pub enum AntiAlias {
     Strong,
     #[default]
     Smooth,
-    /// Photoshop's "Windows" (platform grayscale) anti-aliasing; rendered like `Sharp`.
+    /// Photoshop's "Windows" (platform grayscale) anti-aliasing; uses grayscale coverage.
     Windows,
-    /// Photoshop's "Windows LCD" (platform subpixel) anti-aliasing; rendered like `Sharp` (we
+    /// Photoshop's "Windows LCD" (platform subpixel) anti-aliasing; uses grayscale coverage (we
     /// never produce colour-fringed subpixel text in document pixels).
     WindowsLcd,
+    /// Snap glyph origins to document pixels and threshold coverage.
+    WindowsMono,
 }
 
 /// Warp text settings (Photoshop `warp` descriptor), applied to the glyph outlines by

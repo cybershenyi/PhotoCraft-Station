@@ -106,11 +106,23 @@ pub(super) fn raster(doc: &Document, r: Rect, pic: &RgbaImage, name: &str) -> Re
     Ok(layer)
 }
 pub(super) fn place(app: &mut PhotocraftApp, r: Rect, pic: &RgbaImage, name: &str, mask: Option<Surface>) -> Result<(), String> {
-    place_colored(app,r,pic,name,mask,photocraft_doc::LabelColor::None,None)
+    place_colored(app,r,pic,name,mask,photocraft_doc::LabelColor::None,None,None)
 }
-pub(super) fn place_colored(app:&mut PhotocraftApp,r:Rect,pic:&RgbaImage,name:&str,mask:Option<Surface>,color:photocraft_doc::LabelColor, custom:Option<[u8;3]>)->Result<(),String>{
+pub(super) fn place_colored(app:&mut PhotocraftApp,r:Rect,pic:&RgbaImage,name:&str,mask:Option<Surface>,color:photocraft_doc::LabelColor, custom:Option<[u8;3]>,board:Option<LayerId>)->Result<(),String>{
     let mut layer = masked_raster(app, r, pic, name, mask)?;
     photocraft_engine::layer_label_cmds::assign(&mut layer,color,custom);
+    if let Some(id) = board {
+        // NewPlain keeps expanded results inside the captured page even if
+        // their nontransparent pixels have a centre outside the board.
+        return app.session.edit(name, move |doc, active| {
+            let (path, _) = layer_place::insertion_point(doc, Some(id), &layer, layer_place::Place::NewPlain);
+            if doc.layer_at(&path).map(|l| l.id) != Some(id) {
+                return Err(EngineError::Other("无法置入原画板，返图保留在候选图库".into()));
+            }
+            *active = Some(layer_place::insert_new(doc, Some(id), layer, layer_place::Place::NewPlain));
+            Ok(())
+        }).map_err(|e| e.to_string());
+    }
     let anchor = app.session.active().and_then(|st| st.active_layer);
     insert(app, name, layer, anchor)
 }

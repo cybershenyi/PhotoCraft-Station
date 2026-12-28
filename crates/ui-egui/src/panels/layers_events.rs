@@ -124,7 +124,17 @@ fn toggle_actions(doc: &photocraft_doc::Document, toggle: LayerToggle<LayerId>, 
                 actions.push(("layer.setEffectsVisible".into(), p));
             }
             (LayerColumn::Visibility, LayerRowKey::Filters(id, row)) => {
-                let Some(LayerContent::Smart(sm)) = layer(id).map(|l| &l.content) else { continue };
+                let Some(owner) = layer(id) else { continue };
+                let LayerContent::Smart(sm) = &owner.content else {
+                    let mut stack = photocraft_compose::studio_filters::read(owner);
+                    if row.is_none() {
+                        actions.push(("layer.liveFilters".into(), json!({"layer":id.0, "visible":on})));
+                    } else if let Some(i) = row.and_then(|r| filter_index(id, r)) {
+                        stack[i].enabled = on;
+                        actions.push(crate::smart_ui::live_action(*id, &stack));
+                    }
+                    continue;
+                };
                 match row.and_then(|r| filter_index(id, r)) {
                     None if row.is_none() && sm.filters_enabled != on => actions.push(("layer.smartFilter.disableSmartFilters".into(), json!({"layer": id.0}))),
                     Some(i) if sm.smart_filters.get(i).is_some_and(|f| f.visible != on) => {
@@ -316,8 +326,17 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
                 }
                 LayerDrop::SubRows(mv) if mv.group == SubRowGroup::SmartFilters => {
                     let (Some(from), Some(to)) = (filter_index(&mv.layer, mv.from), filter_index(&mv.layer, mv.to)) else { return };
+                    let Some(owner) = layer(&mv.layer) else { return };
+                    let to = to + usize::from(mv.copy && mv.to <= mv.from);
                     crate::smart_ui::pick(&mut app.smart_filter_picks, doc.id, (mv.layer.0, Some(to)));
-                    actions.push(("layer.smartFilter.move".into(), json!({"layer": mv.layer.0, "index": from, "to": to})));
+                    if matches!(owner.content, LayerContent::Smart(_)) {
+                        actions.push(("layer.smartFilter.move".into(), json!({"layer":mv.layer.0, "index":from, "to":to, "copy":mv.copy})));
+                    } else {
+                        let mut stack = photocraft_compose::studio_filters::read(owner);
+                        let item = if mv.copy { stack[from] } else { stack.remove(from) };
+                        stack.insert(to, item);
+                        actions.push(crate::smart_ui::live_action(mv.layer, &stack));
+                    }
                     if active != Some(mv.layer) {
                         actions.push(("layer.select".into(), json!({"layer": mv.layer.0})));
                     }
@@ -334,7 +353,12 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
                             }
                             LayerRowKey::Filters(from, r) => {
                                 let index = r.and_then(|r| filter_index(from, r));
-                                actions.push(crate::smart_ui::drop_action(from.0, index, t.to, t.copy));
+                                if r.is_some() && index.is_none() { continue; }
+                                if layer(from).is_some_and(|l| matches!(l.content, LayerContent::Smart(_))) {
+                                    actions.push(crate::smart_ui::drop_action(from.0, index, t.to, t.copy));
+                                } else {
+                                    actions.push(("layer.liveFilters".into(), json!({"layer":t.to.0,"source":from.0,"index":index,"copy":t.copy})));
+                                }
                             }
                             _ => {}
                         }
@@ -379,7 +403,12 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
                                 }
                                 actions.push(("layer.layerStyle.clear".into(), p));
                             }
-                            LayerRowKey::Filters(id, r) => actions.push(crate::smart_ui::trash_action((id.0, r.and_then(|r| filter_index(id, r))))),
+                            LayerRowKey::Filters(id, r) => {
+                                let index = r.and_then(|r| filter_index(id, r));
+                                if r.is_none() || index.is_some() {
+                                    actions.push(crate::smart_ui::delete_action(&doc, (id.0, index)));
+                                }
+                            }
                             LayerRowKey::Mask(id, part) => {
                                 if let Some(kind) = mask_kind(*part) {
                                     actions.push(crate::mask_trash_prompt::drop_action(id.0, kind, mods.alt));
@@ -521,7 +550,16 @@ fn activate(
             crate::layer_style::open_for_layer(app, id, kind);
         }
         LayerRowKey::Filters(id, Some(row)) => {
-            let Some(LayerContent::Smart(sm)) = doc.layer(id).map(|l| &l.content) else { return };
+            let Some(owner) = doc.layer(id) else { return };
+            let LayerContent::Smart(sm) = &owner.content else {
+                #[cfg(any(target_os="macos",windows))]
+                if let Some(index) = layers_tree::filter_index(doc, &id, row)
+                    && (active == Some(id) || app.run("layer.select", json!({"layer":id.0})).is_ok())
+                {
+                    crate::export_dialog::studio::live::open_row(app, id.0, index);
+                }
+                return;
+            };
             let Some(index) = sm.smart_filters.len().checked_sub(1).and_then(|last| last.checked_sub(row)) else { return };
             if active != Some(id) && app.run("layer.select", json!({"layer": id.0})).is_err() {
                 return;
@@ -639,7 +677,7 @@ fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>, 
         LayersFooterAction::Delete { confirm, .. } => {
             // A selected Smart Filter row is what Delete removes, as in Photoshop (#4751).
             if let Some(picked) = picked {
-                actions.push(crate::smart_ui::trash_action(picked));
+                actions.push(crate::smart_ui::delete_action(&doc, picked));
                 crate::smart_ui::deselect(&mut app.smart_filter_picks, doc.id);
                 return;
             }

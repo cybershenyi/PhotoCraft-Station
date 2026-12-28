@@ -256,6 +256,8 @@ mod tests {
     }
 }
 
+mod strip;
+
 // Register against the immutable input. Score only textured pixels along
 // the perimeter so replacement content in the centre cannot drive the fit.
 pub(super) fn register(pic:RgbaImage, reference:&RgbaImage,area:Area)->RgbaImage {
@@ -273,6 +275,9 @@ pub(super) fn register(pic:RgbaImage, reference:&RgbaImage,area:Area)->RgbaImage
         };
         &scaled
     };
+    if let Some(restored) = strip::correct(reference,probe,&pic) {
+        return restored;
+    }
     let grey=|im:&RgbaImage,x:i32,y:i32|{let p=im.get_pixel(x as u32,y as u32);(p[0] as i32+2*p[1] as i32+p[2] as i32)/4};
     let mut samples=Vec::new();
     let (cx,cy)=(w as i32/2,h as i32/2);

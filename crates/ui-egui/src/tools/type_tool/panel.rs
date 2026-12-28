@@ -207,13 +207,16 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
             let width=ui.available_width();
             let words=Env::of(ui).words::<TypeOptionWords>();
             let active=values::anti_alias(app);
+            let mono = values::windows_mono(app);
+            let mono_title = if zh { "Windows 风格无抗锯齿" } else { "Windows-style No Anti-Alias" };
             let mut name=active.map(|m|m.label(&words).as_str().to_owned()).unwrap_or_else(||"—".to_string());
+            if mono { name = mono_title.into(); }
             #[cfg(any(target_os="macos",windows))]
             if crate::export_dialog::studio::live::weight_active(app){name=crate::i18n::station("浑厚 Plus").into();}
             let picker = egui::ComboBox::from_id_salt("aa").width(width).height(420.).truncate().selected_text(name).show_ui(ui,|ui|{
                 for m in values::anti_alias_methods(){
                     #[cfg(any(target_os="macos",windows))]
-                    if m == TextAntiAlias::Strong {
+                    if m == TextAntiAlias::Smooth {
                         crate::export_dialog::studio::live::weight_control(app,ui);
                     }
                     let mut selected=active==Some(m);
@@ -228,7 +231,14 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
                         values::station_aa(app,m);
                     }
                 }
-
+                let mut show_mono = mono;
+                #[cfg(any(target_os="macos",windows))]
+                { show_mono &= !crate::export_dialog::studio::live::weight_active(app); }
+                if ui.selectable_label(show_mono, mono_title).clicked() {
+                    #[cfg(any(target_os="macos",windows))]
+                    crate::export_dialog::studio::live::weight_off(app);
+                    values::run_command(app, "type.antiAlias.windowsMono");
+                }
             }).response.on_hover_text(if zh{"文字抗锯齿"}else{"Anti-aliasing"});
             ui.ctx().accesskit_node_builder(picker.id, |node| node.set_label(words.anti_alias.as_str()));
         }
@@ -246,7 +256,7 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
         let size_width = unit-align_width-if sizing_menu { 8. } else { 0. };
         let current=values::paragraph_panel_values(app).align;
         for (i,(align,key,hint)) in [(TextAlign::Left,"left","左对齐"),(TextAlign::Center,"center","居中"),(TextAlign::Right,"right","右对齐")].into_iter().enumerate(){
-            let resp=ui.add(egui::Button::selectable(current == Some(align), "").frame_when_inactive(false).min_size(egui::vec2(align_width,26.))).on_hover_text(crate::i18n::station(hint));
+            let resp=ui.add(egui::Button::selectable(current == Some(align), "").min_size(egui::vec2(align_width,26.))).on_hover_text(crate::i18n::station(hint));
             ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label(crate::i18n::station(hint)));
             let center=resp.rect.center();
             for n in 0..4{
@@ -353,7 +363,7 @@ mod character_panel_language_tests;
 
 #[cfg(any(target_os = "macos", windows))]
 fn size_icon(ui:&mut egui::Ui,label:&str,width:f32,selected:bool,enabled:bool)->egui::Response{
-    let r=ui.add_enabled(enabled,egui::Button::selectable(selected, "").frame_when_inactive(false).min_size(egui::vec2(width,26.)));
+    let r=ui.add_enabled(enabled,egui::Button::selectable(selected, "").min_size(egui::vec2(width,26.)));
     let color=if enabled {ui.visuals().text_color()}else{ui.visuals().weak_text_color()};
     let stroke=egui::Stroke::new(1.35,color);
     let pt=|x,y|r.rect.center()+if label=="自动高度"{egui::vec2(y,x)}else{egui::vec2(x,y)};

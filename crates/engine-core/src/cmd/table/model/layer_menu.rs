@@ -78,7 +78,7 @@ fn creation() -> Vec<CommandSpec> {
             "Studio Live Filters",
             ["Layer"],
             None,
-            r#"{"layer":id?,"filters":array?,"source":id?,"index":uint?,"copy":bool?}"#,
+            r#"{"layer":id?,"filters":array?,"source":id?,"index":uint?,"slot":uint?,"copy":bool?,"visible":bool?}"#,
             has_layer,
             crate::flow::live_filters
         ),

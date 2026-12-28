@@ -319,7 +319,7 @@ fn thumb_badge(l: &Layer) -> Option<ThumbBadge> {
 fn smart_filter_count(doc: &Document, id: &LayerId) -> usize {
     match doc.layer(*id).map(|l| &l.content) {
         Some(LayerContent::Smart(sm)) => sm.smart_filters.len(),
-        _ => 0,
+        _ => doc.layer(*id).map_or(0, |l| photocraft_compose::studio_filters::read(l).len()),
     }
 }
 
@@ -437,6 +437,9 @@ impl LayerTree for PhotoLayers {
             });
             info.has_smart_filters = !sm.smart_filters.is_empty();
             info.smart_filters_enabled = sm.filters_enabled;
+        } else {
+            info.has_smart_filters = !photocraft_compose::studio_filters::read(l).is_empty();
+            info.smart_filters_enabled = photocraft_compose::studio_filters::enabled(l);
         }
         // Smart objects, shape and video layers show their pixels as any layer does; only the badge tells them apart
         // (#4584, #20359). A frame's badge is its content's, on the content cell (#20356).
@@ -535,7 +538,19 @@ impl LayerTree for PhotoLayers {
                 Some(SubRows::new(header, items))
             }
             SubRowGroup::SmartFilters => {
-                let LayerContent::Smart(sm) = &l.content else { return None };
+                let LayerContent::Smart(sm) = &l.content else {
+                    use photocraft_compose::studio_filters as fx;
+                    let stack = fx::read(l);
+                    if stack.is_empty() { return None; }
+                    let mut header = SubRow::new(tl!("Smart Filters"));
+                    header.on = fx::enabled(l);
+                    let items = stack.iter().rev().map(|f| {
+                        let mut row = SubRow::new(crate::smart_ui::live_label(f.kind));
+                        row.on = f.enabled;
+                        row
+                    }).collect();
+                    return Some(SubRows::new(header, items));
+                };
                 if sm.smart_filters.is_empty() {
                     return None;
                 }

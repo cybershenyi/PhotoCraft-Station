@@ -9,6 +9,7 @@ pub(super) struct Draft {
     pub source_count: usize,
     pub studio_batch: Option<usize>,
     pub target: Option<u64>,
+    pub board: Option<board::Board>,
     pub area: Option<Area>,
     pub preserve:Option<photocraft_geom::Rect>,
     pub selection: Option<Surface>,
@@ -91,6 +92,7 @@ impl Task {
         if st.doc.bounds() != area.canvas {
             return Err("画布尺寸有变，结果已保留为候选".into());
         }
+        if let Some(board) = self.draft.board { board.check(&st.doc)?; }
         let mask = area.mask(self.draft.selection.as_ref(), self.draft.range)?;
         while self.applied < self.images.len() {
             let path = &self.images[self.applied];
@@ -122,7 +124,8 @@ impl Task {
             use photocraft_doc::LabelColor::{Green,Orange,Blue,Gray,Red,Violet,Yellow,Seafoam};
             let color=[Green,Orange,Blue,Gray,Red,Violet,Yellow,Seafoam].get(i).copied().unwrap_or(Gray);
             pixels::place_colored(app, area.edit, &pic, &label, mask.clone(),color,
-                (i == 0 || self.draft.seat.model.starts_with("gpt-image")).then_some(photocraft_engine::layer_label_cmds::CHATGPT_GREEN))?;
+                (i == 0 || self.draft.seat.model.starts_with("gpt-image")).then_some(photocraft_engine::layer_label_cmds::CHATGPT_GREEN),
+                self.draft.board.map(|b| b.id))?;
             self.applied += 1;
             if let Some(id)=app.session.active().and_then(|s|s.active_layer){self.placed.push(id);}
             if opts.smart {
@@ -260,6 +263,10 @@ impl Desk {
         sources.extend(refs.iter().map(|p| p.bytes.clone()));
         if create { self.studio_batch += 1; }
         let target = st.map(|st| st.doc.id.0);
+        let board = st.zip(area).and_then(|(st, a)| {
+            selection.as_ref()?;
+            board::Board::capture(&st.doc, a.selected)
+        });
         for (i, mut seat) in requests {
             if !create { seat.create_size=0; seat.create_quality=0; seat.model_sizes.clear(); seat.model_quality.clear(); }
             let attach = !create && mode != 5 && mode != 4 && !self.range.candidate && seat.image;
@@ -267,6 +274,7 @@ impl Desk {
                 source_count: sources.len(),
                 directory: refs.iter().find_map(|r| r.directory.clone()),
                 studio_batch: create.then_some(self.studio_batch),
+                board,
                 target: if create { None } else { target },
                 area,
                 preserve,

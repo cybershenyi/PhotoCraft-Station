@@ -88,7 +88,7 @@ impl Editor {
             },
         )
     }
-    fn formatted(&self) -> Option<String> {
+    pub(super) fn formatted(&self) -> Option<String> {
         let mut date = self.date.unwrap_or([2000, 1, 1]);
         let mut result = self.source.clone();
         for ((r, value), label) in self.ranges.iter().zip(&self.values).zip(self.labels).rev() {
@@ -197,8 +197,8 @@ impl Editor {
         }
         ui.horizontal(|ui| {
             a.full = ui.button("整行").clicked();
-            a.cancel = ui.button("取消").clicked();
-            a.apply = ui.add_enabled(updated.is_some(), egui::Button::new("写入图层")).clicked() || enter && updated.is_some();
+            a.cancel = super::editor_click(ui.button("取消"));
+            a.apply = super::editor_click(ui.add_enabled(updated.is_some(), egui::Button::new("写入图层"))) || enter && updated.is_some();
         });
         a
     }

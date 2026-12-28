@@ -6813,6 +6813,7 @@ dependencies = [
  "craft-cms",
  "criterion",
  "flate2",
+ "photocraft-algo",
  "photocraft-color",
  "photocraft-doc",
  "photocraft-geom",

@@ -78,25 +78,23 @@ fn nothing(format: PixelFormat) -> Rendered {
     Rendered { surface: Surface::new(format), rect: Rect::new(0, 0, 0, 0) }
 }
 
-/// Maps raw area-coverage to the opacity Photoshop's anti-alias modes imply. Exponents above 1 thin
-/// the fringe (sharper); below 1 widen it (stronger smoothing).
+/// Patchy uses grayscale area coverage for all standard smoothed modes.
+/// Strong expands glyph outlines before coverage and suppresses faint edge pixels.
 pub(crate) fn shape_antialias_coverage(cv: f32, mode: AntiAlias) -> f32 {
     if !cv.is_finite() {
         return 0.0;
     }
     let cv = cv.clamp(0.0, 1.0);
     match mode {
-        AntiAlias::None => {
+        AntiAlias::None | AntiAlias::WindowsMono => {
             if cv >= 0.5 {
                 1.0
             } else {
                 0.0
             }
         }
-        AntiAlias::Smooth => cv,
-        AntiAlias::Strong => cv.powf(0.55),
-        AntiAlias::Crisp => cv.powf(1.35),
-        AntiAlias::Sharp | AntiAlias::Windows | AntiAlias::WindowsLcd => cv.powf(2.2),
+        AntiAlias::Strong if cv < 32.0 / 255.0 => 0.0,
+        AntiAlias::Smooth | AntiAlias::Strong | AntiAlias::Crisp | AntiAlias::Sharp | AntiAlias::Windows | AntiAlias::WindowsLcd => cv,
     }
 }
 
@@ -215,6 +213,56 @@ pub(crate) fn visible_color_passes(layout: &TextLayout, warp: Option<&Warp>) -> 
 /// the outlines with `warp` first (in text space). Faux bold glyphs are drawn from their outline
 /// thickened by [`faux_bold_radius`] ([`crate::embolden`]).
 fn draw(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, only: Option<&Pass>, warp: Option<&Warp>) {
+    draw_mode(layout, transform, sink, only, warp, AntiAlias::Smooth);
+}
+
+// Use an exact-size embedded strike only. A nearby strike would change glyph size.
+fn simsun_strike(sink: &mut impl LineSink, font: &skrifa::FontRef<'_>, id: GlyphId, pen: Xform, px: f32, bold: bool, trim: bool) -> bool {
+    use skrifa::bitmap::{BitmapData, BitmapFormat, BitmapStrikes};
+    let [sx, b, c, sy, x, y] = pen.0;
+    let ppem = -sy * f64::from(px);
+    if b != 0. || c != 0. || sx <= 0. || !(5.5..48.5).contains(&ppem) || (sx / -sy - 1.).abs() > 0.04 {
+        return false;
+    }
+    let Some(strikes) = BitmapStrikes::with_format(font, BitmapFormat::Ebdt) else { return false };
+    let Some(g) = strikes.iter().find(|s| s.ppem() == ppem.round() as f32).and_then(|s| s.get(id)) else { return false };
+    let BitmapData::Mask(mask) = g.data else { return false };
+    if mask.bpp != 1 || g.width > 96 || g.height > 96 || g.width == 0 || g.height == 0 {
+        return false;
+    }
+    let Ok(data) = mask.decode(g.width, g.height) else { return false };
+    let left = x.round() + f64::from(g.inner_bearing_x);
+    let top = y.round() - f64::from(g.inner_bearing_y);
+    let (w, h) = (g.width as i32, g.height as i32);
+    let bit = |i: i32, j: i32| (0..w).contains(&i) && (0..h).contains(&j) && data[(j * w + i) as usize] != 0;
+    let ink = |i, j| {
+        if !bit(i, j) {
+            return false;
+        }
+        if !trim || bit(i - 1, j) || bit(i + 1, j) {
+            return true;
+        }
+        ![-1, 1].into_iter().any(|d| (-1..=1).all(|k| !bit(i + k, j - d)) && (-3..=0).all(|k| bit(i + k, j + d)) && !bit(i + 3, j + d))
+    };
+    for j in 0..h {
+        let mut start = None;
+        for i in 0..=w + i32::from(bold) {
+            if ink(i, j) || (bold && ink(i - 1, j)) {
+                start.get_or_insert(i);
+            } else if let Some(a) = start.take() {
+                rect_to(sink, &Xform::IDENTITY, left + f64::from(a), top + f64::from(j), left + f64::from(i), top + f64::from(j + 1));
+            }
+        }
+    }
+    true
+}
+
+fn draw_mode(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, only: Option<&Pass>, warp: Option<&Warp>, mode: AntiAlias) {
+    let [a,b,c,d,_,_] = transform.0;
+    let scale = (a*d-b*c).abs().sqrt();
+    let stroke = if mode == AntiAlias::Strong {
+        0.125 / if scale.is_finite() && scale > 1e-6 { scale } else { 1.0 }
+    } else { 0.0 };
     let glyphs: Box<dyn Iterator<Item = &PlacedGlyph>> = match only {
         Some(p) => Box::new(p.glyphs.iter().filter_map(|&i| layout.glyphs.get(i))),
         None => Box::new(layout.glyphs.iter()),
@@ -248,17 +296,25 @@ fn draw(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, only: 
         let Some((glyph, bend)) = place(layout, g, &font, face.size_px, &coords, warp) else {
             continue;
         };
+        if matches!(mode, AntiAlias::None | AntiAlias::WindowsMono)
+            && bend.is_none() && !st.italic && st.weight == 400
+            && (st.font_family.eq_ignore_ascii_case("SimSun") || st.font_family == "宋体" || st.postscript_name.as_deref() == Some("SimSun"))
+            && simsun_strike(sink, &font, GlyphId::new(g.id), transform.mul(&glyph), face.size_px, st.faux_bold, mode == AntiAlias::WindowsMono)
+        {
+            continue;
+        }
         let settings = || DrawSettings::unhinted(Size::new(face.size_px), LocationRef::new(&coords));
         // Faux bold thickens the outline in font units, before faux italic and scaling, so the
         // slant and proportions apply to the bold shape as they do to a real bold face. Other
         // glyphs draw straight into the pen.
         let mut bold = None;
-        if st.faux_bold || face.embolden {
+        if st.faux_bold || face.embolden || stroke > 0.0 {
             let mut shape = crate::embolden::Outline::default();
             if outline.draw(settings(), &mut shape).is_err() {
                 continue;
             }
-            shape.embolden(f64::from(faux_bold_radius(face.size_px)));
+            let faux = if st.faux_bold || face.embolden { f64::from(faux_bold_radius(face.size_px)) } else { 0.0 };
+            shape.embolden(faux + stroke);
             bold = Some(shape);
         }
         let settings = settings();
@@ -267,7 +323,14 @@ fn draw(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, only: 
                 let mut ws = WarpSink { inner: &mut *sink, warp: w, post: *transform };
                 draw_glyph(&outline, settings, bold.as_ref(), &mut Pen::new(&mut ws, glyph));
             }
-            None => draw_glyph(&outline, settings, bold.as_ref(), &mut Pen::new(&mut *sink, transform.mul(&glyph))),
+            None => {
+                let mut placed = transform.mul(&glyph);
+                if mode == AntiAlias::WindowsMono {
+                    placed.0[4] = placed.0[4].round();
+                    placed.0[5] = placed.0[5].round();
+                }
+                draw_glyph(&outline, settings, bold.as_ref(), &mut Pen::new(&mut *sink, placed));
+            }
         }
     }
     let decorations: Box<dyn Iterator<Item = &DecorationRect>> = match only {
@@ -600,7 +663,9 @@ pub(crate) fn rasterize_passes(
     per_colour: bool,
 ) -> Rendered {
     let format = PixelFormat { alpha: true, ..format };
-    let rect = ink_rect_warped(layout, transform, warp);
+    let mut bounds = Bounds::default();
+    draw_mode(layout, &Xform(transform.m), &mut bounds, None, warp, antialias);
+    let rect = bounds.rect.map(rect_from_bounds).unwrap_or(Rect::EMPTY);
     let (w, h) = (rect.width() as usize, rect.height() as usize);
     let mut surface = Surface::new(format);
     if w == 0 || h == 0 || (w as u64) * (h as u64) > MAX_PIXELS {
@@ -612,7 +677,7 @@ pub(crate) fn rasterize_passes(
     }
     let n = format.mode.color_channels();
     let stride = n + 1;
-    let any_bold = colors.iter().any(|(_, b, _)| *b);
+    let any_bold = antialias == AntiAlias::Strong || colors.iter().any(|(_, b, _)| *b);
     // The accumulator (f32 per sample) is live while the output tiles are allocated.
     // u64 arithmetic: on a 32-bit target the usize product overflows before the budget check.
     let Some(acc_bytes) = (w as u64).checked_mul(h as u64).and_then(|n| n.checked_mul((stride * size_of::<f32>()) as u64)) else {
@@ -640,7 +705,7 @@ pub(crate) fn rasterize_passes(
         // (#8602). Outside its ink a colour's coverage is zero, so the result is the same.
         let sub = if per_colour {
             let mut b = Bounds::default();
-            draw(layout, &xf, &mut b, Some(pass), warp);
+            draw_mode(layout, &xf, &mut b, Some(pass), warp, antialias);
             b.rect.map(rect_from_bounds).unwrap_or(Rect::EMPTY).intersect(&whole)
         } else {
             whole
@@ -661,7 +726,7 @@ pub(crate) fn rasterize_passes(
         let Some(mut cov) = Coverage::try_new(sw, sh) else {
             return nothing(format);
         };
-        draw(layout, &xf, &mut cov, Some(pass), warp);
+        draw_mode(layout, &xf, &mut cov, Some(pass), warp, antialias);
         let Some(cov) = cov.finish() else {
             return nothing(format);
         };

@@ -56,7 +56,8 @@ pub(super) struct Proof {
     receipt_paths:Vec<std::path::PathBuf>,
     recent: Option<std::process::Child>,
     pub(super) detail:String,
-    pub(super) canvas_center: Option<[f32; 2]>,
+    #[cfg(target_os = "macos")]
+    pub(super) motion: Option<serde_json::Value>,
     pub(super) rename_requested:bool,
     receipt_theme:String,
     template_message: String,
@@ -85,8 +86,36 @@ impl Key {
         image::load_from_memory(&out.stdout).map(|img| img.to_rgba8()).map_err(|e| e.to_string())
     }
 }
+#[cfg(target_os = "macos")]
+pub(super) fn motion(app: &PhotocraftApp, archive: bool) -> Value {
+    let ctx = app.ctx();
+    let window = ctx.content_rect();
+    let canvas = app.last_canvas_rect.intersect(window);
+    let page = crate::canvas::active_view(app).zip(app.session.active()).map(|(view, st)| {
+        use craft::behavior::kurbo::Point;
+        let size = st.doc.size;
+        egui::Rect::from_two_pos(view.to_screen(Point::new(0., 0.)),
+            view.to_screen(Point::new(f64::from(size.width), f64::from(size.height)))).intersect(canvas)
+    }).filter(|r| r.is_positive()).unwrap_or(canvas);
+    let relative = |r: egui::Rect| {
+        let p = r.min - window.min;
+        [p.x/window.width(), p.y/window.height(), r.width()/window.width(), r.height()/window.height()]
+    };
+    let slot = ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("pcs-archive-slot")));
+    json!({"page": page.is_positive().then(||relative(page)), "archive":archive, "slot":slot.map(relative)})
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn archive_flight(app: &PhotocraftApp, path: &str) {
+    let Ok(mut command) = exe() else { return };
+    command.env("PCS_MOTION", motion(app, true).to_string()).arg("--archive").arg(path);
+    let _ = std::thread::Builder::new().name("archive-flight".into()).spawn(move || { let _ = command.status(); });
+}
+
 impl Proof {
     pub(super) fn floating(&mut self, p: &Path) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        let motion = self.motion.take();
         let mut stacking=false;
         if let Some(mut prior) = self.recent.take() {
             if matches!(prior.try_wait(), Ok(None)) {
@@ -97,6 +126,7 @@ impl Proof {
                     self.receipt_paths.push(p.to_owned());
                     let msg=serde_json::to_string(&serde_json::json!({
                         "paths": &self.receipt_paths,
+                        "motion": &motion,
                         "detail": &self.detail
                     })).map_err(|e|e.to_string())?;
                     if prior.stdin.as_mut().is_some_and(|pipe|writeln!(pipe,"{msg}").is_ok()){
@@ -116,8 +146,9 @@ impl Proof {
         let mut command = exe()?;
         command.env("PCS_FILES",serde_json::to_string(&self.receipt_paths).map_err(|e| e.to_string())?);
         command.env("PCS_ZH",if crate::i18n::current().code().starts_with("zh") {"1"}else{"0"});
-        if let Some([x, y]) = self.canvas_center {
-            command.env("PCS_CANVAS_CENTER", format!("{x} {y}"));
+        #[cfg(target_os = "macos")]
+        if let Some(value) = motion {
+            command.env("PCS_MOTION", value.to_string());
         }
         self.recent = Some(command.env("PCS_DETAIL",std::mem::take(&mut self.detail)).arg("--drag").arg(p).stdin(Stdio::piped()).spawn().map_err(|e| e.to_string())?);
         Ok(())

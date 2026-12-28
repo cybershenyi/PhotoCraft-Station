@@ -432,13 +432,13 @@ fn footer_and_drop_events_follow_the_targets() {
     send(&mut app, vec![LayersEvent::footer_drop(LayersFooterButton::Delete, vec![LayerRowKey::Filters(LayerId(a), None)])]);
     assert!(filter_commands(&app, a).is_empty());
 
-    // A filter dropped on another smart object moves there; with ⌥ it is copied; on a pixel layer nothing happens.
+    // A filter dropped on another smart object moves there; with ⌥ it is copied; supported filters transfer to pixel layers as live filters.
     type Transfer = (&'static str, &'static str, bool, bool, &'static [&'static str], &'static [&'static str]);
     let transfers: [Transfer; 4] = [
         ("onto another smart object: moves", OFFSET, false, false, &[BLUR], &[OFFSET]),
         ("⌥ onto another smart object: copies", BLUR, true, false, &[BLUR, OFFSET], &[BLUR]),
-        ("onto a pixel layer: nothing", BLUR, false, true, &[BLUR, OFFSET], &[]),
-        ("onto a pixel layer with ⌥: nothing", BLUR, true, true, &[BLUR, OFFSET], &[]),
+        ("onto a pixel layer: move", BLUR, false, true, &[OFFSET], &[]),
+        ("onto a pixel layer with ⌥: copy", BLUR, true, true, &[BLUR, OFFSET], &[]),
     ];
     for (case, filter, copy, onto_pixels, on_a, on_b) in transfers {
         let (mut app, a, b, c) = fresh();
@@ -448,7 +448,11 @@ fn footer_and_drop_events_follow_the_targets() {
         send(&mut app, vec![dropped(LayerDrop::Transfer(RowTransfer::new(vec![row], LayerId(to), copy)))]);
         assert_eq!(filter_commands(&app, a), on_a.to_vec(), "{case}: Smart A");
         assert_eq!(filter_commands(&app, b), on_b.to_vec(), "{case}: Smart B");
-        let changed = !on_b.is_empty();
+        if onto_pixels {
+            let stack = photocraft_compose::studio_filters::read(&layer(&app,c));
+            assert_eq!((stack.len(), stack[0].kind), (1,0));
+        }
+        let changed = onto_pixels || !on_b.is_empty();
         assert_eq!(app.session.active().unwrap().history.past_len(), steps + usize::from(changed), "{case}: one undo step");
     }
 
@@ -700,5 +704,79 @@ fn a_select_commits_an_open_text_edit_before_changing_the_selection() {
             let LayerContent::Text(t) = &app.session.active().unwrap().doc.layer(text).unwrap().content else { panic!("type must remain editable") };
             assert_eq!(t.text, "Preserved edit", "{case}: the edit was kept");
         }
+    }
+}
+
+#[cfg(any(target_os="macos", windows))]
+#[test]
+fn station_live_filter_median_drag_and_visibility() {
+    use photocraft_compose::studio_filters as fx;
+    let (mut s, _, smart, target) = smart_session();
+    let src = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    let mut app = app_of(s);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "filter.noise.median", json!({})).unwrap();
+    assert!(matches!(layer(&app, src).content, LayerContent::Raster(_)));
+    let original = fx::read(&layer(&app, src));
+    assert_eq!(original.len(), 1);
+    assert_eq!(original[0].kind, fx::MEDIAN);
+    let owner = LayerId(src);
+    let row = |i| LayerRowKey::Filters(owner, i);
+    let transfer = |i, id, copy| dropped(LayerDrop::Transfer(RowTransfer::new(vec![row(i)], LayerId(id), copy)));
+    let toggle = |i,on| LayersEvent::Toggle(LayerToggle::new(vec![row(i)], LayerColumn::Visibility, set(on)));
+    send(&mut app, vec![transfer(Some(0),target,true)]);
+    assert_eq!(fx::read(&layer(&app,target)), original);
+    send(&mut app, vec![toggle(Some(0),false),toggle(None,false)]);
+    assert!(!fx::enabled(&layer(&app,src)));
+    send(&mut app, vec![toggle(None,true)]);
+    assert!(fx::enabled(&layer(&app,src)));
+    assert!(!fx::read(&layer(&app,src))[0].enabled);
+    assert_eq!(fx::read(&layer(&app,target)), original);
+    send(&mut app, vec![toggle(Some(0),true),transfer(None,smart,true)]);
+    assert_eq!(filter_commands(&app, smart), ["filter.noise.median"]);
+    send(&mut app, vec![dropped(LayerDrop::SubRows(SubRowMove::new(owner, SubRowGroup::SmartFilters, 0, 0, true)))]);
+    assert_eq!(fx::read(&layer(&app,src)).len(), 2);
+    send(&mut app, vec![transfer(None,target,false)]);
+    assert!(fx::read(&layer(&app,src)).is_empty());
+    assert_eq!(fx::read(&layer(&app,target)).len(), 3);
+    app.session.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(fx::read(&layer(&app,src)).len(), 2);
+    assert_eq!(fx::read(&layer(&app,target)), original);
+}
+
+#[test]
+fn station_live_filter_copy_inside_smart_object() {
+    let (s,a,_,_) = smart_session();
+    let mut app = app_of(s);
+    let before = filter_commands(&app,a);
+    send(&mut app, vec![dropped(LayerDrop::SubRows(SubRowMove::new(LayerId(a),SubRowGroup::SmartFilters,1,0,true)))]);
+    let after = filter_commands(&app,a);
+    assert_eq!(&after[..2], &before);
+    assert_eq!(after[2], before[0]);
+}
+
+#[test]
+fn station_live_filter_rows_survive_theme_switch() {
+    use crate::theme::AppTheme;
+    use egui_kittest::{Harness, kittest::Queryable};
+    let (mut s, id, _) = session();
+    s.execute("layer.liveFilters", json!({"layer":id,"filters":[{"kind":"median","radius":3}]})).unwrap();
+    let app = app_of(s);
+    let ctx = app.ctx().clone();
+    PhotocraftApp::setup_context(&ctx, Default::default());
+    let mut h = Harness::builder()
+        .with_context(ctx.clone())
+        .with_size(egui::vec2(500., 700.))
+        .with_max_steps(64)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::panels::layers::layers(app, ui), app);
+    for theme in [AppTheme::studio_light(),AppTheme::studio()] {
+        h.state_mut().set_theme(&ctx,theme);
+        h.run_steps(5);
+        let label = crate::smart_ui::live_label(photocraft_compose::studio_filters::MEDIAN);
+        assert!(h.query_all_by_label_contains(label).any(|n| n.rect().is_positive()));
+        let row = LayerRowKey::Filters(LayerId(id),Some(0));
+        send(h.state_mut(),vec![LayersEvent::Select(LayerSelect::new(SelectionChange::Set(vec![LayerId(id)]), None).on_row(&row))]);
+        h.run_steps(3);
+        assert_eq!(crate::panels::listed_filter(h.state()),Some((id,Some(0))));
     }
 }

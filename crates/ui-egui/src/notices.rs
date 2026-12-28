@@ -96,7 +96,11 @@ pub(crate) fn shown(app: &PhotocraftApp, ctx: &egui::Context) -> Vec<(String, Ve
     let cards = craft::ui::runtime::toast::cards(ctx, &WindowKey::main()).into_iter().map(|card| {
         let toast = card.toast;
         let title = toast.title.as_ref().unwrap_or(&toast.message).as_str().to_owned();
-        (title, toast.lines.iter().map(|line| line.as_str().to_owned()).collect(), toast.tone)
+        let mut lines: Vec<_> = toast.lines.iter().map(|line| line.as_str().to_owned()).collect();
+        if toast.title.is_some() && lines.is_empty() {
+            lines.extend(toast.message.as_str().lines().map(str::to_owned));
+        }
+        (title, lines, toast.tone)
     });
     waiting.chain(cards).collect()
 }
@@ -222,8 +226,13 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let center = NoticeCenter::new().timeout(seconds);
     let silenced: Vec<String> = app.session.prefs().dialogs.iter().filter(|(_, value)| value.as_bool() == Some(true)).map(|(key, _)| key.clone()).collect();
     for notice in std::mem::take(&mut app.ui.notices) {
-        let mut posted =
-            PostedNotice::new(notice.text(&notice.title)).lines(notice.lines.iter().map(|line| notice.text(line)).collect::<Vec<_>>()).tone(notice.tone);
+        let mut posted = PostedNotice::new(notice.text(&notice.title)).tone(notice.tone);
+        // Toast surfaces invert with the theme. The message inherits inverse ink,
+        // while bullet rows use the surrounding panel's muted foreground.
+        if !notice.lines.is_empty() {
+            let lines = notice.lines.iter().map(|line| notice.text(line)).collect::<Vec<_>>();
+            posted = posted.message(lines.join("\n"));
+        }
         if let Some(key) = &notice.dismiss_pref {
             posted = posted.dismiss_key(key.clone());
         }

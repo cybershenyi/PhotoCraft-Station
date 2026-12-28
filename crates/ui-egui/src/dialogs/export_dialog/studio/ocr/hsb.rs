@@ -21,7 +21,9 @@ fn gradient(ui: &Ui, rect: Rect, corners: [Color32; 4]) {
 pub(super) fn button(ui: &mut Ui, value: &mut [u8; 3]) -> bool {
     let original = *value;
     let [r, g, b] = original;
-    let response = ui.add(egui::Button::new("").min_size(vec2(21., 21.)).fill(Color32::from_rgb(r, g, b))).on_hover_text("HSB");
+    let response = ui.add_sized([34., 26.], egui::Button::new("").fill(Color32::from_rgb(r, g, b))).on_hover_text("HSB");
+    let edge = ui.visuals().text_color().gamma_multiply(if response.hovered() { 0.95 } else { 0.52 });
+    ui.painter().rect_stroke(response.rect, ui.style().interact(&response).corner_radius, (1., edge), egui::StrokeKind::Inside);
     let id = response.id.with("hsb");
     egui::Popup::from_toggle_button_response(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ui.set_width(234.);

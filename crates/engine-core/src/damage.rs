@@ -172,6 +172,7 @@ fn layer_pixels_cmp(a: &Layer, b: &Layer, surf: SurfaceCmp) -> bool {
         xmp: _,
     } = a;
     *id == b.id
+        && photocraft_compose::studio_filters::enabled(a) == photocraft_compose::studio_filters::enabled(b)
         && photocraft_compose::studio_filters::read(a)==photocraft_compose::studio_filters::read(b)
         && !(photocraft_compose::studio_surface::active(a)||photocraft_compose::studio_surface::active(b))
         && *visible == b.visible

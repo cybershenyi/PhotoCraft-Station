@@ -22,6 +22,18 @@ type Handler = fn(&mut PhotocraftApp, &egui::Context, &ControlRequest) -> Option
 type Write = Box<dyn FnOnce(&mut PhotocraftApp)>;
 
 pub(super) fn dispatch(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest) -> Reply {
+    if req.method == "studio.target" {
+        return super::handoff::target(app).map_or_else(|| err("没有可核验的活动文档"), ok);
+    }
+    if req.method == "studio.execute" {
+        let Some(current) = super::handoff::target(app) else { return err("请回到目标文档重新复制") };
+        if let Err(reason) = super::handoff::verify(req.params.get("expectedTarget"), current) {
+            return err(reason);
+        }
+        // Dispatch synchronously on the editor thread, under the normal automation policy.
+        let (guarded, _) = ControlRequest::new("engine.execute", req.params.clone());
+        return execute_command(app, ctx, &guarded);
+    }
     const HANDLERS: [Handler; 5] = [engine_methods, shell_methods, dialog_methods, input_methods, app_methods];
     HANDLERS.iter().find_map(|handler| handler(app, ctx, req)).unwrap_or_else(|| err(photocraft_engine::command_hints::unknown_method(&req.method, METHODS)))
 }

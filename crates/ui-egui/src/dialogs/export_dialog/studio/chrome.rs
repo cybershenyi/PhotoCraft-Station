@@ -9,11 +9,25 @@ pub(super) fn primary<'a>(text: &str, dark: bool) -> Button<'a> {
 }
 #[derive(Default)]
 pub(crate) struct Appearance {
+    handoff: bool,
     pub(crate) theme: Option<crate::theme::AppTheme>,
     pub(crate) prefs: Option<(&'static str, &'static str)>,
 }
 impl Appearance {
     pub(crate) fn apply(self, app: &mut PhotocraftApp, ctx: &egui::Context) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.handoff && app.session.active().is_some() {
+            let en = crate::i18n::current().code() == "en";
+            let msg = if app.control.is_none() {
+                crate::prefs_ui::open_preferences(app, "integrations");
+                if en { "Enable MCP in Settings first." } else { "请先在设置中启用 MCP" }
+            } else if crate::control::handoff::copy(app) {
+                if en { "Instructions copied. Paste into Codex, Claude Code or another AI chat." }
+                else { "已复制连接指令，可直接粘贴到 Codex、Claude Code 等 AI 工具的对话框中。" }
+            } else if en { "Copy failed. Please try again." } else { "复制失败，请重试。" };
+            ctx.data_mut(|data| data.insert_temp(egui::Id::unique("pcs-copy-feedback"), (Instant::now(), msg.to_owned())));
+            ctx.request_repaint();
+        }
         if let Some((key, value)) = self.prefs {
             match app.run("prefs.set", json!({"values": {(key): value}})) {
                 Ok(_) => {
@@ -121,6 +135,28 @@ fn pinned_icon(psd: bool, selected: bool) -> egui::Atom<'static> {
     })
 }
 
+// Draw the terminal bubble on the same 24-unit grid as mcp-prompt.svg.
+fn mcp_icon() -> egui::Atom<'static> {
+    egui::Atom::paint(vec2(18., 18.), |ui, args| {
+        let scale = args.rect.width() / 24.;
+        let at = |x, y| args.rect.min + vec2(x, y) * scale;
+        let stroke = egui::Stroke::new(1.9 * scale, args.fallback_text_color);
+        let mut outline = Vec::with_capacity(23);
+        for (x, y, start) in [(18.5, 7., -1), (18.5, 15., 0), (5.5, 15., 1), (5.5, 7., 2)] {
+            if start == 1 {
+                outline.extend([at(12., 18.5), at(7., 21.8), at(7., 18.5)]);
+            }
+            for i in 0..=4 {
+                let angle = (start * 4 + i) as f32 * std::f32::consts::FRAC_PI_8;
+                outline.push(at(x, y) + egui::Vec2::angled(angle) * (3.5 * scale));
+            }
+        }
+        ui.painter().add(egui::Shape::closed_line(outline, stroke));
+        ui.painter().add(egui::Shape::line(vec![at(6.8, 8.), at(10.2, 11.), at(6.8, 14.)], stroke));
+        ui.painter().line_segment([at(13., 14.), at(17.3, 14.)], stroke);
+    })
+}
+
 fn theme_icon() -> egui::Atom<'static> {
     egui::Atom::paint(vec2(13., 13.), |ui, args| {
         let center = args.rect.center();
@@ -136,8 +172,27 @@ fn theme_icon() -> egui::Atom<'static> {
     })
 }
 
-pub(crate) fn appearance(host: &'static str, preferred: &str, display: &str, current: &crate::theme::AppTheme, ui: &mut Ui) -> Appearance {
+pub(crate) fn handoff_feedback(ctx: &egui::Context) {
+    let id = egui::Id::unique("pcs-copy-feedback");
+    let Some((start, msg)) = ctx.data(|d| d.get_temp::<(Instant, String)>(id)) else { return };
+    let left = Duration::from_secs(3).saturating_sub(start.elapsed());
+    if left.is_zero() {
+        ctx.data_mut(|d| d.remove::<(Instant, String)>(id));
+        return;
+    }
+    egui::Area::new(id.with("notice")).order(egui::Order::Tooltip).interactable(false)
+        .anchor(egui::Align2::CENTER_TOP, vec2(0., 42.)).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_max_width((ctx.content_rect().width()-36.).clamp(100.,500.));
+                ui.label(msg);
+            });
+        });
+    ctx.request_repaint_after(left);
+}
+
+pub(crate) fn appearance(available: Option<bool>, host: &'static str, preferred: &str, display: &str, current: &crate::theme::AppTheme, ui: &mut Ui) -> Appearance {
     use crate::theme::AppTheme;
+    let mut handoff = false;
     let mut prefs = None;
     let mut theme = None;
 
@@ -162,9 +217,22 @@ pub(crate) fn appearance(host: &'static str, preferred: &str, display: &str, cur
         let draw_theme = |ui: &mut Ui| ui.button((theme_icon(), if en { "Theme" } else { crate::i18n::station("主题") }));
         let draw_language = |ui: &mut Ui| ui.add(Button::new(language_caption(lang, caption)).selected(egui::Popup::is_id_open(ui.ctx(), popup)))
             .on_hover_text(crate::i18n::station("主界面语言"));
+        let draw_copy = |ui: &mut Ui| {
+            let label = if en { "Copy for AI" } else { "复制给 AI" };
+            let tip = match available {
+                None => if en { "Open a document first" } else { "请先打开文档" },
+                Some(false) => if en { "Enable MCP in Settings first" } else { "请先在设置中启用 MCP" },
+                Some(true) => if en { "Copy MCP instructions for the current document" } else { "复制当前文档的 MCP 指令" },
+            };
+            let button = ui.add_enabled(available.is_some(), Button::new((mcp_icon(), "MCP")))
+                .on_disabled_hover_text(tip).on_hover_text(tip);
+            ui.ctx().accesskit_node_builder(button.id, |n| n.set_label(format!("MCP · {label}")));
+            button.clicked()
+        };
         // Preserve the visual order when the welcome header starts at the right edge.
         let (scale, theme_button, button) = if ui.layout().main_dir == egui::Direction::RightToLeft {
             let language = draw_language(ui);
+            handoff = draw_copy(ui);
             ui.add_space(8.);
             let switch = draw_theme(ui);
             (draw_scale(ui), switch, language)
@@ -172,6 +240,7 @@ pub(crate) fn appearance(host: &'static str, preferred: &str, display: &str, cur
             let scale = draw_scale(ui);
             let switch = draw_theme(ui);
             ui.add_space(8.);
+            handoff = draw_copy(ui);
             (scale, switch, draw_language(ui))
         };
         if host == "home" && !cfg!(test) && ui.is_rect_visible(button.rect) {
@@ -251,7 +320,7 @@ pub(crate) fn appearance(host: &'static str, preferred: &str, display: &str, cur
                 });
             });
     });
-    Appearance { prefs, theme }
+    Appearance { prefs, theme, handoff }
 }
 #[derive(Default)]
 pub(super) struct Clock {
@@ -505,6 +574,19 @@ pub(super) fn show_history(home: &mut Home, ctx: &egui::Context) {
                 for line in include_str!(concat!(env!("CARGO_MANIFEST_DIR"),"/../../RELEASE-HISTORY.md")).lines().skip(1) {
                     if let Some(title)=line.strip_prefix("## ") { ui.add_space(12.); ui.heading(title); ui.separator(); }
                     else if let Some(title)=line.strip_prefix("### ") {ui.add_space(5.);ui.strong(title);}
+                    else if let Some((summary, detail)) = line.strip_prefix("- **").and_then(|s| s.split_once("**")) {
+                        let mut job = egui::text::LayoutJob::default();
+                        let body = egui::TextStyle::Body.resolve(ui.style());
+                        job.append(&format!("• {summary}"), 0., egui::TextFormat {
+                            font_id: crate::theme::semibold(body.size),
+                            color: ui.visuals().strong_text_color(),
+                            ..Default::default()
+                        });
+                        job.append(detail.trim_start(), body.size, egui::TextFormat {
+                            font_id: body, color: ui.visuals().text_color(), ..Default::default()
+                        });
+                        ui.label(job);
+                    }
                     else if !line.is_empty() {ui.label(line.replacen("- ","• ",1).replace("**","")); }
                 }
             });
@@ -531,7 +613,7 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
     let limit_key=egui::Id::unique("home-limit");
     let mut limit=ui.data_mut(|d|*d.get_temp_mut_or_insert_with(limit_key,||std::fs::read_to_string(config().join("recent-limit")).ok().and_then(|s|s.parse::<usize>().ok()).unwrap_or(50)));
     let mut drop_at=None;
-    let recent = if app.session.prefs().interface.show_home_recent_files { app.ui.recent_files.iter().take(limit).cloned().collect::<Vec<_>>() } else { vec![] };
+    let recent = if app.session.prefs().interface.show_home_recent_files { crate::home_recent_ui::recent_projects(&app.ui.recent_files, limit) } else { vec![] };
     let inset = (ui.available_width() * 0.035).clamp(16., 48.);
     let width = (ui.available_width() - 2. * inset).max(80.);
     let offset = ((ui.available_width() - width) * 0.5).max(0.);
@@ -558,7 +640,7 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
         let bounds = egui::Rect::from_min_size(ui.cursor().min, vec2(room, 28.));
         ui.scope_builder(egui::UiBuilder::new().max_rect(bounds)
             .layout(egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true)), |ui| {
-            appearance_change = appearance("home", &app.session.prefs().interface.language, scale, &theme, ui);
+            appearance_change = appearance(None, "home", &app.session.prefs().interface.language, scale, &theme, ui);
             ui.separator();
             d.home.scratch.show(ui);
             if ui.button(crate::i18n::station("暂存盘")).clicked() {
@@ -999,7 +1081,7 @@ mod station_appearance {
     }
 
     #[test]
-    fn zoom_theme_and_language_share_a_center_line() {
+    fn zoom_theme_mcp_and_language_share_a_center_line() {
         let lang = crate::i18n::Lang::from_code("zh-hans").expect("Simplified Chinese");
         crate::i18n::with_language(lang, || {
             let ctx = egui::Context::default();
@@ -1008,7 +1090,7 @@ mod station_appearance {
                 // Headless builds can load CJK glyphs on demand after the first pass.
                 .allow_missing_glyphs().with_size(vec2(270., 48.)).with_pixels_per_point(2.5).build_ui_state(
                 |ui, theme: &mut AppTheme| {
-                    appearance("title", "zh-hans", "125", theme, ui);
+                    appearance(Some(true), "title", "zh-hans", "125", theme, ui);
                 },
                 AppTheme::pro(),
             );
@@ -1022,7 +1104,9 @@ mod station_appearance {
                 let zoom = h.get_by_label("125%").rect();
                 let switch = h.get_by_label(crate::i18n::station("主题")).rect();
                 let lang = h.get_by_label("🇨🇳 简中").rect();
-                assert!(zoom.right() < switch.left() && switch.right() < lang.left());
+                let mcp = h.get_by_label("MCP · 复制给 AI").rect();
+                assert!(zoom.right() < switch.left() && switch.right() < mcp.left() && mcp.right() < lang.left());
+                assert!((zoom.center().y - mcp.center().y).abs() < 0.5);
                 assert!((zoom.center().y - switch.center().y).abs() < 0.5);
                 assert!((zoom.center().y - lang.center().y).abs() < 0.5);
             }

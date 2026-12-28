@@ -693,6 +693,8 @@ fn export_pixels(src_w: f64, src_h: f64, f: &Map<String, Value>, max_side: Optio
     Ok((w, h))
 }
 
+mod export_warnings;
+
 fn s_fmt(f: &Map<String, Value>) -> String {
     let v = s(f, "format");
     if v.is_empty() { "png".into() } else { v }
@@ -1326,10 +1328,11 @@ fn encode_and_save(
     crate::app::ensure_memory_to_save(&out, path)?;
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;
     let (bytes, mut warnings) = export(&out, path, &settings(f))?;
+    export_warnings::filter(path, &mut warnings);
     if flat_delivery {
         // The layered original was already archived (F10) or remains open (F12).
         warnings
-            .retain(|w| !w.ends_with(" layer(s) flattened; layers, masks and blend modes are not kept") && !(w == "lossy compression" && s_fmt(f) == "jpg"));
+            .retain(|w| !w.ends_with(" layer(s) flattened; layers, masks and blend modes are not kept"));
     }
     let write = if new_file_only {
         app.services.write_new.as_mut().ok_or("no exclusive export writer configured")?
@@ -1409,7 +1412,8 @@ fn write_layer_file(
     let out = export_for_encoding(doc, f, None, source_profile)?;
     crate::app::ensure_memory_to_save(&out, path)?;
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;
-    let (bytes, warnings) = export(&out, path, settings)?;
+    let (bytes, mut warnings) = export(&out, path, settings)?;
+    export_warnings::filter(path, &mut warnings);
     let write = app.services.write.as_mut().ok_or("no writer configured")?;
     write(path, &bytes)?;
     let template = "Exported {path}";

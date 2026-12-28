@@ -241,6 +241,7 @@ impl PhotocraftApp {
             self.ui.tool_preset_picker = false;
         }
         let shell_status = status_bar && !home && panels::status_bar::uses_shell_slot(self);
+        crate::export_dialog::studio::chrome::handoff_feedback(&ctx);
         let window_title = panels::title_bar::window_title(self);
         let auto_show_hidden_panels = self.session.prefs().workspace.auto_show_hidden_panels;
         // The shell binds a copy of the mode, since `show` takes the app too; the copy goes back
@@ -282,6 +283,9 @@ impl PhotocraftApp {
                     // Shift+Tab hides the panels and keeps the tools: the toolbar is a panel of the dock.
                     let panels_hidden = cx.shell().is_some_and(|shell| shell.panels_hidden());
                     crate::panel_docking::show(app, ui, panels_hidden);
+                    // The floating editor must see both press and release even when the dock replays.
+                    #[cfg(any(target_os = "macos", windows))]
+                    crate::export_dialog::studio::ocr::overlay(app, ui);
                 }
                 notices::show(app, ui);
                 smart_svg_ui::host(app, &ui.ctx().clone());

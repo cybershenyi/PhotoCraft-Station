@@ -175,7 +175,18 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     if !mask_target && let [id]=roots.as_slice() && let Some(g)=crate::flow::parent(&before,*id) && let Some(f)=crate::flow::settings(g) && let Some(c)=g.children() {
         let delta=if f.vertical{dy}else{dx};
-        if f.button || delta==0 || g.locks.all || g.locks.position {return Ok(Value::Null)}
+        if f.button || g.locks.all || g.locks.position {return Ok(Value::Null)}
+        let cross = if f.vertical { dx } else { dy };
+        // A slight horizontal wobble while nudging vertically must not reorder a row.
+        if cross.unsigned_abs() > delta.unsigned_abs() {
+            let (x, y) = if f.vertical { (cross, 0) } else { (0, cross) };
+            s.edit("微调布局位置", |doc, _| {
+                move_layers_wrapped(doc, &before, &[(*id, x, y)], None)?;
+                let child = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?;
+                crate::flow::nudge(child, f.vertical, cross)
+            })?;
+            return Ok(Value::Null);
+        }
         if let Some(i)=c.iter().position(|l|l.id==*id) {
             let gid=g.id;
             let mut j=i;

@@ -273,38 +273,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, com
     if let Some(mut f) = photocraft_engine::flow::settings(layer) {
         let old = f;
         ui.strong(if f.button { "自适应按钮" } else { "自动布局" });
-        if !f.button {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut f.vertical, false, "横向");
-                ui.selectable_value(&mut f.vertical, true, "纵向");
-                flow_number(ui, &mut f.gap, "间距 ");
-            });
-        }
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                for y in 0..3 {
-                    ui.horizontal(|ui| {
-                        for x in 0..3 {
-                            let pos = [x, y];
-                            let label = format!("{}{}", ["上", "中", "下"][y as usize], ["左", "中", "右"][x as usize]);
-                            if ui.selectable_label(f.align == pos, if f.align == pos { "●" } else { "·" }).on_hover_text(label).clicked() {
-                                f.align = pos
-                            }
-                        }
-                    });
-                }
-            });
-            ui.vertical(|ui| {
-                ui.label("内边距");
-                for row in 0..2 {
-                    ui.horizontal(|ui| {
-                        for i in row * 2..row * 2 + 2 {
-                            flow_number(ui, &mut f.pad[i], ["左 ", "上 ", "右 ", "下 "][i]);
-                        }
-                    });
-                }
-            });
-        });
+        flow_controls(ui, &mut f);
         if f != old
             && let Ok(params) = serde_json::to_value(f)
         {
@@ -699,6 +668,77 @@ mod tests {
 #[cfg(test)]
 #[path = "path_components_properties_tests.rs"]
 mod path_components_properties_tests;
+
+fn flow_controls(ui: &mut egui::Ui, f: &mut photocraft_engine::flow::Flow) {
+    let w = ui.available_width();
+    let h = ui.spacing().interact_size.y.max(22.);
+    let space = 5.;
+    let side = 3. * h + 2. * space;
+    let grid_w = (w * 0.36).clamp(54., side);
+    let gutter = 10.;
+    let label_w = 18.;
+    let stacked = w < grid_w + gutter + 2. * (label_w + 36.) + space;
+    let right = if stacked { w } else { w - grid_w - gutter };
+    let field = (right - space) * 0.5 - label_w;
+    let gap_field = field.min((w - 136.).max(38.));
+    let height = side + if stacked { side + space } else { 0. } + if f.button { 0. } else { h + 8. };
+    let (area, group) = ui.allocate_exact_size(egui::vec2(w, height), egui::Sense::hover());
+    let rect = |x, y, width, height| egui::Rect::from_min_size(area.min + egui::vec2(x, y), egui::vec2(width, height));
+    let number = |ui: &mut egui::Ui, x, y, label: &str, v: &mut i32| {
+        let width = if label == "间距" { gap_field } else { field };
+        let box_rect = rect(x, y, width, h);
+        let lw = if label == "间距" { 36. } else { label_w };
+        let id = ui.place(rect(x - lw, y, lw - 2., h), egui::Label::new(label)).id;
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(box_rect).layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)));
+        child.spacing_mut().interact_size.x = width;
+        flow_number(&mut child, v, "").labelled_by(id);
+    };
+    let mut top = 0.;
+    if !f.button {
+        let width = (w - gap_field - 38. - space) * 0.5;
+        for (i, title) in ["横向", "纵向"].into_iter().enumerate() {
+            if ui.place(rect(i as f32 * (width + space), 0., width, h), egui::Button::selectable(f.vertical == (i == 1), title).truncate()).clicked() {
+                f.vertical = i == 1;
+            }
+        }
+        number(ui, w - gap_field, 0., "间距", &mut f.gap);
+        top = h + 8.;
+    }
+    let left = if stacked { (w - grid_w) * 0.5 } else { 0. };
+    let grid = rect(left, top, grid_w, side);
+    ui.painter().rect_stroke(grid, 4., ui.visuals().widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
+    let cell = grid.size() / 3.;
+    for y in 0..3 {
+        for x in 0..3 {
+            let pos = [x, y];
+            let selected = f.align == pos;
+            let r = egui::Rect::from_min_size(grid.min + egui::vec2(x as f32 * cell.x, y as f32 * cell.y), cell);
+            let title = [["左上", "上中", "右上"], ["左中", "居中", "右中"], ["左下", "下中", "右下"]][y as usize][x as usize];
+            let response = ui.interact(r, group.id.with(("flow-point", pos)), egui::Sense::click());
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, title));
+            let style = ui.style().interact_selectable(&response, selected);
+            if selected || response.hovered() || response.has_focus() {
+                ui.painter().rect_filled(r.shrink(1.5), 3., style.bg_fill);
+            }
+            ui.painter().circle_filled(r.center(), if selected { 3.6 } else { 1.65 }, style.fg_stroke.color);
+            if response.on_hover_text(title).clicked() {
+                f.align = pos;
+            }
+        }
+    }
+    let x = if stacked { 0. } else { grid_w + gutter };
+    let y = if stacked { top + side + space } else { top };
+    ui.painter().text(
+        area.min + egui::vec2(x, y + h * 0.5),
+        egui::Align2::LEFT_CENTER,
+        "内边距",
+        egui::TextStyle::Body.resolve(ui.style()),
+        ui.visuals().text_color(),
+    );
+    for (i, title) in ["左", "上", "右", "下"].into_iter().enumerate() {
+        number(ui, x + label_w + (i % 2) as f32 * (label_w + field + space), y + (1 + i / 2) as f32 * (h + space), title, &mut f.pad[i]);
+    }
+}
 
 fn flow_number(ui: &mut egui::Ui, value: &mut i32, prefix: &str) -> egui::Response {
     let response = ui.add(egui::DragValue::new(value).prefix(prefix).range(0..=100000));

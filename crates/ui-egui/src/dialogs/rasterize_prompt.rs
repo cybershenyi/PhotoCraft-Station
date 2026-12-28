@@ -199,6 +199,12 @@ pub fn filter_needs(app: &PhotocraftApp, id: &str) -> Option<(photocraft_doc::La
 
 /// A filter chosen on a type layer: open the prompt instead and return its answer to the caller.
 pub fn intercept_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    #[cfg(any(target_os="macos",windows))]
+    if id.starts_with("filter.") && app.session.active().is_some_and(|s| {
+        s.active_layer.and_then(|id|s.doc.layer(id)).is_some_and(|l|matches!(l.content,photocraft_doc::LayerContent::Raster(_)))
+    }) && let Some(result) = crate::export_dialog::studio::live::text_filter(app, id, params) {
+        return Some(result);
+    }
     let (layer, smart) = filter_needs(app, id)?;
     #[cfg(any(target_os="macos",windows))]
     if app.session.active()?.doc.layer(layer)?.is_group() {

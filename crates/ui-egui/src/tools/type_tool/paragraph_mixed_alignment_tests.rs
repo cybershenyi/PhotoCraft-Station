@@ -90,6 +90,16 @@ fn type_options_bar_keeps_its_mixed_indicator() {
 }
 
 #[cfg(any(target_os = "macos", windows))]
+fn has_button_fill(shape: &egui::Shape, button: egui::Rect) -> bool {
+    match shape {
+        egui::Shape::Vec(children) => children.iter().any(|child| has_button_fill(child, button)),
+        egui::Shape::Rect(r) => r.fill.a() > 0 && r.rect.center().distance(button.center()) < 2.
+            && r.rect.width() >= button.width() - 4. && r.rect.height() >= button.height() - 4.,
+        _ => false,
+    }
+}
+
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn station_character_alignment_clicks() {
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
@@ -104,7 +114,12 @@ fn station_character_alignment_clicks() {
             h.get_by_label(name).click();
             h.run_steps(3);
             assert_eq!(align_of(h.state(), right), expected);
+            // Check the resting button. Hover can mask a missing selected background.
+            h.hover_at(egui::pos2(1., 1.));
+            h.run_steps(12);
             assert!(lit(&h, name));
+            let button = h.get_by_label(name).rect();
+            assert!(h.output().shapes.iter().any(|s| has_button_fill(&s.shape, button)), "{theme:?} {label} missing selected fill");
             if let Ok(dir) = std::env::var("PCS_SCREENSHOTS") {
                 h.render().unwrap().save(format!("{dir}/{theme:?}-{label}.png")).unwrap();
             }

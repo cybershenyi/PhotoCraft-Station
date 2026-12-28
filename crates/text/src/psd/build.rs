@@ -1073,7 +1073,7 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
     dict.set(
         "AntiAlias",
         E::Int(match layer.antialias {
-            AntiAlias::None => 0,
+            AntiAlias::None | AntiAlias::WindowsMono => 0,
             AntiAlias::Crisp => 1,
             AntiAlias::Strong => 2,
             AntiAlias::Smooth => 3,
@@ -1202,7 +1202,7 @@ pub fn build_tysh(layer: &TextLayer, dpi: f32, ink: Option<[f32; 4]>) -> Option<
         enumv(
             "Annt",
             match layer.antialias {
-                AntiAlias::None => "Anno",
+                AntiAlias::None | AntiAlias::WindowsMono => "Anno",
                 AntiAlias::Sharp => "antiAliasSharp",
                 AntiAlias::Crisp => "AnCr",
                 AntiAlias::Strong => "AnSt",

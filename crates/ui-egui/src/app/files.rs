@@ -666,7 +666,16 @@ impl PhotocraftApp {
         self.saved_inner(doc, revision, path, warnings, copy, SaveKind::User);
         #[cfg(any(target_os = "macos", windows))]
         if self.recent_cap() > 0 {
-            self.delivery.last_saved.remember(path);
+            crate::export_dialog::studio::remember_project(self, path, self.session.active().is_some_and(|s| s.doc.id == doc));
+        }
+    }
+
+    // F10 already started both flights in one receipt transaction.
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn saved_with_receipt(&mut self, doc: DocId, revision: u64, path: &str) {
+        self.saved_inner(doc, revision, path, &[], false, SaveKind::User);
+        if self.recent_cap() > 0 {
+            crate::export_dialog::studio::remember_project(self, path, false);
         }
     }
 

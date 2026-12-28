@@ -357,6 +357,8 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
         || app.ui.tool == Tool::RotateView
         || app.dialog_open()
         || ctx.any_popup_open();
+    #[cfg(any(target_os = "macos", windows))]
+    let esc_taken = esc_taken || crate::export_dialog::studio::ocr::editing(app);
     // Embedded floats and the Escape handed back by a tool window precede canvas actions.
     let floating = app.ui.docking.layout().floating.iter().rev()
         .flat_map(|w| w.panels()).find(|p| crate::panel_docking::is_front(app, p.as_str())).cloned();

@@ -866,7 +866,7 @@ impl Outcome for CharacterControlsOutput {
 /// for edit in out.edits { gestures.handle(&mut doc, edit, apply_to_selection) }
 /// ```
 ///
-/// - Fields fill two columns where they fit and stack in narrower panels. A mark serves as a label (PhotoCraft's marks: "tT", "A↕", "VA",
+/// - Paired fields keep two columns even in narrow panels. A mark serves as a label (PhotoCraft's marks: "tT", "A↕", "VA",
 ///   "↕T", "↔T", "Aª"); a drag on the mark scrubs the value. Size, leading, kerning and tracking have a preset menu in
 ///   the field (presets are shortcuts, not limits: any value in range can be typed). Ranges in points: size
 ///   0.1–1296, leading 0.1–5000, baseline shift −1296–1296; tracking and kerning −1000–10000; scales 0–1000 %. The
@@ -1005,11 +1005,6 @@ impl<'a> CharacterControls<'a> {
         let mut picker_id = None;
         let cells: Vec<Cell> = Cell::ALL.into_iter().filter(|cell| cell.shown(rows)).collect();
 
-        // A short field needs room for its value, plus space for the mark and preset button.
-        let tokens = &env.tokens;
-        let field_width = tokens.size.length.short + 2.0 * tokens.size.icon.md;
-        let pair_width = 2.0 * field_width + tokens.space.gap.row;
-        let columns = if ui.available_width() < pair_width { &TWO_COLUMNS[..1] } else { &TWO_COLUMNS };
         // The controls are as wide as the room their fill-width fields lay out in.
         let shown = Stack::new().fill_width().label(self.label).show(ui, |ui, _| {
             if !families.is_empty() {
@@ -1197,7 +1192,7 @@ impl<'a> CharacterControls<'a> {
                 match run {
                     [cell] if cell.full() => draw(ui, *cell),
                     _ => {
-                        Grid::new(columns).fill_width().show(ui, |ui, _| {
+                        Grid::new(&TWO_COLUMNS).fill_width().show(ui, |ui, _| {
                             for &cell in run {
                                 draw(ui, cell);
                             }

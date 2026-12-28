@@ -1,5 +1,8 @@
 use std::sync::LazyLock;
 
+#[cfg(any(target_os = "macos", windows))]
+mod pending_rows;
+
 use craft::layers::ui::tree::{LayerInfo, LayerProperties, LayerSelection, LayerTree, SubRowGroup, SubRows};
 use craft::ui::contract::{Entry, PlainData, Tracked};
 use craft::ui::runtime::env::with_env;
@@ -93,19 +96,14 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     #[cfg(any(target_os = "macos", windows))]
     if inline_export { panel = panel.filter_bar(false); }
     #[cfg(any(target_os = "macos", windows))]
+    {
+        panel = panel.row_statuses(crate::export_dialog::studio::page_statuses(app, st.doc.id.0));
+    }
+    #[cfg(any(target_os = "macos", windows))]
     let statuses = crate::export_dialog::studio::pending_layers(app, st.doc.id.0);
+    #[cfg(any(target_os = "macos", windows))]
     if !statuses.is_empty() {
-        panel = panel.before_rows(move |ui| {
-            for status in &statuses {
-            egui::Frame::new().fill(ui.visuals().selection.bg_fill.gamma_multiply(0.28)).inner_margin(5).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.set_width(ui.available_width());
-                    ui.add(egui::Spinner::new().size(17.));
-                    ui.add(egui::Label::new(status.as_str()).truncate()).on_hover_text(status);
-                });
-            });
-            }
-        });
+        panel = panel.before_rows(move |ui| pending_rows::show(ui, &statuses));
     }
     if !holds_menu {
         panel = panel.row_menu(|target| layers_tree::row_menu_rows(app, tree, target));
@@ -223,8 +221,24 @@ pub(crate) fn arrows_to_tool(app: &mut PhotocraftApp, ctx: &egui::Context, raw: 
             ctx.request_repaint();
         }
     }
+    // A toolbar click may have left keyboard navigation on a button. Give the
+    // Move tool its pixel arrows before egui navigates to another control.
     if !routed {
-        return;
+        if !raw.events.iter().any(is_arrow)
+            || app.ui.tool != crate::state::Tool::Move
+            || canvas_box || app.ui.text_edit.is_some() || ctx.text_edit_focused()
+            || app.dialog_open() || ctx.any_popup_open() || ctx.memory(|m| m.top_modal_layer().is_some())
+            || ctx.viewport_id() != egui::ViewportId::ROOT || !raw.focused || focused
+            || crate::canvas::tools::in_gesture(app) || ctx.input(|i| i.pointer.any_down())
+            || raw.events.iter().any(|e| matches!(e, egui::Event::PointerButton { .. }))
+            || !crate::move_ui::moves_selected_pixels_with(app, crate::state::Tool::Move)
+        {
+            return;
+        }
+        #[cfg(any(target_os = "macos", windows))]
+        if crate::export_dialog::studio::workshop::modal(app) {
+            return;
+        }
     }
     let platform = craft::keymap::Platform::current();
     let time = raw.time.unwrap_or_else(|| ctx.input(|i| i.time));

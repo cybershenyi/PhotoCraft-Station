@@ -10,6 +10,38 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
+pub(crate) const LIVE_NAMES: [&str; 8] = ["高斯模糊", "动感模糊", "波纹", "锐化", "马赛克", "颗粒", "浑厚 Plus", "中间值"];
+
+pub(crate) fn live_label(kind: u8) -> &'static str {
+    if crate::i18n::current().code().starts_with("zh") {
+        LIVE_NAMES[kind as usize]
+    } else {
+        ["Gaussian Blur", "Motion Blur", "Ripple", "Sharpen", "Mosaic", "Grain", "Thicken Plus", "Median"][kind as usize]
+    }
+}
+
+pub(crate) fn live_action(id: LayerId, stack: &[photocraft_compose::studio_filters::Filter]) -> (String, Value) {
+    let filters = stack.iter().map(|f| json!({
+        "kind":photocraft_compose::studio_filters::KINDS[f.kind as usize], "radius":f.radius,
+        "angle":f.angle, "mix":f.mix, "enabled":f.enabled
+    })).collect::<Vec<_>>();
+    ("layer.liveFilters".into(), json!({"layer":id.0, "filters":filters}))
+}
+
+pub(crate) fn delete_action(doc: &Document, picked: FilterDrag) -> (String, Value) {
+    let id = LayerId(picked.0);
+    if let Some(l) = doc.layer(id) && !matches!(l.content, LayerContent::Smart(_)) {
+        let mut stack = photocraft_compose::studio_filters::read(l);
+        match picked.1 {
+            Some(i) if i < stack.len() => { stack.remove(i); }
+            None => stack.clear(),
+            _ => {}
+        }
+        return live_action(id, &stack);
+    }
+    trash_action(picked)
+}
+
 /// The display name of a smart filter (its command's label without the ellipsis). A Photoshop
 /// filter PhotoCraft doesn't implement shows its own name and is marked as kept as is.
 pub(crate) fn filter_label(f: &photocraft_doc::SmartFilter) -> String {
@@ -66,11 +98,12 @@ pub(crate) fn selected(picks: &FilterPicks, doc: &Document, active: Option<Layer
     if active != Some(LayerId(layer)) {
         return None;
     }
-    let LayerContent::Smart(sm) = &doc.layer(LayerId(layer))?.content else { return None };
-    let exists = match filter {
-        Some(i) => i < sm.smart_filters.len(),
-        None => !sm.smart_filters.is_empty(),
+    let owner = doc.layer(LayerId(layer))?;
+    let count = match &owner.content {
+        LayerContent::Smart(sm) => sm.smart_filters.len(),
+        _ => photocraft_compose::studio_filters::read(owner).len(),
     };
+    let exists = filter.map_or(count > 0, |i| i < count);
     exists.then_some((layer, filter))
 }
 
@@ -121,7 +154,8 @@ pub(crate) fn keys(app: &mut PhotocraftApp) -> bool {
     if crate::shortcut_dispatch::delete_key_command(app, "edit.clear".into()) != "layer.delete" {
         return false;
     }
-    let (command, params) = trash_action(picked);
+    let Some(st) = app.session.active() else { return false };
+    let (command, params) = delete_action(&st.doc, picked);
     deselect(&mut app.smart_filter_picks, doc);
     if let Err(e) = app.run(&command, params) {
         app.ui.status = e;

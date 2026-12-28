@@ -18,6 +18,9 @@ use egui::ColorImage;
 
 use crate::PhotocraftApp;
 
+mod projects;
+pub(crate) use projects::recent_projects;
+
 /// Minimum time between two live-document thumbnail compositions for the same path: composing runs on the UI
 /// thread, so an edited document's preview moves at most once per interval.
 #[cfg(all(not(target_arch = "wasm32"), not(test)))]
@@ -205,10 +208,10 @@ impl ThumbSource<ThumbKey> for RecentThumbs<'_> {
     }
 }
 
-/// The first `cap` recent files, newest first as the app keeps them. PhotoCraft stores no opened or created
+/// The first `cap` recent projects, newest first. PhotoCraft stores no opened or created
 /// times, so the start screen's dates stay empty.
 pub(crate) fn recent_files(app: &PhotocraftApp, cap: usize) -> Vec<RecentFile> {
-    app.ui.recent_files.iter().take(cap).map(|p| RecentFile::new(PathBuf::from(p), crate::file_open::display_name(p))).collect()
+    recent_projects(&app.ui.recent_files, cap).iter().map(|p| RecentFile::new(PathBuf::from(p), crate::file_open::display_name(p))).collect()
 }
 
 /// Run the start screen's `action` when it is a recent-file or Open action, and report whether it was one. New,
@@ -475,7 +478,7 @@ fn open_recent_gate(app: &PhotocraftApp, path: &str) -> Result<(), String> {
     if !app.automation_input {
         return Ok(());
     }
-    // The Home list is File › Open Recent's first entries, so the card's index there is its id.
+    // A PSD may occupy an export’s slot. Authorize the actual path in the unfiltered menu.
     let i = app.ui.recent_files.iter().position(|p| p == path).ok_or_else(|| "no such recent file".to_string())?;
     authorize(&format!("file.openRecent.{i}"), &serde_json::json!({}))
 }

@@ -320,6 +320,13 @@ pub(crate) fn anti_alias_methods() -> Vec<TextAntiAlias> {
         .collect()
 }
 
+pub(super) fn windows_mono(app: &PhotocraftApp) -> bool {
+    match target_text(app) {
+        Some(t) => t.antialias == photocraft_doc::text::AntiAlias::WindowsMono,
+        None => app.ui.tool_options.type_aa == "windowsMono",
+    }
+}
+
 /// The target layer's anti-aliasing method, else the tool default.
 pub(crate) fn anti_alias(app: &PhotocraftApp) -> Option<TextAntiAlias> {
     let name = match target_text(app) {
@@ -547,7 +554,7 @@ fn apply_kerning(app: &mut PhotocraftApp, v: serde_json::Value, key: Option<Stri
     }
 }
 
-fn run_command(app: &mut PhotocraftApp, id: &str) {
+pub(super) fn run_command(app: &mut PhotocraftApp, id: &str) {
     if let Some(aa) = id.strip_prefix("type.antiAlias.") {
         app.ui.tool_options.type_aa = aa.into();
     }

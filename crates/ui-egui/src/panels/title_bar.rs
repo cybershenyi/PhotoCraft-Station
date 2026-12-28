@@ -18,6 +18,8 @@ pub fn title_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     #[cfg(any(target_os = "macos", windows))]
     let (scale, theme, preferred, mut action) =
         (app.session.prefs().interface.ui_scale.name(), app.ui.theme.clone(), app.session.prefs().interface.language.clone(), crate::export_dialog::studio::chrome::Appearance::default());
+    #[cfg(any(target_os = "macos", windows))]
+    let available = app.session.active().map(|_| app.control.is_some());
     let out = TitleBar::new().show_titled(
         ui,
         Title::new(title),
@@ -30,8 +32,8 @@ pub fn title_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         },
         |ui, _| {
             #[cfg(any(target_os = "macos", windows))]
-            if ui.ctx().content_rect().width() > 730. {
-                action = crate::export_dialog::studio::chrome::appearance("title", &preferred, scale, &theme, ui);
+            {
+                action = crate::export_dialog::studio::chrome::appearance(available, "title", &preferred, scale, &theme, ui);
             }
             #[cfg(not(any(target_os = "macos", windows)))]
             let _ = ui;

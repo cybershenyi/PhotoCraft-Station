@@ -139,6 +139,8 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
         app,
         (
             super::title_bar::title_text(app),
+            #[cfg(not(target_arch = "wasm32"))]
+            app.session.active().map(|_|app.control.is_some()),
             crate::i18n::current().code(),
             app.services.native_menu.is_none(),
             keys,

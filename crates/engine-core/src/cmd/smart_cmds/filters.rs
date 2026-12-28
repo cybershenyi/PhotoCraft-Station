@@ -297,11 +297,12 @@ pub(super) fn delete_filter(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn move_filter(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.smartFilter.move";
-    edit_filters(s, p, "Move Smart Filter", |sm| {
+    let copy = p["copy"] == true;
+    edit_filters(s, p, if copy { "Copy Smart Filter" } else { "Move Smart Filter" }, |sm| {
         let i = filter_index(CMD, p, sm)?;
-        let n = sm.smart_filters.len();
+        let n = sm.smart_filters.len() + usize::from(copy);
         let to = p.get("to").and_then(Value::as_u64).map(|t| t as usize).filter(|t| *t < n).ok_or_else(|| bad(CMD, format!("`to` must be 0..{n}")))?;
-        let f = sm.smart_filters.remove(i);
+        let f = if copy { sm.smart_filters[i].clone() } else { sm.smart_filters.remove(i) };
         sm.smart_filters.insert(to, f);
         Ok(())
     })
@@ -329,8 +330,13 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
     let native=smart(doc,to).is_ok();
     let enabled=src.filters_enabled;
     let masked=src.filter_mask.is_some();
-    if !native && (doc.effective_locks(to).all || (!copy && doc.effective_locks(from).all) ||
-        !doc.layer(to).is_some_and(|l|matches!(l.content,LayerContent::Raster(_)|LayerContent::Text(_)|LayerContent::Shape(_)|LayerContent::Group(_)))){return Err(other("请选择未锁定的目标图层"));}
+    if doc.effective_locks(to).all || (!copy && doc.effective_locks(from).all) {
+        return Err(other("请选择未锁定的图层"));
+    }
+    if !native && (doc.mode != photocraft_color::ColorMode::Rgb || doc.depth != photocraft_color::SampleType::U8
+        || !doc.layer(to).is_some_and(|l|matches!(l.content,LayerContent::Raster(_)|LayerContent::Text(_)|LayerContent::Shape(_)|LayerContent::Group(_)))) {
+        return Err(other("请选择 RGB 8 位文档中的位图、形状、文字或组"));
+    }
     let n = src.smart_filters.len();
     if n == 0 {
         return Err(other("the smart object has no smart filters"));

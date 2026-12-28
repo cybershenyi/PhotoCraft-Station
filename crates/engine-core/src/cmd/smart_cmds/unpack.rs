@@ -249,6 +249,7 @@ pub(super) fn attach_filters(out:&mut Layer,items:&[photocraft_doc::SmartFilter]
         if f.blend!=BlendMode::Normal{return Err(unsupported());}
         let p=|key:&str,default:f64|f.params[key].as_f64().unwrap_or(default);
         let (kind,r,a)=match f.command.as_str(){
+            "filter.noise.median"=>(fx::MEDIAN,p("radius",1.),0.),
             "filter.blur.gaussianBlur"=>(0,p("radius",1.),0.),
             "filter.blur.motionBlur"=>(1,p("distance",10.),p("angle",0.)),
             "filter.pixelate.mosaic"=>(4,p("cellSize",10.),0.),

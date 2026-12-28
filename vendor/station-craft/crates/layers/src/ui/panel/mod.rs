@@ -209,6 +209,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     look: LayerRowLook,
     drops: Option<Box<dyn HostDrops<T::Id> + 'a>>,
     before_rows: Option<SlotFn<'a>>,
+    row_statuses: Vec<(T::Id, String)>,
     footer: Option<SlotFn<'a>>,
     deletable: bool,
 }
@@ -291,6 +292,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             look: LayerRowLook::default(),
             drops: None,
             before_rows: None,
+            row_statuses: Vec::new(),
             footer: None,
             deletable: false,
         }
@@ -388,6 +390,12 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Display transient work beside its owner without changing the layer name or list geometry.
+    pub fn row_statuses(mut self, statuses: Vec<(T::Id, String)>) -> Self {
+        self.row_statuses = statuses;
+        self
+    }
+
     /// A transient host status between the property controls and the actual layer list.
     pub fn before_rows(mut self, status: impl FnMut(&mut Ui) + 'a) -> Self {
         self.before_rows = Some(Box::new(status));
@@ -469,6 +477,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             look,
             drops,
             mut before_rows,
+            row_statuses,
             footer: mut host_footer,
             deletable,
         } = self;
@@ -581,9 +590,6 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                     let _ = MemoView::new("layers-blend-rows", props, show_blend_rows).show(ui);
                     events.borrow_mut().extend(edits.into_iter().map(LayersEvent::Properties));
                 }
-                if let Some(status) = before_rows.as_mut() {
-                    status(ui);
-                }
             })
             .footer(|ui, _| match host_footer.as_mut() {
                 Some(footer) => footer(ui),
@@ -593,6 +599,12 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                 }
             })
             .show(ui, |ui, stack| {
+                // Reserve transient rows in the same pass as the list, outside
+                // the measured header. A task may start or finish between passes.
+                if let Some(status) = before_rows.as_mut() {
+                    status(ui);
+                    ui.shrink_clip_rect(ui.available_rect_before_wrap());
+                }
                 let filter = current.borrow().clone();
                 let plan = reveal_plan(tree, reveal.clone());
                 let rows = LayerRows::new(stack, tracked, &filter, &plan.opened());
@@ -608,6 +620,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                     &plan,
                     no_matches_message.as_ref().map(|message| (message, filter_focused.get())),
                     &unlock_label,
+                    &row_statuses,
                 );
                 let menus = show_row_menus(ui, &cx, &body.response, row_menu.as_deref(), session);
                 let focused = body.response.has_focus();

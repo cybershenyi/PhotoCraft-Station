@@ -208,6 +208,14 @@ struct Match: Encodable {
 }
 // Compare the visible strokes with Core Text's rasterization on this Mac.
 // No bitmap or prediction leaves the recognizer process.
+func fieldParts(_ text: String) -> (String,String)? {
+    guard let colon = text.firstIndex(where: { $0 == "：" || $0 == ":" }) else {return nil}
+    let title = text[..<colon].filter { !$0.isWhitespace }
+    let value = text[text.index(after:colon)...].trimmingCharacters(in:.whitespaces)
+    guard (2...10).contains(title.count), title.allSatisfy({$0.unicodeScalars.first?.properties.isIdeographic == true}), !value.isEmpty else {return nil}
+    return (String(text[...colon]),value)
+}
+
 func match(_ image: CGImage, _ text: String, _ box: CGRect, preferred:(String,String,Int)?=nil, gaps: ((CGFloat)->Void)? = nil) -> Match? {
     let iw = CGFloat(image.width), ih = CGFloat(image.height)
     let crop = CGRect(x: box.minX*iw, y:(1-box.maxY)*ih, width:box.width*iw, height:box.height*ih).integral
@@ -242,8 +250,37 @@ func match(_ image: CGImage, _ text: String, _ box: CGRect, preferred:(String,St
         }
     }
     guard x1>x0,y1>y0,count>0 else{return nil}
-    // A wide gutter in the ink, not whitespace alone, separates a label and its value.
-    if let gaps, text.contains(where: { $0.isWhitespace }) {
+    // Vision can omit all whitespace after a field label. Locate the two
+    // dots in the ink projection, even for labels with distributed spacing.
+    if let gaps, let field = fieldParts(text) {
+        let unit = CGFloat(y1-y0+1)*CGFloat(part.height)/CGFloat(h)
+        let col = CGFloat(part.width)/CGFloat(w)
+        let n = CGFloat(field.0.filter { !$0.isWhitespace }.count-1)
+        var start = x0
+        var best: (CGFloat, Int)?
+        let threshold = peak * 72 / 100
+        let ink = (0..<w).map { x in (y0...y1).contains { delta[$0*w+x] > threshold } }
+        for x in x0...x1 where ink[x] {
+            defer { start = x+1 }
+            guard CGFloat(x-start)*col > unit*0.24, CGFloat(x1-x)*col > unit*0.55 else {continue}
+            let distance = CGFloat(start-x0)*col/unit
+            guard distance > n*0.65, distance < n*1.95+0.7 else {continue}
+            var a = start
+            while a>x0 && ink[a-1] {a-=1}
+            guard a<start, CGFloat(start-a)*col < unit*0.32 else {continue}
+            var bands = [Int]()
+            var on = false
+            for y in y0...y1 {
+                let dark = (a..<start).contains { delta[y*w+$0] > threshold }
+                if dark && !on { bands.append(y) }
+                on = dark
+            }
+            guard bands.count==2, bands[1]-bands[0] > (y1-y0)/5 else {continue}
+            let error = abs(distance - n*1.14)
+            if best == nil || error < best!.0 { best = (error,(start+x)/2) }
+        }
+        if let best {gaps(CGFloat(best.1)/CGFloat(w))}
+    } else if let gaps, text.contains(where: { $0.isWhitespace }) {
         var start = x0, longest = 0, center = 0
         let unit = CGFloat(y1-y0+1)*CGFloat(part.height)/CGFloat(h)
         for x in x0...x1 {
@@ -349,6 +386,7 @@ struct Line: Encodable {
     let words: [String]
     let confidence: Float
     let x, y, width, height: CGFloat
+    var separateField = false
 }
 do {
     let handler: VNImageRequestHandler
@@ -393,6 +431,14 @@ do {
             return Line(style:trainedMatch(fit,fields,image,b,str),text:str,words:tokens,confidence:hit.confidence,x:b.minX,y:1-b.minY,width:b.width,height:b.height)
         }
         let timestamp=text.range(of:#"\d{4}[-年/.]\d{1,2}[-月/.]\d{1,2}日?\s+\d{1,2}[:：]\d{2}"#,options:.regularExpression) != nil
+        if let gap, let image, let (a,b) = fieldParts(text) {
+            let (l,r)=box.divided(atDistance:box.width*gap,from:.minXEdge)
+            var left=line(a,l,match(image,a,l),[a])
+            var right=line(b,r,match(image,b,r),[b])
+            left.separateField=true
+            right.separateField=true
+            return [left,right]
+        }
         if let gap,let image,!timestamp {
             func units(_ chars: Substring) -> CGFloat {
                 chars.reduce(CGFloat(0)) { $0 + ($1.isWhitespace ? 0.3 : ($1.isASCII ? 0.56 : 1)) }
@@ -417,7 +463,7 @@ do {
     if let image {
         let body=lines.indices.filter{ i in
             let l=lines[i]
-            return l.y>0.08 && l.y<0.94 && l.text.count>=2 && l.style != nil
+            return !l.separateField && l.y>0.08 && l.y<0.94 && l.text.count>=2 && l.style != nil
         }
         let han=body.filter{ lines[$0].confidence>0.45 && textKind(lines[$0].text)=="han" }
         let sizes=han.map{lines[$0].height}.sorted()
@@ -460,7 +506,7 @@ do {
             let ps=CTFontCopyPostScriptName(face) as String
             for i in lines.indices {
                 let l=lines[i]
-                guard let old=l.style, l.y>0.08, l.height<0.034,
+                guard !l.separateField, let old=l.style, l.y>0.08, l.height<0.034,
                       !old.wide_date, !old.source.contains("样本命中") else {continue}
                 let box=CGRect(x:l.x,y:1-l.y,width:l.width,height:l.height)
                 if textKind(l.text)=="han" && l.text.count>=2 && l.height<0.028 &&

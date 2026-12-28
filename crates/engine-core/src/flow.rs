@@ -42,15 +42,43 @@ impl Flow {
         Ok(())
     }
 }
+// A manual nudge belongs to the child, not the group's alignment. Keep the
+// logical frame independent of overhang so repeated reflows never drift.
+const NUDGE: [u8; 4] = *b"PcFO";
+
+fn cross_offset(l: &Layer, vertical: bool) -> i32 {
+    let Some((_, bytes)) = l.psd_blocks.iter().find(|(key, _)| *key == NUDGE) else { return 0 };
+    let Ok(data) = <[u8; 8]>::try_from(bytes.as_slice()) else { return 0 };
+    let [a,b,c,d,e,f,g,h] = data;
+    i32::from_le_bytes(if vertical { [a,b,c,d] } else { [e,f,g,h] }).clamp(-1_000_000, 1_000_000)
+}
+
+pub(crate) fn nudge(l: &mut Layer, vertical: bool, delta: i32) -> Result<()> {
+    let mut offsets = [cross_offset(l, true), cross_offset(l, false)];
+    let value = &mut offsets[usize::from(!vertical)];
+    *value = value.checked_add(delta).filter(|v| v.unsigned_abs() <= 1_000_000)
+        .ok_or_else(|| EngineError::Other("微调距离超出范围".into()))?;
+    l.psd_blocks.retain(|(key, _)| *key != NUDGE);
+    if offsets != [0, 0] {
+        let bytes = offsets.into_iter().flat_map(i32::to_le_bytes).collect();
+        l.psd_blocks.push((NUDGE, Arc::new(bytes)));
+    }
+    Ok(())
+}
+
 fn bounds(l: &Layer) -> Option<Rect> {
     if !l.visible {
         return None;
     }
     if let Some(c) = l.children() {
-        let r = c.iter().filter_map(bounds).reduce(|a, b| a.union(&b))?;
-        if let Some(f) = settings(l)
-            && !f.button
-        {
+        let layout = settings(l).filter(|f| !f.button);
+        let r = c.iter().filter_map(|child| {
+            let rect = bounds(child)?;
+            let Some(f) = layout else { return Some(rect) };
+            let shift = -cross_offset(child, f.vertical);
+            Some(if f.vertical { rect.translate(shift, 0) } else { rect.translate(0, shift) })
+        }).reduce(|a, b| a.union(&b))?;
+        if let Some(f) = layout {
             let [a, b, c, d] = f.pad;
             return Some(Rect { x0: r.x0.saturating_sub(a), y0: r.y0.saturating_sub(b), x1: r.x1.saturating_add(c), y1: r.y1.saturating_add(d) });
         }
@@ -105,6 +133,9 @@ pub(crate) fn init(g: &mut Layer) -> Result<()> {
     g.label = photocraft_doc::LabelColor::Blue;
     let pair = button(g);
     let c = g.children_mut().ok_or_else(|| EngineError::Other("Expected group".into()))?;
+    for child in c.iter_mut() {
+        child.psd_blocks.retain(|(key, _)| *key != NUDGE);
+    }
     let mut boxes: Vec<_> = c.iter().filter_map(bounds).collect();
     if boxes.len() < 2 || c.iter().any(|x| x.clipped || x.locks.position || x.locks.all) {
         return Err(EngineError::Other("Select at least two visible, unlocked layers without clipping".into()));
@@ -260,7 +291,7 @@ fn layout(doc: &Document, g: &mut Layer, old: Option<&Layer>, f: Flow) {
     let (x, y) = anchor(w + left + right, h + top + bottom);
     let mut at = 0;
     for (i, r) in visible {
-        let off = offset(cross - extent(r, !v), f.align[usize::from(!v)]);
+        let off = offset(cross - extent(r, !v), f.align[usize::from(!v)]) + cross_offset(&c[i], v);
         let (dx, dy) = if v { (off, at) } else { (at, off) };
         shift(doc, &mut c[i], r, x + left + dx, y + top + dy);
         at += extent(r, v) + f.gap;
@@ -572,6 +603,21 @@ pub fn batch_text(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// One edit per stack replacement or cross-layer transfer. The underlying
 /// bitmap, type, group and Photoshop smart-object representation stay intact.
+fn into_native_filter(f: photocraft_compose::studio_filters::Filter) -> Result<photocraft_doc::SmartFilter> {
+    let (command, params) = match f.kind {
+        0 => ("filter.blur.gaussianBlur", json!({"radius":f.radius})),
+        1 => ("filter.blur.motionBlur", json!({"distance":f.radius,"angle":f.angle})),
+        3 => ("filter.sharpen.sharpen", json!({})),
+        4 if f.radius >= 2 => ("filter.pixelate.mosaic", json!({"cellSize":f.radius})),
+        photocraft_compose::studio_filters::MEDIAN => ("filter.noise.median", json!({"radius":f.radius})),
+        _ => return Err(EngineError::Other("此滤镜无法转换为智能对象滤镜，原图层已保留".into())),
+    };
+    Ok(photocraft_doc::SmartFilter {
+        command: command.into(), params, visible: f.enabled,
+        opacity: f32::from(f.mix) / 100., blend: photocraft_color::BlendMode::Normal,
+    })
+}
+
 pub fn live_filters(s: &mut Session, p: &Value) -> Result<Value> {
     use photocraft_compose::studio_filters::{self as filters, Filter};
     let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -584,10 +630,19 @@ pub fn live_filters(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other("Select an unlocked image, shape, text or group layer".into()));
     }
     let invalid = || EngineError::Other("Invalid live filter parameters".into());
-    let mut stack = filters::read(l);
+    if let Some(on) = p["visible"].as_bool() {
+        if filters::read(l).is_empty() { return Err(invalid()); }
+        s.edit("Toggle Live Filters", move |doc, _| {
+            filters::set_enabled(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?, on);
+            Ok(())
+        })?;
+        return Ok(json!({"layer":id.0,"visible":on}));
+    }
+    let native = matches!(l.content, LayerContent::Smart(_)) && p["source"].is_u64();
+    let mut stack = if native { Vec::new() } else { filters::read(l) };
     let mut update = None;
     if let Some(from) = p["source"].as_u64().map(LayerId) {
-        if from == id {
+        if from == id && p["copy"] != true {
             return Err(invalid());
         }
         let mut source = filters::read(st.doc.layer(from).ok_or(EngineError::NoLayer(from))?);
@@ -598,9 +653,15 @@ pub fn live_filters(s: &mut Session, p: &Value) -> Result<Value> {
             if n >= source.len() as u64 {
                 return Err(invalid());
             }
-            stack.push(source.remove(n as usize));
-        } else {
+            let slot = match p.get("slot") {
+                None => stack.len(),
+                Some(v) => v.as_u64().filter(|&i| i <= stack.len() as u64).ok_or_else(invalid)? as usize,
+            };
+            stack.insert(slot, source.remove(n as usize));
+        } else if p["index"].is_null() {
             stack.append(&mut source)
+        } else {
+            return Err(invalid());
         }
         if p["copy"] == false {
             if st.doc.effective_locks(from).all {
@@ -623,8 +684,16 @@ pub fn live_filters(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let count = stack.len();
+    let converted = if native {
+        Some(stack.iter().copied().map(into_native_filter).collect::<Result<Vec<_>>>()?)
+    } else { None };
     s.edit("Studio live filters", move |doc, _| {
-        if !filters::write(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?, &stack) {
+        let dst = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+        if let Some(items) = converted {
+            let LayerContent::Smart(sm) = &mut dst.content else { return Err(invalid()) };
+            sm.smart_filters.extend(items);
+            crate::smart_cmds::refresh_or_fail(doc, id)?;
+        } else if !filters::write(dst, &stack) {
             return Err(EngineError::Other("最多 8 个滤镜，作用半径之和不超过 96 像素".into()));
         }
         if let Some((from, remaining)) = update

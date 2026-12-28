@@ -242,6 +242,7 @@ final class Receipt:NSObject,NSWindowDelegate{
     private struct Update: Decodable {
         let paths: [String]
         let detail: String
+        let motion: Motion?
     }
     private var detail = ProcessInfo.processInfo.environment["PCS_DETAIL"] ?? ""
     private var hovering = false
@@ -307,24 +308,38 @@ final class Receipt:NSObject,NSWindowDelegate{
         rows += parts.map { zh ? $0 : $0.replacingOccurrences(of:"无个人元数据",with:"No personal metadata")
                 .replacingOccurrences(of:"液化已存入 .pcraft",with:"Liquify saved to .pcraft")
                 .replacingOccurrences(of:"已导出 ([0-9]+) 个文件",with:"$1 files exported",options:.regularExpression) }
-        let bytes=NSTextField(wrappingLabelWithString:rows.joined(separator:"\n"))
-        bytes.font = .systemFont(ofSize:11)
+        let font = NSFont.systemFont(ofSize:9.5)
+        var lines = [String]()
+        for row in rows {
+            if let last = lines.last {
+                let combined = last + " · " + row
+                if (combined as NSString).size(withAttributes:[.font:font]).width <= width-24 {
+                    lines[lines.count-1] = combined
+                    continue
+                }
+            }
+            lines.append(row)
+        }
+        let bytes=NSTextField(wrappingLabelWithString:lines.joined(separator:"\n"))
+        bytes.font = font
         bytes.alignment = .center
-        bytes.textColor = .secondaryLabelColor
+        bytes.textColor = .labelColor
         bytes.maximumNumberOfLines = 0
-        bytes.toolTip = "\(size) bytes\n" + bytes.stringValue
+        bytes.toolTip = "\(size) bytes\n" + rows.joined(separator:"\n")
         bytes.preferredMaxLayoutWidth=width-16
-        bytes.frame=NSRect(x:8,y:35,width:width-16,height:max(18,ceil(bytes.fittingSize.height)+2))
+        let available = NSSize(width: width-16, height: .greatestFiniteMagnitude)
+        let measured = bytes.cell?.cellSize(forBounds: NSRect(origin: .zero, size: available)) ?? bytes.fittingSize
+        bytes.frame=NSRect(x:8,y:35,width:width-16,height:max(14,ceil(measured.height)+1))
         return bytes
     }
     @objc private func dismiss() { panel?.close() }
     private func updateHover(_ point:NSPoint?) {
         let overImage = point.map { image.frame.contains($0) } ?? false
         let overFooter = point.map { footer.frame.contains($0) } ?? false
-        hovering = overImage || (overFooter && (hovering || expanded))
+        hovering = overImage || overFooter
         image.showHint = overImage && !image.tracking
-        footer.isHidden = !hovering && !expanded
-        close.isHidden = footer.isHidden
+        // Keep file information visible even when the pointer stays on the canvas.
+        close.isHidden = !hovering && !expanded
     }
     @objc func mouseEntered(with event:NSEvent) { updateHover(event.locationInWindow) }
     @objc func mouseMoved(with event:NSEvent) { updateHover(event.locationInWindow) }
@@ -391,64 +406,134 @@ final class Receipt:NSObject,NSWindowDelegate{
         guard let windows=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]],
               let top=NSScreen.screens.first?.frame.maxY else{return nil}
         return windows.compactMap{ row -> NSRect? in
-            guard (row[kCGWindowOwnerPID as String] as? Int32)==getppid(),
+            guard (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value==getppid(),
                   (row[kCGWindowLayer as String] as? Int)==0,
                   let d=row[kCGWindowBounds as String] as? [String:Any],
-                  let b=CGRect(dictionaryRepresentation:d as CFDictionary) else{return nil}
+                  let b=CGRect(dictionaryRepresentation:d as CFDictionary), b.width>=320, b.height>=220 else{return nil}
             return NSRect(x:b.minX,y:top-b.maxY,width:b.width,height:b.height)
         }.max{$0.width*$0.height<$1.width*$1.height}
     }
-    // Animate only the decoded thumbnail on the compositor. Moving an NSPanel
-    // from the main thread every frame stalls when the window server is busy.
-    private func flyThumbnail(_ thumb: CGImage, from start: CGPoint, to end: CGRect, on screen: NSScreen, landing: NSPanel) {
-        let origin = CGPoint(x: start.x + end.width / 2, y: start.y + end.height / 2)
-        let goal = CGPoint(x: end.midX, y: end.midY)
-        let lift = min(64, max(0, screen.visibleFrame.maxY - max(origin.y, goal.y) - end.height / 2))
-        let frame = CGRect(origin: start, size: end.size).union(end).insetBy(dx: -16, dy: -lift - 16).integral
+    private func place(_ panel:NSPanel, in editor:CGRect, on screen:NSScreen) {
+        let room = editor.intersection(screen.visibleFrame)
+        guard !room.isEmpty else {return}
+        if expanded { expanded=false; panel.setFrame(baseRect,display:false) }
+        let w = min(panel.frame.width,room.width-16)
+        let h = min(panel.frame.height,room.height-16)
+        guard w>0 && h>0 else {return}
+        panel.setFrame(CGRect(x:room.maxX-w-8,y:max(room.minY+8,room.maxY-h-70),width:w,height:h),display:false)
+        layout()
+    }
+    private struct Motion: Decodable {
+        let page: [CGFloat]?
+        let archive: Bool
+        let slot: [CGFloat]?
+
+        func rect(_ values: [CGFloat]?, in bounds: CGRect) -> CGRect? {
+            guard let v = values, v.count == 4, v.allSatisfy({ $0.isFinite }),
+                  v[2] > 0, v[3] > 0 else { return nil }
+            return CGRect(x: bounds.minX + bounds.width * v[0], y: bounds.maxY - bounds.height * (v[1] + v[3]),
+                          width: bounds.width * v[2], height: bounds.height * v[3])
+        }
+    }
+    private var idle = 0
+    private var generation = 0
+
+    // Both thumbnails share a clock and a source, including when the receipt is reused.
+    private func present(_ thumb: CGImage, motion: Motion?, landing: NSPanel?, bounds: CGRect, screen: NSScreen) {
+        generation += 1
+        let current = generation
+        idle = 0
+        let finish = {
+            if let window = landing {
+                if self.generation == current { window.orderFrontRegardless() }
+            } else { NSApp.terminate(nil) }
+        }
+        guard let motion, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { finish(); return }
+        let aspect = CGSize(width: thumb.width, height: thumb.height)
+        let source = motion.rect(motion.page, in: bounds) ?? bounds.insetBy(dx: bounds.width * 0.25, dy: bounds.height * 0.22)
+        let start = AVMakeRect(aspectRatio: aspect, insideRect: source)
+        let paired = motion.archive && landing != nil
+        let duration = paired ? 1.18 : 1.06
+        var targets: [(CGRect, Bool)] = []
+        if motion.archive {
+            let visible = bounds.intersection(screen.visibleFrame)
+            let fallback = CGRect(x:visible.minX+8,y:visible.minY+36,width:46,height:46)
+            let slot = motion.rect(motion.slot,in:bounds).flatMap { r in
+                visible.contains(r) && r.midX < bounds.midX && r.midY < bounds.midY ? r : nil
+            } ?? fallback
+            targets.append((AVMakeRect(aspectRatio: aspect, insideRect: slot), true))
+        }
+        if let window = landing {
+            let fit = AVMakeRect(aspectRatio: aspect, insideRect: image.bounds)
+            targets.append((window.convertToScreen(image.convert(fit, to: nil)), false))
+        }
+        let frame = targets.reduce(start) { $0.union($1.0) }.insetBy(dx: -128, dy: -160).intersection(bounds).intersection(screen.frame).integral
+        guard !frame.isEmpty, !targets.isEmpty else { finish(); return }
         let overlay = ReceiptPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         overlay.isOpaque = false
         overlay.backgroundColor = .clear
         overlay.ignoresMouseEvents = true
         overlay.hasShadow = false
-        overlay.hidesOnDeactivate = false
         overlay.level = .floating
         let view = NSView(frame: CGRect(origin: .zero, size: frame.size))
         overlay.contentView = view
+        overlay.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        overlay.hidesOnDeactivate = false
+        let stage = CALayer()
+        view.layer = stage
         view.wantsLayer = true
-        let card = CALayer()
-        card.contents = thumb
-        card.contentsGravity = .resizeAspect
-        card.contentsScale = screen.backingScaleFactor
-        card.bounds = CGRect(origin: .zero, size: end.size)
-        card.shadowOpacity = 0.22
-        card.shadowRadius = 8
-        card.shadowOffset = CGSize(width: 0, height: -3)
-        card.shadowPath = CGPath(rect: card.bounds, transform: nil)
-        let from = CGPoint(x: origin.x - frame.minX, y: origin.y - frame.minY)
-        let to = CGPoint(x: goal.x - frame.minX, y: goal.y - frame.minY)
-        card.position = to
-        let path = CGMutablePath()
-        path.move(to: from)
-        path.addCurve(to: to, control1: CGPoint(x: from.x, y: from.y + lift),
-                      control2: CGPoint(x: to.x - (to.x - from.x) * 0.35, y: to.y + lift))
-        let flight = CAKeyframeAnimation(keyPath: "position")
-        flight.path = path
-        flight.duration = 0.60
-        flight.timingFunction = CAMediaTimingFunction(controlPoints: 0.18, 0.43, 0.32, 1)
-        if #available(macOS 12.0, *) {
-            let hz = Float(max(1, screen.maximumFramesPerSecond))
-            flight.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, hz), maximum: hz, preferred: hz)
+        let origin = CGPoint(x:start.midX-frame.minX, y:start.midY-frame.minY)
+        let rise = min(52, max(18, start.height * 0.075))
+        let cards = targets.map { end, archive -> (CALayer, CGPoint, CGFloat, CGFloat) in
+            let card = CALayer()
+            card.contents = thumb
+            card.contentsGravity = .resizeAspect
+            card.bounds = CGRect(origin:.zero, size:start.size)
+            card.shadowOpacity = 0.46
+            card.shadowRadius = 18
+            card.shadowOffset = CGSize(width:0, height:-10)
+            card.shadowPath = CGPath(rect:card.bounds,transform:nil)
+            card.position = origin
+            stage.addSublayer(card)
+            let goal = CGPoint(x:end.midX-frame.minX, y:end.midY-frame.minY)
+            return (card, goal, end.width/start.width, paired ? (archive ? -1 : 1) : 0)
         }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        CATransaction.setCompletionBlock {
-            landing.orderFrontRegardless()
-            overlay.orderOut(nil)
-        }
-        view.layer?.addSublayer(card)
-        card.add(flight, forKey: "receiptFlight")
+        // Commit the source frame before starting the clock, including on cold launches.
+        landing?.orderOut(nil)
         overlay.orderFrontRegardless()
-        CATransaction.commit()
+        overlay.displayIfNeeded()
+        CATransaction.flush()
+        var first: CFTimeInterval?
+        let timer = Timer(timeInterval:1.0/Double(max(60,min(120,screen.maximumFramesPerSecond))), repeats:true) { timer in
+            guard self.generation == current else {
+                timer.invalidate()
+                overlay.orderOut(nil)
+                return
+            }
+            let now = CACurrentMediaTime()
+            if first == nil { first = now }
+            let t = CGFloat(min(1,(now - (first ?? now))/duration))
+            let lift = 1 - pow(1-min(1,t/0.26),3)
+            let u = min(1,max(0,(t-0.36)/0.64))
+            let travel = u*u*(3-2*u)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for (card, goal, finalScale, side) in cards {
+                let x = origin.x + side * lift * min(26,start.width*0.055)
+                let y = origin.y + lift * rise
+                card.position = CGPoint(x:x+(goal.x-x)*travel,y:y+(goal.y-y)*travel)
+                let zoom = 1+0.075*lift
+                let scale = zoom+(finalScale-zoom)*travel
+                card.setAffineTransform(CGAffineTransform(rotationAngle:side*0.035*lift*(1-travel)).scaledBy(x:scale,y:scale))
+            }
+            CATransaction.commit()
+            if t>=1 {
+                timer.invalidate()
+                finish()
+                overlay.orderOut(nil)
+            }
+        }
+        RunLoop.main.add(timer, forMode:.common)
     }
 
     func show(_ path:String){
@@ -464,9 +549,21 @@ final class Receipt:NSObject,NSWindowDelegate{
             }
             return area(a)<area(b)
         }),let src=CGImageSourceCreateWithURL(file as CFURL,nil),
-              let thumb=CGImageSourceCreateThumbnailAtIndex(src,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceThumbnailMaxPixelSize:1500,kCGImageSourceCreateThumbnailWithTransform:true] as CFDictionary) else{return}
+              let thumb=CGImageSourceCreateThumbnailAtIndex(src,0,[kCGImageSourceCreateThumbnailFromImageIfAbsent:true,kCGImageSourceThumbnailMaxPixelSize:1500,kCGImageSourceCreateThumbnailWithTransform:true] as CFDictionary) else{return}
         let f=screen.visibleFrame
-        let bounds=owner ?? f
+        // Without a host window, keep a static receipt near the pointer. Never
+        // substitute the display corners for the editor's destination points.
+        let bounds=owner ?? CGRect(x:NSEvent.mouseLocation.x-220,y:NSEvent.mouseLocation.y-240,width:440,height:480)
+        let hasEditor = owner != nil
+        let motion = ProcessInfo.processInfo.environment["PCS_MOTION"].flatMap {
+            try? JSONDecoder().decode(Motion.self, from: Data($0.utf8))
+        }
+        if CommandLine.arguments[1] == "--archive" {
+            guard hasEditor, motion?.archive == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+            DispatchQueue.main.async { self.present(thumb, motion: motion, landing: nil, bounds: bounds, screen: screen) }
+            app.run()
+            return
+        }
         let ratio = CGFloat(thumb.width) / CGFloat(max(thumb.height, 1))
         let maxHeight = min(410, max(160, f.height * 0.48))
         let photoHeight = min(maxHeight, max(148, 300 / sqrt(ratio)))
@@ -488,6 +585,7 @@ final class Receipt:NSObject,NSWindowDelegate{
         image.file=file
         image.image=NSImage(cgImage:thumb,size:.zero)
         image.imageScaling = .scaleProportionallyUpOrDown
+        label.font = .systemFont(ofSize:10.5,weight:.medium)
         label.lineBreakMode = .byTruncatingMiddle
         label.alignment = .center
         rename.target=self
@@ -527,6 +625,11 @@ final class Receipt:NSObject,NSWindowDelegate{
                         self.image.image=NSImage(cgImage:thumb,size:.zero)
                         self.image.refreshBacks()
                         self.layout()
+                        let liveEditor = self.anchor()
+                        let owner = liveEditor ?? bounds
+                        let display = NSScreen.screens.first(where: { $0.frame.contains(CGPoint(x: owner.midX, y: owner.midY)) }) ?? screen
+                        self.place(window,in:owner,on:display)
+                        self.present(thumb, motion: liveEditor == nil ? nil : update?.motion, landing: window, bounds: owner, screen: display)
                     }
                     continue
                 }
@@ -538,40 +641,24 @@ final class Receipt:NSObject,NSWindowDelegate{
                 }
             }
         }
-        let size = window.frame.size
-        func fit(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
-            NSPoint(x:max(f.minX,min(f.maxX-size.width,x)),
-                    y:max(f.minY,min(f.maxY-size.height,y)))
+        DispatchQueue.main.async {
+            let host = self.anchor() ?? owner
+            let area = host ?? bounds
+            self.place(window,in:area,on:screen)
+            self.present(thumb,motion:host == nil ? nil : motion,landing:window,bounds:area,screen:screen)
         }
-        let target = fit(min(f.maxX,bounds.maxX)-size.width-8,
-                         min(f.maxY,bounds.maxY)-size.height-70)
-        let xy = (ProcessInfo.processInfo.environment["PCS_CANVAS_CENTER"] ?? "")
-            .split(separator:" ").compactMap { Double($0) }
-        let center = xy.count == 2 ? CGPoint(x:xy[0],y:xy[1]) : CGPoint(x:0.38,y:0.55)
-        let start = fit(bounds.minX+bounds.width*center.x-size.width/2,
-                        bounds.maxY-bounds.height*center.y-size.height/2)
-        let fly = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        window.setFrameOrigin(target)
-        if fly {
-            let end = window.convertToScreen(image.convert(AVMakeRect(aspectRatio: CGSize(width: thumb.width, height: thumb.height), insideRect: image.bounds), to: nil))
-            let offset = CGPoint(x: start.x + size.width / 2 - end.width / 2, y: start.y + size.height / 2 - end.height / 2)
-            flyThumbnail(thumb, from: offset, to: end, on: screen, landing: window)
-        } else {
-            window.orderFrontRegardless()
-        }
-        var idle=0
         Timer.scheduledTimer(withTimeInterval:1,repeats:true){ timer in
             if self.editing || self.expanded || self.hovering || self.image.tracking || NSEvent.pressedMouseButtons != 0 {
-                idle=0
+                self.idle=0
             } else {
-                idle += 1
+                self.idle += 1
             }
-            if idle>=5 {timer.invalidate(); NSApp.terminate(nil)}
+            if self.idle>=5 {timer.invalidate(); NSApp.terminate(nil)}
         }
         app.run()
     }
 }
-if CommandLine.arguments.count==3 && CommandLine.arguments[1]=="--drag"{
+if CommandLine.arguments.count==3 && ["--drag","--archive"].contains(CommandLine.arguments[1]){
     let receipt=Receipt()
     withExtendedLifetime(receipt){receipt.show(CommandLine.arguments[2])}
 } else {

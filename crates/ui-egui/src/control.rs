@@ -52,6 +52,7 @@ use crate::state::Tool;
 
 pub(crate) mod dialogs;
 mod dispatch;
+pub(crate) mod handoff;
 mod inspect;
 mod params;
 
@@ -86,6 +87,7 @@ fn run_waiting(app: &mut PhotocraftApp, wait: bool, run: impl FnOnce(&mut Photoc
 /// The methods that only hand the window input (it reaches a region as a hand's does) or only read: every other method
 /// may change what a settling region shows, so it counts as a command run (`PhotocraftApp::commands_run`).
 const INPUT_OR_READ: &[&str] = &[
+    "studio.target",
     "engine.commands",
     "jobs.list",
     "ui.capsLock",
@@ -139,6 +141,8 @@ pub(super) const METHODS: &[&str] = &[
     "jobs.cancel",
     "jobs.list",
     "studio.accounts.list",
+    "studio.execute",
+    "studio.target",
     "studio.component",
     "studio.layout.step",
     "studio.quick.commit",

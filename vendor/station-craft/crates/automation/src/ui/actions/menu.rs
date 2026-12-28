@@ -4,6 +4,7 @@ use craft_keymap::Platform;
 use craft_ui::contract::{CommandSet, ContextMenuRequest, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::Divider;
 use craft_ui::list::label_color_label;
+use craft_ui::primitives::IconSpec;
 use craft_ui::menu::{Menu, MenuItem, PanelRow};
 use craft_ui::runtime::commands::{CommandRef, CommandState};
 use craft_ui::runtime::env::Label;
@@ -391,7 +392,11 @@ pub(super) fn show_menu(ui: &mut Ui, body: &Body<'_>, opener: &Response, session
                 Menu::submenu_row(ui, words.color.clone(), |ui, _| {
                     for each in ActionColor::ALL {
                         let name = label_color_label(each.label_color(), list_words);
-                        if MenuItem::new(name).radio_mark(each == current).show(ui).ran {
+                        let icon = match each.label_color() {
+                            Some(color) => IconSpec::swatch(color.fill().into()),
+                            None => IconSpec::no_color_swatch(),
+                        };
+                        if MenuItem::new(name).icon(icon).check(each == current).show(ui).ran {
                             events.push(ActionsEvent::SetColor { action, color: each });
                         }
                     }

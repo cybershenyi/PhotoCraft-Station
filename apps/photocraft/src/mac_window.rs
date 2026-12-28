@@ -54,10 +54,21 @@ pub fn order_station_tools(input: &egui::RawInput) {
     let mut behind = false;
     for window in windows.iter() {
         if window.windowNumber() == main.windowNumber() {behind = true;continue;}
-        if !behind || !window.isVisible() || window.isMiniaturized() {continue;}
+        if !window.isVisible() || window.isMiniaturized() {continue;}
         let name = window.title().to_string();
-        if input.viewports.iter().any(|(id,v)| v.title.as_deref()==Some(name.as_str()) &&
-            (["station-words","station-creator","station-dealer"].iter().any(|key| *id==egui::ViewportId::from_hash_of(*key))
+        if input.viewports.get(&egui::ViewportId::from_hash_of("station-words"))
+            .and_then(|v| v.title.as_deref()) == Some(name.as_str()) {
+            // Keep the utility above the document throughout a drag. Reordering on
+            // every change of key window briefly hides it behind the editor.
+            let level = main.level() + 1;
+            if window.level() != level {
+                window.setHidesOnDeactivate(true);
+                window.setLevel(level);
+            }
+            continue;
+        }
+        if behind && input.viewports.iter().any(|(id,v)| v.title.as_deref()==Some(name.as_str()) &&
+            (["station-creator","station-dealer"].iter().any(|key| *id==egui::ViewportId::from_hash_of(*key))
              || *id==egui::ViewportId::from_hash_of(("pc-studio-preview",name.as_str())))) {
             window.orderWindow_relativeTo(NSWindowOrderingMode::Above,main.windowNumber());
         }

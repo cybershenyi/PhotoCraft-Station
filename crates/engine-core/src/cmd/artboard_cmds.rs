@@ -7,6 +7,8 @@
 //! `layer.translate`) moves the board with its contents. The canvas grows to fit every board,
 //! in every direction, like Photoshop's auto-expanding artboard canvas ([`fit_canvas`]).
 
+mod grid;
+
 use std::collections::HashSet;
 
 use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
@@ -1623,6 +1625,14 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"name":text,"preset":text?,"background":"white|black|transparent|custom"="white","color":color,"width":px=0,"height":px=0} (the selected layers; name: empty gives Artboard N; preset: a name of the Artboard presets, which sets the size and is stored on the board, empty or Custom stores none, an unknown name is an error; color: for custom; width, height: the board's size centred on the layers, 4..32000 px, a size outside is clamped to it, 0 keeps their bounds) → {layer, rect}"##,
             has_free_layers,
             artboard_from_layers
+        ),
+        spec!(
+            "layer.artboard.arrange",
+            "Rearrange Artboards",
+            &[],
+            r##"{"columns":int?, "rows":int?, "gap":px=80, "vertical":bool=false} (supply rows or columns or both; arrange all boards in document order with contents)"##,
+            has_artboards,
+            grid::arrange
         ),
         spec!(
             "layer.artboard.set",

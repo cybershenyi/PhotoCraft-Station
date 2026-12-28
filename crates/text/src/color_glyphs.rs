@@ -755,7 +755,7 @@ mod tests {
 
     #[test]
     fn colour_glyph_edges_follow_the_anti_alias_mode() {
-        // A clip covering 0.5 of a pixel: Smooth keeps 0.5, Sharp thins it as the plain passes do.
+        // A clip covering 0.5 of a pixel: all standard grayscale modes preserve half coverage.
         let paint = |mode| {
             let mut p = Painter::new(1, 1, |_: Shape, m: &Xform, c: &mut Coverage| rect_to(c, m, 0.0, 0.0, 0.5, 1.0), Xform::IDENTITY, ink(), mode, PLENTY);
             p.push_clip_glyph(GlyphId::new(1));
@@ -765,7 +765,7 @@ mod tests {
         };
         assert!((paint(AntiAlias::Smooth) - 0.5).abs() < 1e-5);
         assert!((paint(AntiAlias::Sharp) - shape_antialias_coverage(0.5, AntiAlias::Sharp)).abs() < 1e-5);
-        assert!(paint(AntiAlias::Sharp) < 0.3);
+        assert_eq!(paint(AntiAlias::Sharp), paint(AntiAlias::Smooth));
         assert_eq!(paint(AntiAlias::None), 1.0);
     }
 

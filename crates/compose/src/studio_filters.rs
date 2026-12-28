@@ -3,7 +3,8 @@
 use crate::{Buffer, BufferAlloc, Layer, Rect};
 use std::sync::Arc;
 const KEY: [u8; 4] = *b"PcFx";
-pub const KINDS: [&str; 7] = ["gaussian", "motion", "ripple", "sharpen", "mosaic", "grain", "thicken"];
+pub const KINDS: [&str; 8] = ["gaussian", "motion", "ripple", "sharpen", "mosaic", "grain", "thicken", "median"];
+pub const MEDIAN: u8 = 7;
 pub const THICKEN: u8 = 6;
 pub const MAX: usize = 8;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,15 +38,24 @@ pub fn read(l: &Layer) -> Vec<Filter> {
     }
     filters
 }
+pub fn enabled(l: &Layer) -> bool {
+    !l.psd_blocks.iter().any(|(key, _)| key == b"PcFd")
+}
+pub fn set_enabled(l: &mut Layer, enabled: bool) {
+    l.psd_blocks.retain(|(key, _)| key != b"PcFd");
+    if !enabled {
+        l.psd_blocks.push((*b"PcFd", Arc::new(vec![1, 0])));
+    }
+}
 pub fn active(l: &Layer) -> bool {
-    crate::studio_surface::active(l) || (l.psd_blocks.iter().any(|(k, _)| *k == KEY) && read(l).iter().any(|f| f.live()))
+    crate::studio_surface::active(l) || (enabled(l) && l.psd_blocks.iter().any(|(k, _)| *k == KEY) && read(l).iter().any(|f| f.live()))
 }
 pub fn write(l: &mut Layer, stack: &[Filter]) -> bool {
     if stack.len() > MAX || stack.iter().any(|f| !f.valid()) || padding(stack) > 96 {
         return false;
     }
     l.psd_blocks.retain(|(k, _)| *k != KEY);
-    if !stack.is_empty() {
+    if stack.is_empty() { set_enabled(l, true); } else {
         let mut data = vec![1, stack.len() as u8];
         for f in stack {
             let [lo, hi] = f.angle.to_le_bytes();
@@ -97,6 +107,15 @@ fn process<A: BufferAlloc>(src: &Buffer, f: Filter, alloc: &A) -> Result<Buffer,
     let radius = i32::from(f.radius);
     let mut result = alloc.filled(r, [0.; 4])?;
     match f.kind {
+        MEDIAN => {
+            use photocraft_algo::{Ctx, FilterParams, Image, kernel};
+            let image = Image { rect: r, ch: 4, data: src.px.iter().flatten().copied().collect() };
+            let ctx = Ctx { bounds: r, mode: photocraft_color::ColorMode::Rgb, alpha: true };
+            let pixels = kernel(&FilterParams::Median { radius: radius as f32 }, &image, r, &ctx);
+            for (p, sample) in result.px.iter_mut().zip(pixels.chunks_exact(4)) {
+                p.copy_from_slice(sample);
+            }
+        }
         THICKEN => {
             // Tenths of a pixel let small type gain weight without rounding
             // the fringe out to a whole pixel. Preserve solid interiors and
@@ -199,7 +218,7 @@ fn process<A: BufferAlloc>(src: &Buffer, f: Filter, alloc: &A) -> Result<Buffer,
     Ok(result)
 }
 pub(crate) fn apply<A: BufferAlloc>(mut buf: Buffer, layer: &Layer, r: Rect, alloc: &A) -> Result<Buffer, A::Error> {
-    if r.is_empty() || !read(layer).iter().any(|f| f.live()) {
+    if r.is_empty() || !enabled(layer) || !read(layer).iter().any(|f| f.live()) {
         return Ok(buf);
     }
     for p in &mut buf.px {

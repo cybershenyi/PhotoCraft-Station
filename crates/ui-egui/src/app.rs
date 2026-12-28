@@ -408,7 +408,10 @@ impl eframe::App for PhotocraftApp {
             ));
         }
         #[cfg(any(target_os = "macos", windows))]
-        crate::export_dialog::studio::keys(self, ctx, raw_input);
+        {
+            crate::export_dialog::studio::ocr::canvas_wheel(self,ctx,raw_input);
+            crate::export_dialog::studio::keys(self, ctx, raw_input);
+        }
 
         crate::canvas::document_display::transform_pan(self, ctx, raw_input);
         let brush_repeats = crate::shortcut_dispatch::brush_shortcut_repeats(self, raw_input);

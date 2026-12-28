@@ -2778,28 +2778,29 @@ fn engine_data_antialias_numbers_match_photoshop() {
     }
 }
 
-/// Anti-alias modes must change edge coverage (storytold/photocraft#5902).
+/// Station matches Patchy's grayscale modes and keeps the original advances.
 #[test]
 fn antialias_modes_change_edge_fringe() {
     use photocraft_doc::text::AntiAlias;
-
-    let fringe_mass = |mode: AntiAlias| {
-        let mut e = TextEngine::new();
+    let mut engine = TextEngine::new();
+    let mut alpha = |mode| {
         let layer = TextLayer { antialias: mode, ..point("O", 48.0) };
-        let (_, r) = e.render(&layer, 72.0, PixelFormat::RGBA8);
-        let n = r.surface.channels();
-        r.surface.read_region(r.rect).chunks_exact(n).map(|p| f64::from(p[n - 1])).filter(|&a| a > 0.02 && a < 0.98).sum::<f64>()
+        let (_, r) = engine.render(&layer, 72.0, PixelFormat::RGBA8);
+        r.surface.read_region(r.rect).chunks_exact(r.surface.channels()).map(|p| p[p.len()-1]).collect::<Vec<_>>()
     };
-
-    let none = fringe_mass(AntiAlias::None);
-    let sharp = fringe_mass(AntiAlias::Sharp);
-    let smooth = fringe_mass(AntiAlias::Smooth);
-    let strong = fringe_mass(AntiAlias::Strong);
-
-    assert_eq!(none, 0.0, "aliased-off edges are hard");
-    assert!(strong > smooth + 1.0, "strong smooths more than smooth: {strong} vs {smooth}");
-    assert!(smooth > sharp + 0.5, "sharp thins the fringe vs smooth: {sharp} vs {smooth}");
-    assert!(sharp > 0.0);
+    for mode in [AntiAlias::None, AntiAlias::WindowsMono] {
+        let pixels = alpha(mode);
+        assert!(pixels.contains(&1.0));
+        assert!(pixels.iter().all(|a| *a == 0.0 || *a == 1.0));
+    }
+    let smooth = alpha(AntiAlias::Smooth);
+    assert!(smooth.iter().any(|&a| a > 0.0 && a < 1.0));
+    for mode in [AntiAlias::Sharp, AntiAlias::Crisp, AntiAlias::Windows, AntiAlias::WindowsLcd] {
+        assert_eq!(alpha(mode), smooth);
+    }
+    let strong = alpha(AntiAlias::Strong);
+    assert!(strong.iter().sum::<f32>() > smooth.iter().sum::<f32>());
+    assert!(strong.iter().all(|&a| a == 0.0 || a >= 32.0/255.0));
 }
 
 /// Type on a path (#218): along a vertical line the type runs top to bottom with its glyphs

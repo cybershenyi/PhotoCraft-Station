@@ -10,8 +10,25 @@ impl Desk {
         self.jobs.iter().filter(move |t| t.busy() && t.draft.attach && t.draft.target == Some(document))
     }
 
+    pub(in super::super::super) fn page_statuses(&self, document: u64) -> Vec<(LayerId, String)> {
+        let mut pages = Vec::<(LayerId, usize, f32)>::new();
+        for task in self.pending_layer_tasks(document) {
+            let Some(board) = task.draft.board else { continue };
+            if let Some((_, count, elapsed)) = pages.iter_mut().find(|p| p.0 == board.id) {
+                *count += 1;
+                *elapsed = elapsed.max(task.seconds);
+            } else {
+                pages.push((board.id, 1, task.seconds));
+            }
+        }
+        pages.into_iter().map(|(id, count, elapsed)| {
+            let label = if count == 1 { "生成中".to_owned() } else { format!("{count} 项生成中") };
+            (id, format!("{label} {elapsed:.0} 秒"))
+        }).collect()
+    }
+
     pub(in super::super::super) fn pending_layers(&self, document: u64) -> Vec<String> {
-        self.pending_layer_tasks(document).map(|task| {
+        self.pending_layer_tasks(document).filter(|task| task.draft.board.is_none()).map(|task| {
             let title = task.draft.seat.title(task.draft.index);
             format!("#{} {title} · 生成中   {:.0} 秒", task.id, task.seconds)
         }).collect()
@@ -151,6 +168,7 @@ fn image_history_fold_and_pending_scope() {
                 directory: None,
                 studio_batch: None,
                 target: Some(doc),
+                board: None,
                 area: None,
                 preserve: None,
                 selection: None,
@@ -242,5 +260,33 @@ fn image_history_fold_and_pending_scope() {
         h.get_by_label(crate::i18n::station("停止")).click();
         h.run_steps(3);
         assert!(h.state().0.pending_layers(doc).is_empty());
+
+        // A selected page owns progress and results even with another page active.
+        let (desk, app) = h.state_mut();
+        for x in [0, 30] {
+            app.run("layer.new.artboard", json!({"rect":[x,0,20,12],"takeBackground":true})).unwrap();
+        }
+        let pages = &app.session.active().unwrap().doc;
+        let rect = photocraft_geom::Rect::new(2, 2, 6, 6);
+        let owner = board::Board::capture(pages, rect).unwrap();
+        assert_eq!(owner.id, pages.artboards()[0].0);
+        assert!(board::Board::capture(pages, pages.bounds()).is_none());
+        for job in &mut desk.jobs[..2] {
+            let (_, rx) = std::sync::mpsc::channel();
+            job.rx = Some(rx);
+            job.draft.attach = true;
+            job.draft.board = Some(owner);
+        }
+        assert!(desk.pending_layers(doc).is_empty());
+        let statuses = desk.page_statuses(doc);
+        assert_eq!(statuses.len(), 1);
+        assert_eq!(statuses[0].0, owner.id);
+        assert!(statuses[0].1.contains("2 项"));
+        pixels::place_colored(app, rect, &image::RgbaImage::new(4,4), "reply", None,
+            photocraft_doc::LabelColor::None, None, Some(owner.id)).unwrap();
+        let st = app.session.active().unwrap();
+        let placed = st.doc.layer(owner.id).unwrap().children().unwrap().last().unwrap();
+        assert_eq!(Some(placed.id), st.active_layer);
+        assert_eq!(placed.name, "reply");
     }
 }

@@ -60,8 +60,6 @@ pub fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             crate::panels::region_versions::show_canvas(app, ui, documents);
             #[cfg(any(target_os = "macos", windows))]
             crate::export_dialog::studio::workspace::compare_button(app, ui);
-            #[cfg(any(target_os = "macos", windows))]
-            crate::export_dialog::studio::ocr::overlay(app, ui);
         }
         crate::layer_transfer::finish(app, ui.ctx());
         // The Shift+Alt+right-click HUD Color Picker (#6098), while its gesture is held.

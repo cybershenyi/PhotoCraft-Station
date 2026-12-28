@@ -13,6 +13,10 @@ pub(crate) fn has_pending_layer(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| app.delivery.desk.has_pending_layer(st.doc.id.0))
 }
 
+pub(crate) fn page_statuses(app: &PhotocraftApp, document: u64) -> Vec<(LayerId, String)> {
+    app.delivery.desk.page_statuses(document)
+}
+
 pub(crate) fn pending_layers(app: &PhotocraftApp, document: u64) -> Vec<String> {
     app.delivery.desk.pending_layers(document)
 }
@@ -43,6 +47,7 @@ pub(crate) struct Delivery {
     quick_edit: Option<ocr::Ocr>,
     quick_origins: HashMap<(u64, LayerId), photocraft_geom::Rect>,
     words_size: Option<egui::Vec2>,
+    words_position: ToolPosition,
     last_tool: Option<&'static str>,
     creator_open: bool,
     accounts_open: bool,
@@ -190,11 +195,21 @@ pub(super) fn export_receipt(app: &mut PhotocraftApp, saved: &str, count: usize,
 }
 
 fn reveal_png(app: &mut PhotocraftApp, path: PathBuf) {
+    reveal_delivery(app, path, false);
+}
+
+fn reveal_delivery(app: &mut PhotocraftApp, path: PathBuf, archive: bool) {
+    #[cfg(target_os = "macos")]
+    let motion = proof::motion(app, archive);
+    #[cfg(not(target_os = "macos"))]
+    let _ = archive;
     let d = &mut app.delivery;
     d.paired=None;
     d.quality = 0;
     d.renaming = false;
     d.message.clear();
+    #[cfg(target_os = "macos")]
+    { d.proof.motion = Some(motion); }
     if !cfg!(test) && d.proof.floating(&path).is_ok() {
         d.receipt = Some(path);
         d.receipt_until = None;
@@ -302,7 +317,8 @@ fn deliver(app: &mut PhotocraftApp, close: bool) -> Result<(), String> {
     let image = last.ok_or("没有可导出的页面")?;
     if count > 1 { app.ui.status = format!("已导出 {count} 个画板"); }
     app.delivery.proof.detail=format!("{} · sRGB · 无个人元数据{}",if ext=="jpg"{format!("JPEG · 画质 {}%",app.delivery.jpeg)}else{"PNG 无损".to_owned()},if saved.as_ref().is_some_and(|p|p.extension().is_some_and(|e|e=="pcraft")){" · 液化已存入 .pcraft"}else{""});
-    reveal_png(app, image);
+    let paired = app.recent_cap() > 0 && saved.as_ref().and_then(|p| p.to_str()).is_some_and(last_saved::project);
+    reveal_delivery(app, image, paired);
     app.delivery.quality = if ext == "jpg" { app.delivery.jpeg } else { 0 };
     app.delivery.renaming = false;
     if let Some(path) = saved {
@@ -311,7 +327,7 @@ fn deliver(app: &mut PhotocraftApp, close: bool) -> Result<(), String> {
         }
         app.delivery.paired=Some(path.clone());
         // reveal_png already presented the single native receipt.
-        app.saved(id, rev, &path.to_string_lossy(), &[], false);
+        app.saved_with_receipt(id, rev, &path.to_string_lossy());
         if app.session.active().is_some_and(|s| s.doc.id == id && !s.is_dirty()) {
             app.run("file.close", json!({"save":"ask"}))?;
         }
@@ -472,6 +488,7 @@ pub(crate) fn set_special(app: &mut PhotocraftApp, id: &str, open: bool) {
         if open && !app.delivery.words_open && std::fs::read(config().join("words-tab")).ok().as_deref()==Some(b"quick") {
             app.delivery.quick_active=true;
         }
+        app.delivery.words_position.closing |= !open && app.delivery.words_open;
         app.delivery.words_open = open;
         if !open {
             app.delivery.words_size = None;
@@ -497,7 +514,7 @@ pub(crate) fn set_special(app: &mut PhotocraftApp, id: &str, open: bool) {
     }
     app.ctx().request_repaint();
 }
-// Never serialized. Keep separate positions for the two native windows.
+// Track each native tool independently. Only Words persists its position across launches.
 #[derive(Default)]
 struct ToolPosition {
     // A toolbar toggle runs in the root viewport. Give the child one last
@@ -572,12 +589,31 @@ fn words_window(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let size = app.delivery.words_size.unwrap_or(egui::vec2(414.,(limit.y * 0.86).clamp(360.,960.))).min(limit);
     let builder = egui::ViewportBuilder::default().with_title(title).with_window_level(tool_level(ctx)).with_inner_size(size)
         .with_min_inner_size(egui::vec2(280.,200.)).with_resizable(true);
-    let builder = at_tool(ctx,"studioWords",builder,size);
+    let position = &mut app.delivery.words_position;
+    if position.initial.is_none() && position.moved.is_none() {
+        position.moved = std::fs::read(config().join("words-window-position")).ok()
+            .and_then(|bytes| serde_json::from_slice::<[f32; 2]>(&bytes).ok())
+            .filter(|v| v.iter().all(|n| n.abs() < 100_000.))
+            .map(|[x,y]| egui::pos2(x,y));
+    }
+    let builder = match (position.initial, position.moved) {
+        (None,Some(pos)) => builder.with_position(pos),
+        (_,None) => at_tool(ctx,"studioWords",builder,size),
+        _ => builder,
+    };
     let mut embedded = false;
     let mut open = true;
     let shown = ctx.try_show_viewport_immediate(egui::ViewportId::from_hash_of("station-words"),builder,|ui,class|{
         if class == egui::ViewportClass::EmbeddedWindow { embedded = true; return; }
-        if close_requested(ui) { open = false; return; }
+        let position = &mut app.delivery.words_position;
+        let previous = position.moved;
+        position.observe(ui);
+        if let Some(pos) = position.moved && previous != Some(pos) {
+            let dir = config();
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join("words-window-position"), json!([pos.x,pos.y]).to_string());
+        }
+        if !app.delivery.words_open || close_requested(ui) { open = false; return; }
         egui::CentralPanel::default().show(ui, |ui| {
             let actual = ui.ctx().content_rect().size();
             let result = egui::ScrollArea::vertical()
@@ -595,7 +631,8 @@ fn words_window(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 if next.x > actual.x + 1. || next.y > actual.y + 1. {
                     app.delivery.words_size = Some(next);
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(next));
-                    if let Some(parent) = ctx.input(|i| i.viewport().inner_rect)
+                    if app.delivery.words_position.moved.is_none()
+                        && let Some(parent) = ctx.input(|i| i.viewport().inner_rect)
                         && let Some(button) = workspace::button_rect(ctx,"studioWords") {
                         let fit = crate::panel_docking::near_button(button,ctx.content_rect(),next+egui::vec2(0.,30.));
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::OuterPosition(parent.min + fit.min.to_vec2()));
@@ -614,6 +651,8 @@ fn words_window(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     if !open || !app.delivery.words_open {
         set_special(app,"studioWords",false);
+        app.delivery.words_position.closing = false;
+        app.delivery.words_position.initial = None;
         ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 }
@@ -677,12 +716,6 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
             }
         }
     }
-    let viewport = ctx.content_rect();
-    let canvas = app.last_canvas_rect.intersect(viewport);
-    if canvas.is_positive() {
-        let center = canvas.center() - viewport.min;
-        app.delivery.proof.canvas_center = Some([center.x / viewport.width(), center.y / viewport.height()]);
-    }
     app.delivery.proof.tick(ctx);
     if std::mem::take(&mut app.delivery.proof.rename_requested) && let Some(path)=app.delivery.receipt.clone(){
         app.delivery.show_receipt(path.clone());
@@ -700,7 +733,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     desk.tick(app, ctx);
     let words_open = app.delivery.words_open;
     if !app.delivery.quick_active { ocr::warm(app, ctx, words_open); }
-    if words_open { words_window(app,ctx); }
+    if words_open || std::mem::take(&mut app.delivery.words_position.closing) { words_window(app,ctx); }
     if app.delivery.creator_open || std::mem::take(&mut app.delivery.creator_position.closing) {desk.creator_window(app,ctx);} else { app.delivery.creator_position.initial = None; }
     if app.delivery.dealer_open || std::mem::take(&mut app.delivery.dealer_position.closing) { desk.dealer_window(app, ctx); } else { app.delivery.dealer_position.initial = None; app.delivery.dealer_size = None; app.delivery.dealer_selection = Default::default(); desk.dealer_accounts = false; }
     desk.preview_windows(app, ctx);
@@ -1259,6 +1292,17 @@ struct TabEdit {
     first: bool,
 }
 
+pub(crate) fn remember_project(app: &mut PhotocraftApp, path: &str, animate: bool) {
+    if !last_saved::project(path) { return; }
+    app.delivery.last_saved.remember(path);
+    #[cfg(target_os = "macos")]
+    if animate && !cfg!(test) {
+        proof::archive_flight(app, path);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = animate;
+}
+
 fn tab_archive_psd(app: &mut PhotocraftApp, name: &str) -> Result<PathBuf, String> {
     let name = checked_stem(name)?;
     let root = app.delivery.dirs[1].trim();
@@ -1277,7 +1321,7 @@ fn tab_archive_psd(app: &mut PhotocraftApp, name: &str) -> Result<PathBuf, Strin
     if bytes.is_empty() { return Err("PSD 数据为空".into()); }
     std::fs::create_dir_all(day).map_err(|e| e.to_string())?;
     app.services.write_new.as_mut().ok_or("缺少文件写入服务")?(path, &bytes)?;
-    app.delivery.last_saved.remember(path);
+    remember_project(app, path, true);
     Ok(dest)
 }
 

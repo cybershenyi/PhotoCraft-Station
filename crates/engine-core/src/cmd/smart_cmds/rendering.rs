@@ -691,7 +691,7 @@ fn refresh_in(doc: &mut Document, id: LayerId, ctx: &JobCtx) -> Result<bool> {
     Ok(ok)
 }
 
-pub(super) fn refresh_or_fail(doc: &mut Document, id: LayerId) -> Result<()> {
+pub(crate) fn refresh_or_fail(doc: &mut Document, id: LayerId) -> Result<()> {
     refresh_or_fail_in(doc, id, &JobCtx::new())
 }
 

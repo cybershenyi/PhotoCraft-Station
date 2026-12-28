@@ -1405,6 +1405,9 @@ pub fn specs() -> Vec<CommandSpec> {
                             "sharp" => AntiAlias::Sharp,
                             "crisp" => AntiAlias::Crisp,
                             "strong" => AntiAlias::Strong,
+                            "windowsLcd" => AntiAlias::WindowsLcd,
+                            "windows" => AntiAlias::Windows,
+                            "windowsMono" => AntiAlias::WindowsMono,
                             _ => AntiAlias::Smooth,
                         };
                     }

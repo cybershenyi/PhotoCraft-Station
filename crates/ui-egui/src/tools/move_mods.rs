@@ -152,7 +152,13 @@ pub(crate) fn arrow_key(app: &mut PhotocraftApp, direction: egui::Vec2, mods: Mo
     if app.ui.tool != Tool::Move && !cmd {
         return selection_arrow_keys(app, direction, mods, time, outline_open) || brush_arrow_keys(app, direction, mods);
     }
-    let k = if mods.shift { 10.0 } else { screen_pixel_step(app) };
+    let k = if mods.shift {
+        10.0
+    } else if crate::move_ui::moves_selected_pixels_with(app, Tool::Move) {
+        1.0
+    } else {
+        screen_pixel_step(app)
+    };
     app.nudge_bundle.now = time;
     nudge(app, f64::from(direction.x) * k, f64::from(direction.y) * k, mods.alt);
     true

@@ -234,7 +234,7 @@ pub(crate) use placing::{affine_homography, empty_layer_to_smart, set_placement,
 use placing::{convert, reset_transform, shift_layer, via_copy};
 pub use placing::{layer_to_smart, layers_to_smart, placed_box, placement};
 pub use rendering::WarningRenderSources;
-use rendering::refresh_or_fail;
+pub(crate) use rendering::refresh_or_fail;
 pub use rendering::render_with_warnings_using;
 #[cfg(test)]
 use rendering::{NativeDigests, blend_surfaces, place, render_in};
@@ -434,7 +434,7 @@ pub fn specs() -> Vec<CommandSpec> {
             set_filter_params
         ),
         spec!("layer.smartFilter.delete", "Delete Smart Filter", &[], r##"{"layer":id?,"index":u32?}"##, has_smart_filters, delete_filter),
-        spec!("layer.smartFilter.move", "Move Smart Filter", &[], r##"{"layer":id?,"index":u32?,"to":u32}"##, has_smart_filters, move_filter),
+        spec!("layer.smartFilter.move", "Move Smart Filter", &[], r##"{"layer":id?,"index":u32?,"to":u32,"copy":bool?}"##, has_smart_filters, move_filter),
         spec!(
             "layer.smartFilter.transfer",
             "Move or Copy Smart Filters",

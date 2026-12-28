@@ -147,6 +147,7 @@ pub fn aa_name(a: AntiAlias) -> &'static str {
         AntiAlias::Strong => "strong",
         AntiAlias::Smooth => "smooth",
         AntiAlias::Windows => "windows",
+        AntiAlias::WindowsMono => "windowsMono",
         AntiAlias::WindowsLcd => "windowsLcd",
     }
 }
@@ -161,6 +162,7 @@ fn set_aa(s: &mut Session, p: &Value, aa: AntiAlias) -> Result<Value> {
         AntiAlias::Smooth => "Anti Alias Smooth",
         AntiAlias::WindowsLcd => "Anti Alias Windows LCD",
         AntiAlias::Windows => "Anti Alias Windows",
+        AntiAlias::WindowsMono => "Windows-style No Anti-Alias",
     };
     with_text_targets(s, p, label, |t, _| {
         t.antialias = aa;
@@ -1152,6 +1154,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("type.antiAlias.strong", "Strong", &["Type", "Anti-Alias"], FP, has_format_target, |s, p| set_aa(s, p, AntiAlias::Strong)),
         spec!("type.antiAlias.smooth", "Smooth", &["Type", "Anti-Alias"], FP, has_format_target, |s, p| set_aa(s, p, AntiAlias::Smooth)),
         spec!("type.antiAlias.windowsLcd", "Windows LCD", &["Type", "Anti-Alias"], FP, has_format_target, |s, p| set_aa(s, p, AntiAlias::WindowsLcd)),
+        spec!("type.antiAlias.windowsMono", "Windows-style No Anti-Alias", &["Type", "Anti-Alias"], FP, has_format_target, |s, p| set_aa(s, p, AntiAlias::WindowsMono)),
         spec!("type.antiAlias.windows", "Windows", &["Type", "Anti-Alias"], FP, has_format_target, |s, p| set_aa(s, p, AntiAlias::Windows)),
         spec!("type.orientation.horizontal", "Horizontal", &["Type", "Orientation"], FP, has_format_target, |s, p| set_orientation(
             s,

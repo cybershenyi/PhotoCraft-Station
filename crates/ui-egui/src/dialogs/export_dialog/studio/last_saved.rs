@@ -99,6 +99,8 @@ impl LastSaved {
         let wide = area.width() >= 62.;
         let side = (area.width() - 8.).clamp(1., 68.).min(rect.height());
         let center = rect.center_top() + vec2(0., side * 0.5 + 3.);
+        #[cfg(target_os = "macos")]
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("pcs-archive-slot"), egui::Rect::from_center_size(center, vec2(side, side))));
         if let Some(tex) = &self.texture {
             let size = tex.size_vec2();
             let fit = egui::Rect::from_center_size(center, size * (side / size.max_elem()));
@@ -124,7 +126,7 @@ impl LastSaved {
     }
 }
 
-fn project(path: &str) -> bool {
+pub(super) fn project(path: &str) -> bool {
     Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("psd") || ext.eq_ignore_ascii_case("psb"))
 }
 
