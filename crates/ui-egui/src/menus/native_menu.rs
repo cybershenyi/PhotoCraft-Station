@@ -23,7 +23,6 @@ use crate::menus::items;
 pub const APP_NAME: &str = "PhotoCraft Station";
 
 /// The Mac menu layout in the saved interface language.
-#[cfg(any(target_os = "macos", test))]
 pub(crate) fn laid_out(app: &mut PhotocraftApp, ctx: &egui::Context) -> Layout {
     let lang = Lang::from_pref(&app.session.prefs().interface.language);
     let _language = language_scope(lang);
