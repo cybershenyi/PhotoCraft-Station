@@ -371,7 +371,7 @@ pub fn mix(s: &mut Session, p: &Value) -> Result<Value> {
                         hue,
                         saturation: second,
                         lightness,
-                        colorize: false,
+                        colorize: false, inactive: None,
                         ranges: photocraft_doc::adjust::HueRange::defaults(),
                     }),
                 ),

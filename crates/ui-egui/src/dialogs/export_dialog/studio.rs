@@ -280,7 +280,7 @@ fn deliver(app: &mut PhotocraftApp, close: bool) -> Result<(), String> {
         if !photocraft_engine::file_cmds::holds_at(&st.doc, path) {
             return Err("当前项目不能无损归档，请先手动另存工程".into());
         }
-        crate::app::ensure_memory_to_save(&st.doc, path)?;
+        crate::app::ensure_memory_to_save(&st.doc,path,&Default::default())?;
         let (bytes, warnings) = app.services.export.as_ref().ok_or("缺少导出器")?(&st.doc, path, &app.save_settings())?;
         // Preserve unsupported smart filters in the native project instead of closing on a lossy PSD.
         let (archive,bytes)=if warnings.iter().any(|w|w.contains("filter.liquify")) {
@@ -288,7 +288,7 @@ fn deliver(app: &mut PhotocraftApp, close: bool) -> Result<(), String> {
             let native=unused_export_path(&day,&name,"pcraft", |_|false);
             let dest=native.to_str().ok_or("归档路径无效")?;
             if !photocraft_engine::file_cmds::holds_at(&st.doc,dest){return Err("液化无法完整归档，原文档已保留".into());}
-            crate::app::ensure_memory_to_save(&st.doc,dest)?;
+            crate::app::ensure_memory_to_save(&st.doc,dest,&Default::default())?;
             let (data,issues)=app.services.export.as_ref().ok_or("缺少导出器")?(&st.doc,dest,&app.save_settings())?;
             if !issues.is_empty() || data.is_empty(){return Err("无法完整保存液化工程，已保留原文档".into());}
             (native,data)
@@ -308,7 +308,7 @@ fn deliver(app: &mut PhotocraftApp, close: bool) -> Result<(), String> {
         let path = unused_export_path(&root, &stem, ext, |_| false);
         let source = app.delivery.proof.apply(page)?;
         let profile = effective_source_profile(app, &source);
-        let result = encode_and_save(app, &source, fields, path.to_str().ok_or("无效路径")?, &profile, true, true)?;
+        let result = encode_and_save(app, &source, fields, path.to_str().ok_or("无效路径")?, &profile, Publish::NewOnly, true)?;
         if result["warnings"].as_array().is_some_and(|v| !v.is_empty()) {
             return Err(format!("导出警告 · {}", result["warnings"]));
         }
@@ -371,7 +371,7 @@ pub(crate) fn keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui:
                 use photocraft_engine::actions_cmds::ActionsExt;
                 let prefs = app.session.prefs();
                 let bound = app.session.actions().list.actions().iter()
-                    .map(|action| crate::actions::shortcut_id(&action.name))
+                    .enumerate().filter_map(|(i,_)| crate::actions::shortcut_id(app.session.actions().list.actions(),i))
                     .find(|id| prefs.shortcuts.get(id).is_some_and(|k| k.eq_ignore_ascii_case("F2"))
                         || prefs.alternate_shortcuts.get(id).is_some_and(|keys| keys.iter().any(|k| k.eq_ignore_ascii_case("F2"))));
                 if let Some(id) = bound { crate::shortcut_dispatch::dispatch(app, ctx, &id); }
@@ -1315,7 +1315,7 @@ fn tab_archive_psd(app: &mut PhotocraftApp, name: &str) -> Result<PathBuf, Strin
     if !photocraft_engine::file_cmds::holds_at(&st.doc, path) {
         return Err("当前项目无法无损保存为 PSD".into());
     }
-    crate::app::ensure_memory_to_save(&st.doc, path)?;
+    crate::app::ensure_memory_to_save(&st.doc,path,&Default::default())?;
     let (bytes, warnings) = app.services.export.as_ref().ok_or("缺少导出器")?(&st.doc, path, &app.save_settings())?;
     if !warnings.is_empty() { return Err(warnings.join(" / ")); }
     if bytes.is_empty() { return Err("PSD 数据为空".into()); }

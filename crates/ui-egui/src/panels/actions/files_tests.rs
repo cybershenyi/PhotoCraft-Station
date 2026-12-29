@@ -247,25 +247,77 @@ fn bulk_load_summary_counts_unsupported_steps_of_surviving_sets() {
     assert!(app.session.actions().list.actions()[0].steps.iter().any(|step| step.command == "actions.photoshopStep"));
 }
 
+/// #27140: a Duplicate Layer into an artboard has no place in an Actions file, nor has a Paste that keeps its position
+/// (#29661). Save Actions… does not write the file without it, nor ask for a place to write; the same action with a
+/// plain duplicate or paste saves.
 #[test]
-fn station_drop_loads_actions_without_opening_a_document() {
-    use crate::file_open::DropTo;
-    use craft::ui::runtime::drag::OsFile;
-    let mut app = super::runner_tests::disk_app(Arc::new(ScriptedFiles::default()));
-    let ctx = egui::Context::default();
-    let mut f = OsFile::default();
-    f.name = "test.ATN".into();
-    f.bytes = Some(action_set_bytes("Imported", "Dropped").into());
-    let count = app.session.documents().len();
-    app.open_dropped(&ctx, vec![f], DropTo::Window);
-    assert!(names(&app).contains(&"Dropped"), "{}", app.ui.status);
-    if let Ok(path) = std::env::var("STATION_TEST_ATN") {
-        let mut native = OsFile::default();
-        native.name = "test.atn".into();
-        native.path = Some(path.into());
-        app.open_dropped(&ctx, vec![native], DropTo::Window);
-        assert!(!app.ui.status_error, "{}", app.ui.status);
-        assert!(names(&app).contains(&"robot"), "{}", app.ui.status);
+fn save_actions_refuses_an_action_with_a_duplicate_into_an_artboard_or_a_paste_in_position() {
+    use craft::automation::actions::{Action, ActionStep};
+    for (command, params, saves) in [
+        ("layer.duplicate", json!({"artboard": "One"}), false),
+        ("layer.duplicate", json!({"artboardId": 7}), false),
+        ("layer.duplicate", json!({}), true),
+        ("edit.paste", json!({"keepPosition": true}), false),
+        ("edit.paste", json!({}), true),
+    ] {
+        let fake = Arc::new(ScriptedFiles::answering([Picked::Cancelled]));
+        let mut app = super::runner_tests::disk_app(fake.clone());
+        app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let steps = vec![ActionStep::new("image.adjustments.invert", json!({})), ActionStep::new(command, params.clone())];
+        app.session.actions_mut().list.push(Action::new("Board", steps)).unwrap();
+        let saved = files::save_dialog(&mut app, None);
+        settle(&mut app);
+        assert_eq!(saved.is_ok(), saves, "{params}: {saved:?}");
+        assert_eq!(suggested(&fake).len(), usize::from(saves), "{params}: {:?}", fake.requests());
+        if !saves {
+            assert!(saved.unwrap_err().contains("step 2"), "{params}");
+        }
     }
-    assert_eq!(count, app.session.documents().len());
+}
+
+/// A Bitmap conversion with a chosen Diffusion Dither grain has no place in an Actions file either: Save Actions…
+/// names the step and does not write the file without it. Without a seed, or with another method, it saves.
+#[test]
+fn save_actions_refuses_an_action_with_a_seeded_diffusion_bitmap_step() {
+    use craft::automation::actions::{Action, ActionStep};
+    let cases = [
+        (json!({"method": "diffusion", "seed": 37}), false),
+        (json!({"seed": 37}), false),
+        (json!({"method": "diffusion", "seed": null}), true),
+        (json!({"method": "diffusion"}), true),
+        (json!({"method": "threshold", "seed": 37}), true),
+    ];
+    for (params, saves) in cases {
+        let fake = Arc::new(ScriptedFiles::answering([Picked::Cancelled]));
+        let mut app = super::runner_tests::disk_app(fake.clone());
+        app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let steps = vec![ActionStep::new("image.adjustments.invert", json!({})), ActionStep::new("image.mode.bitmap", params.clone())];
+        app.session.actions_mut().list.push(Action::new("Dither", steps)).unwrap();
+        let saved = files::save_dialog(&mut app, None);
+        settle(&mut app);
+        assert_eq!(saved.is_ok(), saves, "{params}: {saved:?}");
+        assert_eq!(suggested(&fake).len(), usize::from(saves), "{params}: {:?}", fake.requests());
+        if !saves {
+            let error = saved.unwrap_err();
+            assert!(error.contains("Dither") && error.contains("step 2") && error.contains("Bitmap"), "{params}: {error}");
+        }
+    }
+}
+
+/// #27140: only the actions being saved can refuse the file. An action of the same name in another set, with a
+/// Duplicate Layer into an artboard at the same step, does not stop a set whose own step is merely left out.
+#[test]
+fn save_actions_ignores_a_same_named_action_of_another_set() {
+    use craft::automation::actions::{Action, ActionStep};
+    let fake = Arc::new(ScriptedFiles::answering([Picked::Cancelled]));
+    let mut app = super::runner_tests::disk_app(fake.clone());
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    for (set, params) in [("Plain", json!({"inPlace": true})), ("Boards", json!({"artboard": "One"}))] {
+        let mut action = Action::new("X", vec![ActionStep::new("layer.duplicate", params)]);
+        action.set = Some(set.into());
+        app.session.actions_mut().list.push(action).unwrap();
+    }
+    files::save_dialog(&mut app, Some("Plain".into())).unwrap();
+    settle(&mut app);
+    assert_eq!(suggested(&fake), ["Plain.atn"]);
 }

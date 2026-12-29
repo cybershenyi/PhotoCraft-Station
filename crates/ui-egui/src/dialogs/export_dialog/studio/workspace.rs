@@ -810,7 +810,7 @@ pub(super) fn rail(app: &mut PhotocraftApp, ui: &mut Ui) {
     });
     if let Some(id) = close_id {
         w.drag = None;
-        crate::canvas::tabs::close_tab(app, ui.ctx(), id);
+        crate::canvas::tabs::close_document(app, ui.ctx(), id);
         return;
     }
     if let Some(from) = w.drag {
@@ -837,7 +837,7 @@ pub(super) fn rail(app: &mut PhotocraftApp, ui: &mut Ui) {
         app.delivery.message = e;
     }
     if let Some(idx) = over {
-        crate::panels::layer_transfer::over_tab(app, ui.ctx(), idx);
+        if let Some(st)=app.session.documents().get(idx){crate::panels::layer_transfer::over_tab(app,ui.ctx(),crate::state::ViewKey::first(st.doc.id));}
     }
     if let Some(idx) = copy {
         app.delivery.message = app.run("layer.copyToDocument", json!({"document":idx,"centerOutside":true})).err().unwrap_or_default();

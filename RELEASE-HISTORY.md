@@ -1,5 +1,15 @@
 # PhotoCraft Station 更新日志
 
+## 0.25.0.14 Beta 4 · 文字识别与图像编辑优化
+
+- **分开编辑**　原位快改将标签和冒号后的内容分别识别，保留时间里的冒号。
+- **混排定位**　改善 iOS 截图中汉字和数字混排时的字号与位置匹配。
+- **上游更新**　合并 PhotoCraft 0.25.0，改善 PSD 图层效果保留、图片导出和锐化处理。
+
+- **Separate fields**　Edit labels and values independently in Quick Edit while keeping times intact.
+- **Mixed text**　Improve sizing and placement of Chinese text mixed with digits in iOS screenshots.
+- **Upstream update**　Integrate PhotoCraft 0.25.0 improvements to PSD effects, export and sharpening.
+
 ## 0.24.6.14 Beta 3 · 原位快改对齐优化
 
 - **对齐图标**　用三个图标切换左对齐、居中和右对齐，悬停可查看说明。

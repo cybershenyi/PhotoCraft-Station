@@ -212,11 +212,17 @@ func fieldParts(_ text: String) -> (String,String)? {
     guard let colon = text.firstIndex(where: { $0 == "：" || $0 == ":" }) else {return nil}
     let title = text[..<colon].filter { !$0.isWhitespace }
     let value = text[text.index(after:colon)...].trimmingCharacters(in:.whitespaces)
-    guard (2...10).contains(title.count), title.allSatisfy({$0.unicodeScalars.first?.properties.isIdeographic == true}), !value.isEmpty else {return nil}
+    // A date or weekday prefix can contain letters even when the first colon belongs to a time.
+    if text.range(of:#"(?:^|\s|上午|下午|晚上|凌晨|中午|早上|日|[一二三四五六天])(?:[01]?\d|2[0-3])[:：][0-5]\d"#,options:.regularExpression).map({ $0.contains(colon) }) == true { return nil }
+    guard (1...18).contains(title.count), !value.isEmpty, !value.hasPrefix("//"),
+          title.contains(where: { $0.isLetter }),
+          title.allSatisfy({ $0.isLetter || $0.isNumber || "（）()·_-#ⓘ❶❷❸❹❺❻❼❽❾❿".contains($0) }),
+          !["http","https","mailto","tel","ftp","file","data"].contains(title.lowercased()),
+          !(title.count == 1 && title.first?.isASCII == true && value.hasPrefix("\\")) else {return nil}
     return (String(text[...colon]),value)
 }
 
-func match(_ image: CGImage, _ text: String, _ box: CGRect, preferred:(String,String,Int)?=nil, clock:Bool=false, gaps: ((CGFloat)->Void)? = nil) -> Match? {
+func match(_ image: CGImage, _ text: String, _ box: CGRect, preferred:(String,String,Int)?=nil, clock:Bool=false, mixed:Bool=false, gaps: ((CGFloat)->Void)? = nil) -> Match? {
     let iw = CGFloat(image.width), ih = CGFloat(image.height)
     let crop = CGRect(x: box.minX*iw, y:(1-box.maxY)*ih, width:box.width*iw, height:box.height*ih).integral
     guard text.count <= 90, crop.width > 4, crop.height > 5, let part = image.cropping(to:crop) else { return nil }
@@ -255,14 +261,30 @@ func match(_ image: CGImage, _ text: String, _ box: CGRect, preferred:(String,St
     if let gaps, let field = fieldParts(text) {
         let unit = CGFloat(y1-y0+1)*CGFloat(part.height)/CGFloat(h)
         let col = CGFloat(part.width)/CGFloat(w)
-        let n = CGFloat(field.0.filter { !$0.isWhitespace }.count-1)
+        func units(_ str:String) -> CGFloat {
+            str.reduce(CGFloat(0)) { $0 + ($1.isWhitespace ? 0.30 : ($1.isASCII ? 0.56 : 1)) }
+        }
+        let n = units(String(field.0.dropLast()))
+        let target = CGFloat(x0) + CGFloat(x1-x0+1) * units(field.0)/(units(field.0)+units(field.1))
+        var valley: (CGFloat,Int)?
         var start = x0
         var best: (CGFloat, Int)?
-        let threshold = peak * 72 / 100
-        let ink = (0..<w).map { x in (y0...y1).contains { delta[$0*w+x] > threshold } }
+        let threshold = max(28,peak * 27 / 100)
+        // Ignore thin selection outlines and rules running across the box.
+        let margin = (y1-y0)/10
+        let ink = (0..<w).map { x in
+            (y0+margin...y1-margin).contains { delta[$0*w+x] > threshold }
+        }
         for x in x0...x1 where ink[x] {
             defer { start = x+1 }
-            guard CGFloat(x-start)*col > unit*0.24, CGFloat(x1-x)*col > unit*0.55 else {continue}
+            let width = CGFloat(x-start)*col/unit
+            let middle = (x+start)/2
+            let offset = abs(CGFloat(middle)-target)*col/unit
+            if width>0.07 && offset<0.67 && start>x0 {
+                let loss = offset - min(width,0.8)*0.55
+                if valley == nil || loss<valley!.0 { valley=(loss,middle) }
+            }
+            guard width>0.05, offset < 0.85, CGFloat(x1-x)*col > unit*0.13 else {continue}
             let distance = CGFloat(start-x0)*col/unit
             guard distance > n*0.65, distance < n*1.95+0.7 else {continue}
             var a = start
@@ -276,10 +298,20 @@ func match(_ image: CGImage, _ text: String, _ box: CGRect, preferred:(String,St
                 on = dark
             }
             guard bands.count==2, bands[1]-bands[0] > (y1-y0)/5 else {continue}
-            let error = abs(distance - n*1.14)
+            let error = abs(distance - n*1.14) + offset
             if best == nil || error < best!.0 { best = (error,(start+x)/2) }
         }
-        if let best {gaps(CGFloat(best.1)/CGFloat(w))}
+        if let split = best ?? valley {
+            gaps(CGFloat(split.1)/CGFloat(w))
+        } else if let x = (x0...x1).filter({ abs(CGFloat($0)-target)*col < 0.55*unit }).min(by: { a,b in
+            func loss(_ x:Int) -> CGFloat {
+                let sum = (y0+margin...y1-margin).reduce(0){ $0 + delta[$1*w+x] }
+                return CGFloat(sum)/CGFloat(peak*(y1-y0+1)) + 0.16*abs(CGFloat(x)-target)*col/unit
+            }
+            return loss(a) < loss(b)
+        }), x>x0, x<x1 {
+            gaps(CGFloat(x)/CGFloat(w))
+        }
     } else if let gaps, text.contains(where: { $0.isWhitespace }) {
         var start = x0, longest = 0, center = 0
         let unit = CGFloat(y1-y0+1)*CGFloat(part.height)/CGFloat(h)
@@ -342,6 +374,14 @@ func match(_ image: CGImage, _ text: String, _ box: CGRect, preferred:(String,St
         let attributed=NSMutableAttributedString(string:text,attributes:[
           NSAttributedString.Key(kCTFontAttributeName as String):font,
           NSAttributedString.Key(kCTForegroundColorAttributeName as String):CGColor(gray:1,alpha:1)])
+        if mixed {
+            let suffix = weight >= 700 ? "Bold" : weight >= 600 ? "Semibold" : weight >= 500 ? "Medium" : weight <= 300 ? "Light" : "Regular"
+            let latin = CTFontCreateWithName(("SFProText-"+suffix) as CFString,48,nil)
+            for idx in text.indices where text[idx].isASCII {
+                let range = idx..<text.index(after:idx)
+                attributed.addAttribute(NSAttributedString.Key(kCTFontAttributeName as String),value:latin,range:NSRange(range,in:text))
+            }
+        }
         let pair = wideDate && family=="SF Pro Display"
         if pair {
             let separator=CTFontCreateWithName("PingFangSC-Regular" as CFString,48,nil)
@@ -357,8 +397,10 @@ func match(_ image: CGImage, _ text: String, _ box: CGRect, preferred:(String,St
         // Vision often collapses spaces in dates. Fit their measured ink width
         // without changing the baseline or expanding ordinary words.
         let numeric = text.filter { $0.isNumber }.count >= 3 && text.contains(where: {":：年月/-.".contains($0)})
-        let stretch: CGFloat = !date && numeric && scale >= 0.8 && scale <= 1.25 ? scale : 1
-        let fit = min(tw * sx / (b.width * stretch), th * sy / b.height)
+        let stretch: CGFloat = !mixed && !date && numeric && scale >= 0.8 && scale <= 1.25 ? scale : 1
+        let fitWidth = tw * sx / (b.width * stretch)
+        let fitHeight = th * sy / b.height
+        let fit = mixed && abs(scale-1)<0.12 ? fitWidth*0.85+fitHeight*0.15 : min(fitWidth,fitHeight)
         let left = CGFloat(x0) * sx
         let bottom = CGFloat(y1 + 1) * sy - (th * sy - b.height * fit) / 2
         var mask=[UInt8](repeating:0,count:w*h)
@@ -561,8 +603,19 @@ do {
             let ps=CTFontCopyPostScriptName(face) as String
             for i in lines.indices {
                 let l=lines[i]
-                guard !l.separateField, let old=l.style, l.y>0.08, l.height<0.034,
-                      old.weight==400, !old.wide_date, !old.source.contains("样本命中") else {continue}
+                guard let old=l.style, l.y>0.08, l.height<0.034, !old.wide_date,
+                      !old.source.contains("样本命中") else {continue}
+                if l.text.contains(where:{$0.isASCII && $0.isNumber}) && l.text.contains(where:{$0.unicodeScalars.first?.properties.isIdeographic == true}) {
+                    let bounds=CGRect(x:l.x,y:1-l.y,width:l.width,height:l.height)
+                    let suffix = old.weight >= 600 ? "Semibold" : old.weight >= 500 ? "Medium" : old.weight <= 300 ? "Light" : "Regular"
+                    if var adjusted=match(image,l.text,bounds,preferred:("PingFangSC-"+suffix,"PingFang SC",old.weight),mixed:true) {
+                        adjusted.align=old.align
+                        adjusted.source="iOS 混排"
+                        lines[i].style=adjusted
+                    }
+                    continue
+                }
+                guard !l.separateField, old.weight==400 else {continue}
                 let box=CGRect(x:l.x,y:1-l.y,width:l.width,height:l.height)
                 if textKind(l.text)=="han" && l.text.count>=2 && l.height<0.028 &&
                     ["Hiragino Sans GB","HarmonyOS Sans SC","MiSans","Microsoft YaHei","Source Han Sans SC"].contains(old.font) {

@@ -32,7 +32,7 @@ impl Appearance {
             match app.run("prefs.set", json!({"values": {(key): value}})) {
                 Ok(_) => {
                     if key == "interface.language" {
-                        crate::i18n::sync_context(ctx, &app.session.prefs().interface.language);
+                        crate::i18n::set_context_language(ctx, &app.session.prefs().interface.language);
                     }
                     ctx.request_repaint();
                 }

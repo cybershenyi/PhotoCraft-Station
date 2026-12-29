@@ -71,7 +71,7 @@ pub(crate) fn copy_selection(app: &mut PhotocraftApp, cut: bool) -> Result<(), S
 
 pub(crate) fn paste_selection(app: &mut PhotocraftApp, plain: bool) -> Result<(), String> {
     use craft::text::ui::editor::EditKind;
-    let Some(text) = app.services.clipboard_get_text.as_mut().and_then(|read| read()).filter(|s| !s.is_empty()) else {
+    let Some(text) = app.services.clipboard_get_text.as_mut().and_then(|read| read().ok().flatten()).filter(|s| !s.is_empty()) else {
         return Ok(());
     };
     let Some(ed) = &app.ui.text_edit else { return Ok(()) };

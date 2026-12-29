@@ -97,7 +97,7 @@ pub(super) fn adjust(layout: &mut Layout<RunBrush>, text: &str, style: &Paragrap
     if cursor != text.len() || !chars.iter().any(|&(c, _)| OPEN.contains(c) || CLOSE.contains(c) || STRICT.contains(c)) {
         return;
     }
-    let counts = lengths(&chars, &ends, width, indent, style.kinsoku, style.hanging_punctuation);
+    let counts = lengths(&chars, &ends, width, indent, style.kinsoku, style.cjk_hanging);
     if counts
         .iter()
         .scan(0, |pos, n| {

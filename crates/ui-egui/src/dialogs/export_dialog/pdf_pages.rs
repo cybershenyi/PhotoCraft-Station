@@ -48,7 +48,7 @@ impl PdfPages {
                 let base = format!("{}{tail}", &stem[..stem.floor_char_boundary(budget)]);
                 let target = unused_export_path(dir, &base, &ext, |_| false);
                 let fields = scaled_fields(f, row.size.factor());
-                let saved = encode_and_save(app, &page, &fields, target.to_str().ok_or("路径无效")?, &profile, true, true)
+                let saved = encode_and_save(app, &page, &fields, target.to_str().ok_or("路径无效")?, &profile, Publish::NewOnly, true)
                     .map_err(|e| format!("第 {number} 页导出失败（已导出 {} 个文件）· {e}", files.len()))?;
                 files.push(saved);
             }

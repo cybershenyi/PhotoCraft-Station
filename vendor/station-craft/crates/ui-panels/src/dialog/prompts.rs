@@ -152,6 +152,8 @@ impl Outcome for StandardPromptOutput {
 /// and, with `dont_show_again`, a check box under the message. Escape and the close action cancel, or give the
 /// choice `escape` names.
 ///
+/// Use [`Self::preserve_button_order`] to keep declaration order in a row.
+///
 /// The question comes from the `PromptKind` constructor; `title`, `message`, `paragraph` and `button` replace or add
 /// to it. The app's own texts are labels, translated by the scope's catalog before they reach the prompt. The skip
 /// choice is the app's to store: the output says whether the box was ticked.
@@ -198,10 +200,13 @@ pub struct StandardPrompt {
     #[prop]
     icon: Option<IconId>,
     buttons: Vec<(PromptChoice, Label)>,
-    preserve_button_order: bool,
     /// The least width of the prompt's content in place of its look's (`Prompt::box_width`).
     #[prop]
     box_width: Option<crate::contract::LeastWidth>,
+    /// Keep the prompt's button order in a row on every platform. Column layouts keep their role order.
+    /// The default and Escape actions still use their existing roles.
+    #[prop]
+    preserve_button_order: bool,
     details: Option<(Label, Label)>,
     tone: Option<(Tone, Label)>,
     lines: Vec<Label>,
@@ -234,11 +239,6 @@ pub struct StandardPrompt {
 type Content = (Label, Label, Vec<(PromptChoice, Reply)>);
 
 impl StandardPrompt {
-    /// Keep the caller's button order in prompts with a prescribed order.
-    pub fn preserve_button_order(mut self, keep: bool) -> Self {
-        self.preserve_button_order = keep;
-        self
-    }
 
     /// The tag attached with the `tag` builder, when it is a `T`: tells which family's prompt is open.
     pub fn tag_as<T: Any>(&self) -> Option<&T> {
@@ -425,7 +425,7 @@ impl StandardPrompt {
     }
 
     /// The answers the prompt has buttons for under `host`, each with its button's label, in the prompt's order (the
-    /// footer places them in the platform's order), as [`shown_title`](Self::shown_title).
+    /// footer places them in the platform's order by default), as [`shown_title`](Self::shown_title).
     pub fn shown_buttons(&self, host: &Host) -> Vec<(PromptChoice, String)> {
         let (words, (_, _, answers)) = self.content_under(host);
         answers.into_iter().map(|(choice, reply)| (choice, reply.label().resolved(&words).as_str().to_owned())).collect()
@@ -561,7 +561,7 @@ impl StandardPrompt {
         let (title, message, answers) = self.content(&words, &common, env.format());
         let choices: Vec<PromptChoice> = answers.iter().map(|(choice, _)| *choice).collect();
         let replies: Vec<Reply> = answers.into_iter().map(|(_, reply)| reply).collect();
-        let footer: Vec<_> = buttons(&env, replies)
+        let mut footer: Vec<_> = buttons(&env, replies)
             .into_iter()
             .zip(&choices)
             .map(|(button, choice)| {
@@ -573,6 +573,9 @@ impl StandardPrompt {
                 }))
             })
             .collect();
+        if self.preserve_button_order {
+            footer = footer.into_iter().zip(0..).map(|(button, place)| button.fixed_place(place).start_place(place)).collect();
+        }
         // The reply's own role, not `PromptChoice::role`: a kind's Proceed reply can be Destructive, and the prompt
         // finds the escape answer by its button's role.
         let escape = self
