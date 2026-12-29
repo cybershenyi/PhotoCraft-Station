@@ -40,7 +40,7 @@ struct Options {
     gamma: f32,
     ink: u8,
     paper: u8,
-    bold: u8,
+    bold: f32,
     fill: bool,
     tint: [u8; 3],
 }
@@ -52,7 +52,7 @@ struct Repair {
 }
 impl Default for Options {
     fn default() -> Self {
-        Self { channel: 0, light: false, black: 0, white: 255, gamma: 1., ink: 0, paper: 0, bold: 0, fill: false, tint: [0; 3] }
+        Self { channel: 0, light: false, black: 0, white: 255, gamma: 1., ink: 0, paper: 0, bold: 0., fill: false, tint: [0; 3] }
     }
 }
 fn gray(c: usize, p: [u8; 4]) -> u8 {
@@ -96,10 +96,13 @@ fn stroke(pic: &mut [u8], width: u32, height: u32, s: &Repair, ratio: f32) {
 }
 // One pass adds the four immediate neighbours. Always sample the previous pass
 // so a stroke cannot bleed along the scan direction. Carry the winning ink colour.
-fn thicken(pic: &mut RgbaImage, radius: u8, coverage: &[u8]) {
+fn thicken(pic: &mut RgbaImage, radius: f32, coverage: &[u8]) {
     let w = pic.width() as usize;
     let h = pic.height() as usize;
-    for _ in 0..radius {
+    // A partial pass interpolates the two adjacent integer dilations.
+    let tenths = (radius.clamp(0., 2.) * 10.).round() as usize;
+    for step in (0..tenths).step_by(10) {
+        let amount = (tenths - step).min(10) as u32;
         let before = pic.clone();
         let src = before.as_raw();
         for (i, p) in pic.pixels_mut().enumerate() {
@@ -116,8 +119,13 @@ fn thicken(pic: &mut RgbaImage, radius: u8, coverage: &[u8]) {
                 }
             }
             if best != i {
-                p.0.copy_from_slice(&src[best * 4..best * 4 + 4]);
-                p[3] = p[3].min(cap);
+                let old = u32::from(p[3]) * (10 - amount);
+                let new = u32::from(src[best * 4 + 3].min(cap)) * amount;
+                let alpha = old + new;
+                for k in 0..3 {
+                    p[k] = ((u32::from(p[k]) * old + u32::from(src[best * 4 + k]) * new + alpha / 2) / alpha) as u8;
+                }
+                p[3] = ((alpha + 5) / 10) as u8;
             }
         }
     }
@@ -206,7 +214,7 @@ impl Cutout {
     }
     fn render(&self, proxy: bool) -> Option<(RgbaImage, Vec<u8>)> {
         let src = self.source.as_ref()?;
-        let bold = self.options.bold > 0 && !(proxy && self.view == 0);
+        let bold = self.options.bold > 0. && !(proxy && self.view == 0);
         let mut pic = if proxy && !bold && src.width().max(src.height()) > 1600 {
             image::imageops::resize(
                 src,
@@ -381,9 +389,8 @@ impl Cutout {
         ui.add(egui::Slider::new(&mut self.options.paper, 0..=100).text("去除底色"));
         ui.horizontal(|ui| {
             ui.label("加粗").on_hover_text("向上下左右扩展笔迹，按原图像素计算");
-            for r in 0..=2 {
-                ui.selectable_value(&mut self.options.bold, r, format!("{r} px"));
-            }
+            ui.add(egui::Slider::new(&mut self.options.bold, 0.0..=2.0)
+                .step_by(0.1).fixed_decimals(1).suffix(" px"));
         });
         ui.separator();
         ui.strong("03    输出");
@@ -611,15 +618,26 @@ mod tests {
         let mut cap = [255; 49];
         cap[23] = 0;
         cap[25] = 100;
-        thicken(&mut pic, 1, &cap);
+        thicken(&mut pic, 1., &cap);
         assert_eq!(*pic.get_pixel(3, 2), ink);
         assert_eq!(pic.get_pixel(2, 3)[3], 0);
         assert_eq!(pic.get_pixel(4, 3)[3], 100);
         assert_eq!(pic.get_pixel(3, 5)[3], 0);
-        thicken(&mut pic, 1, &cap);
+        thicken(&mut pic, 1., &cap);
         assert_eq!(*pic.get_pixel(3, 5), ink);
         assert_eq!(*pic.get_pixel(3, 1), ink);
         assert_eq!(*pic.get_pixel(3, 3), ink);
+    }
+    #[test]
+    fn fractional_ink_expansion() {
+        for n in 0..=20 {
+            let mut pic = RgbaImage::from_pixel(7, 7, Rgba([255, 255, 255, 0]));
+            pic.put_pixel(3, 3, Rgba([12, 34, 56, 240]));
+            thicken(&mut pic, n as f32 / 10., &[]);
+            assert_eq!(pic[(3, 2)][3], 24 * n.min(10));
+            assert_eq!(pic[(3, 1)][3], 24 * n.saturating_sub(10));
+            if n > 0 { assert_eq!(pic[(3, 2)][0], 12); }
+        }
     }
     #[test]
     fn endpoints_and_inversion() {

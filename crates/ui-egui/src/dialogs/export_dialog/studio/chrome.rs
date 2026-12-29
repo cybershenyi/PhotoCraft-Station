@@ -9,14 +9,14 @@ pub(super) fn primary<'a>(text: &str, dark: bool) -> Button<'a> {
 }
 #[derive(Default)]
 pub(crate) struct Appearance {
-    handoff: bool,
+    handoff: Option<egui::Pos2>,
     pub(crate) theme: Option<crate::theme::AppTheme>,
     pub(crate) prefs: Option<(&'static str, &'static str)>,
 }
 impl Appearance {
     pub(crate) fn apply(self, app: &mut PhotocraftApp, ctx: &egui::Context) {
         #[cfg(not(target_arch = "wasm32"))]
-        if self.handoff && app.session.active().is_some() {
+        if let Some(anchor) = self.handoff.filter(|_| app.session.active().is_some()) {
             let en = crate::i18n::current().code() == "en";
             let msg = if app.control.is_none() {
                 crate::prefs_ui::open_preferences(app, "integrations");
@@ -25,7 +25,7 @@ impl Appearance {
                 if en { "Instructions copied. Paste into Codex, Claude Code or another AI chat." }
                 else { "已复制连接指令，可直接粘贴到 Codex、Claude Code 等 AI 工具的对话框中。" }
             } else if en { "Copy failed. Please try again." } else { "复制失败，请重试。" };
-            ctx.data_mut(|data| data.insert_temp(egui::Id::unique("pcs-copy-feedback"), (Instant::now(), msg.to_owned())));
+            ctx.data_mut(|data| data.insert_temp(egui::Id::unique("pcs-copy-feedback"), (Instant::now(), msg.to_owned(), anchor)));
             ctx.request_repaint();
         }
         if let Some((key, value)) = self.prefs {
@@ -174,14 +174,17 @@ fn theme_icon() -> egui::Atom<'static> {
 
 pub(crate) fn handoff_feedback(ctx: &egui::Context) {
     let id = egui::Id::unique("pcs-copy-feedback");
-    let Some((start, msg)) = ctx.data(|d| d.get_temp::<(Instant, String)>(id)) else { return };
+    let Some((start, msg, anchor)) = ctx.data(|d| d.get_temp::<(Instant, String, egui::Pos2)>(id)) else { return };
     let left = Duration::from_secs(3).saturating_sub(start.elapsed());
     if left.is_zero() {
-        ctx.data_mut(|d| d.remove::<(Instant, String)>(id));
+        ctx.data_mut(|d| d.remove::<(Instant, String, egui::Pos2)>(id));
         return;
     }
     egui::Area::new(id.with("notice")).order(egui::Order::Tooltip).interactable(false)
-        .anchor(egui::Align2::CENTER_TOP, vec2(0., 42.)).show(ctx, |ui| {
+        .pivot(egui::Align2::RIGHT_TOP)
+        .fixed_pos(anchor + vec2(0., 6.))
+        .constrain_to(ctx.content_rect().shrink(6.))
+        .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_max_width((ctx.content_rect().width()-36.).clamp(100.,500.));
                 ui.label(msg);
@@ -192,7 +195,7 @@ pub(crate) fn handoff_feedback(ctx: &egui::Context) {
 
 pub(crate) fn appearance(available: Option<bool>, host: &'static str, preferred: &str, display: &str, current: &crate::theme::AppTheme, ui: &mut Ui) -> Appearance {
     use crate::theme::AppTheme;
-    let mut handoff = false;
+    let mut handoff = None;
     let mut prefs = None;
     let mut theme = None;
 
@@ -227,7 +230,7 @@ pub(crate) fn appearance(available: Option<bool>, host: &'static str, preferred:
             let button = ui.add_enabled(available.is_some(), Button::new((mcp_icon(), "MCP")))
                 .on_disabled_hover_text(tip).on_hover_text(tip);
             ui.ctx().accesskit_node_builder(button.id, |n| n.set_label(format!("MCP · {label}")));
-            button.clicked()
+            button.clicked().then_some(button.rect.right_bottom())
         };
         // Preserve the visual order when the welcome header starts at the right edge.
         let (scale, theme_button, button) = if ui.layout().main_dir == egui::Direction::RightToLeft {

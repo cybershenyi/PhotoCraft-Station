@@ -13,7 +13,7 @@ header, _, body = latest.partition("\n")
 import os
 if os.environ["PCS_BETA"] == "1":
     number = Path("STATION_BETA_NUMBER").read_text().strip()
-    if not re.fullmatch(r"[1-9][0-9]*", number) or f"Beta {number}" not in header.split(" · "):
+    if not re.fullmatch(r"[1-9][0-9]*", number) or header.split(" · ")[0] != f"{version} Beta {number}" and f"Beta {number}" not in header.split(" · "):
         raise SystemExit("请核对测试版编号与中文更新日志")
 if header.split()[0] != version or not re.search(r"(?m)^- .*?[一-鿿]", body):
     raise SystemExit(f"请先在 RELEASE-HISTORY.md 顶部补齐 {version} 的中文更新日志")

@@ -216,7 +216,7 @@ func fieldParts(_ text: String) -> (String,String)? {
     return (String(text[...colon]),value)
 }
 
-func match(_ image: CGImage, _ text: String, _ box: CGRect, preferred:(String,String,Int)?=nil, gaps: ((CGFloat)->Void)? = nil) -> Match? {
+func match(_ image: CGImage, _ text: String, _ box: CGRect, preferred:(String,String,Int)?=nil, clock:Bool=false, gaps: ((CGFloat)->Void)? = nil) -> Match? {
     let iw = CGFloat(image.width), ih = CGFloat(image.height)
     let crop = CGRect(x: box.minX*iw, y:(1-box.maxY)*ih, width:box.width*iw, height:box.height*ih).integral
     guard text.count <= 90, crop.width > 4, crop.height > 5, let part = image.cropping(to:crop) else { return nil }
@@ -330,6 +330,12 @@ func match(_ image: CGImage, _ text: String, _ box: CGRect, preferred:(String,St
             fonts.append(("MiSans-Regular","MiSans",400))
         }
     }
+    if clock && available.contains("SF Pro Text") {
+        fonts = [("SFProText-Regular","SF Pro Text",400),("SFProText-Medium","SF Pro Text",500),
+                 ("SFProText-Semibold","SF Pro Text",600),("SFProText-Bold","SF Pro Text",700)]
+    } else if preferred == nil && !chinese && available.contains("SF Pro Text") {
+        fonts += [("SFProText-Medium","SF Pro Text",500),("SFProText-Semibold","SF Pro Text",600),("SFProText-Bold","SF Pro Text",700)]
+    }
     var best:Match?, score=Double.infinity
     for (ps,family,weight) in fonts {
         let font=CTFontCreateWithName(ps as CFString,48,nil)
@@ -388,6 +394,48 @@ struct Line: Encodable {
     let x, y, width, height: CGFloat
     var separateField = false
 }
+// Split a status time before fitting its typeface. Vision sometimes appends
+// the location arrow as a sixth character, including it in the line bounds.
+func statusTime(_ image: CGImage, _ raw: String, _ box: CGRect) -> (String, CGRect)? {
+    let width = CGFloat(geometry.count == 4 ? geometry[2] : image.width)
+    let height = CGFloat(geometry.count == 4 ? geometry[3] : image.height)
+    let iw = CGFloat(image.width), ih = CGFloat(image.height)
+    let text = raw.replacingOccurrences(of:"：",with:":").replacingOccurrences(of:" ",with:"")
+    guard height > width, ox + iw*box.minX < width*0.32, oy + ih*(1-box.minY) < height*0.085,
+          let prefix = text.range(of:#"^(?:[01]?\d|2[0-3]):[0-5]\d"#,options:.regularExpression),
+          text[prefix.upperBound...].count <= 1 else { return nil }
+    let time = String(text[prefix])
+    let crop = CGRect(x:iw*box.minX,y:ih*(1-box.maxY),width:iw*box.width,height:ih*box.height).integral
+    guard crop.width < 1024, crop.height < 300, let part=image.cropping(to:crop) else{return nil}
+    let w=part.width,h=part.height
+    guard w>10,h>5 else{return nil}
+    var gray=[UInt8](repeating:0,count:w*h)
+    let ok=gray.withUnsafeMutableBytes { buf -> Bool in
+        guard let c=CGContext(data:buf.baseAddress,width:w,height:h,bitsPerComponent:8,bytesPerRow:w,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGImageAlphaInfo.none.rawValue) else{return false}
+        c.draw(part,in:CGRect(x:0,y:0,width:w,height:h))
+        return true
+    }
+    guard ok else{return nil}
+    let bg=Int(gray.prefix(w).sorted()[w/2])
+    var spans=[Range<Int>]()
+    var start=0
+    for x in 0...w {
+        if x==w || !(0..<h).contains(where:{ abs(Int(gray[$0*w+x])-bg)>80 }) {
+            if x-start >= max(1,h/25) {spans.append(start..<x)}
+            start=x+1
+        }
+    }
+    let n=time.count
+    if spans.count==n+1 {
+        let end=spans[n-1].upperBound, gap=spans[n].lowerBound-end
+        if gap>0 {
+            var trimmed=box
+            trimmed.size.width=(crop.minX+CGFloat(end+min(2,gap/2)))/iw-box.minX
+            return (time,trimmed)
+        }
+    }
+    return time == text ? (time,box) : nil
+}
 do {
     let handler: VNImageRequestHandler
     var image: CGImage?
@@ -413,6 +461,13 @@ do {
     var lines = (request.results ?? []).enumerated().flatMap { index, observation -> [Line] in
         guard let hit = observation.topCandidates(1).first else { return [] }
         let box = observation.boundingBox
+        if let image, let (time, tight) = statusTime(image,hit.string,box) {
+            var fit=match(image,time,tight,clock:true)
+            fit?.align="center"
+            var clock=Line(style:fit,text:time,words:[time],confidence:hit.confidence,x:tight.minX,y:1-tight.minY,width:tight.width,height:tight.height)
+            clock.separateField=true
+            return [clock]
+        }
         let tokenizer = NLTokenizer(unit: .word)
         let text = hit.string
         tokenizer.string = text
@@ -507,7 +562,7 @@ do {
             for i in lines.indices {
                 let l=lines[i]
                 guard !l.separateField, let old=l.style, l.y>0.08, l.height<0.034,
-                      !old.wide_date, !old.source.contains("样本命中") else {continue}
+                      old.weight==400, !old.wide_date, !old.source.contains("样本命中") else {continue}
                 let box=CGRect(x:l.x,y:1-l.y,width:l.width,height:l.height)
                 if textKind(l.text)=="han" && l.text.count>=2 && l.height<0.028 &&
                     ["Hiragino Sans GB","HarmonyOS Sans SC","MiSans","Microsoft YaHei","Source Han Sans SC"].contains(old.font) {

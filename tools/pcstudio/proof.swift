@@ -132,6 +132,19 @@ final class FilePreview: NSImageView, NSDraggingSource {
         super.resetCursorRects()
         addCursorRect(bounds, cursor: .openHand)
     }
+    private func drawHighlight() {
+        guard showHint || tracking, bounds.width > 6, bounds.height > 6 else { return }
+        let accent = NSColor.controlAccentColor
+        let edge = NSBezierPath(rect: bounds.insetBy(dx: 1.5, dy: 1.5))
+        accent.withAlphaComponent(tracking ? 0.20 : 0.055).setFill()
+        edge.fill()
+        NSColor.white.withAlphaComponent(0.85).setStroke()
+        edge.lineWidth = 3
+        edge.stroke()
+        accent.setStroke()
+        edge.lineWidth = tracking ? 3 : 2
+        edge.stroke()
+    }
     private func drawHint() {
         guard showHint, !tracking, bounds.height >= 32 else { return }
         let text = NSAttributedString(string:hint, attributes:[
@@ -168,7 +181,10 @@ final class FilePreview: NSImageView, NSDraggingSource {
     }
     }
     override func draw(_ dirtyRect:NSRect) {
-        defer { drawHint() }
+        // Extend the clip below the image so only the top corners are rounded.
+        let clip = bounds.union(bounds.offsetBy(dx: 0, dy: isFlipped ? 8 : -8))
+        NSBezierPath(roundedRect:clip, xRadius:8, yRadius:8).addClip()
+        defer { drawHighlight(); drawHint() }
         guard let image, !backs.isEmpty else { super.draw(dirtyRect); return }
         let offset:CGFloat = backs.count == 1 ? 14 : 10
         let margin = offset * CGFloat(backs.count)
@@ -191,7 +207,7 @@ final class FilePreview: NSImageView, NSDraggingSource {
 
         }
     }
-    var tracking=false
+    var tracking=false { didSet { if tracking != oldValue { needsDisplay = true } } }
     override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
     override var needsPanelToBecomeKey:Bool{false}
     override func shouldDelayWindowOrdering(for event:NSEvent)->Bool{true}
@@ -237,6 +253,7 @@ final class ReceiptPanel: NSPanel {
 final class Receipt:NSObject,NSWindowDelegate{
     var panel:NSPanel?
     func windowWillClose(_ notification:Notification){NSApp.terminate(nil)}
+    private let cardBackground = NSView()
     private let footer = NSView()
     private let close = NSButton(title:"×",target:nil,action:nil)
     private struct Update: Decodable {
@@ -250,10 +267,8 @@ final class Receipt:NSObject,NSWindowDelegate{
     private var baseRect=NSRect.zero
     private let image=FilePreview()
     private let label=NSTextField(labelWithString:"")
-    private let rename=NSButton(title:"改名",target:nil,action:nil)
     private let preview=NSButton(title:"放大",target:nil,action:nil)
     private let finder=NSButton(title:"访达",target:nil,action:nil)
-    private var editing=false
     private let zh=ProcessInfo.processInfo.environment["PCS_ZH"] != "0"
     private func metadata(_ file:URL, width:CGFloat) -> NSTextField {
         let size=Int64((try? file.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0)
@@ -346,15 +361,28 @@ final class Receipt:NSObject,NSWindowDelegate{
     @objc func mouseExited(with event:NSEvent) { updateHover(nil) }
     private func layout(){
         guard let w=panel,let file=image.file else{return}
-        let width=w.contentView!.bounds.width
-        let bytes=metadata(file,width:width)
-        let height = bytes.frame.height+61
+        let room = w.contentView!.bounds
+        let aspect = image.image!.size
+        // Reflow metadata at the visible image width, including when a new
+        // export changes orientation or the preview is enlarged.
+        var width = room.width
+        var bytes = metadata(file, width:width)
+        for _ in 0..<3 {
+            let available = max(1, room.height - bytes.frame.height - 61)
+            let fitted = round(available * aspect.width / max(1, aspect.height))
+            let next = min(width, max(164, fitted))
+            if next == width { break }
+            width = next
+            bytes = metadata(file, width:width)
+        }
+        let height = bytes.frame.height + 61
+        let photoHeight = max(1, min(room.height - height, round(width * aspect.height / max(1, aspect.width))))
+        let fit = NSRect(x:floor((room.width-width)/2), y:room.maxY-photoHeight, width:width, height:photoHeight)
         label.frame=NSRect(x:8,y:bytes.frame.maxY+2,width:width-16,height:19)
-        let room=NSRect(x:0,y:height,width:width,height:max(1,w.contentView!.bounds.height-height))
-        var fit=AVMakeRect(aspectRatio:image.image!.size,insideRect:room)
-        fit.origin.y=room.maxY-fit.height
         image.frame=fit
-        footer.frame=NSRect(x:0,y:fit.minY-height,width:width,height:height)
+        footer.frame=NSRect(x:fit.minX,y:fit.minY-height,width:width,height:height)
+        cardBackground.frame = fit.union(footer.frame)
+        w.invalidateShadow()
         close.frame=NSRect(x:fit.maxX-25,y:fit.maxY-25,width:21,height:21)
         w.invalidateCursorRects(for:image)
         let files=image.files
@@ -365,7 +393,6 @@ final class Receipt:NSObject,NSWindowDelegate{
         label.toolTip=files.map{$0.path}.joined(separator:"\n")
         image.hint=batch ? (zh ? "拖出全部" : "Drag all") : (zh ? "按住拖出" : "Drag file")
         image.setAccessibilityLabel(label.stringValue + " " + image.hint)
-        rename.title=batch ? (zh ? "全部显示" : "Reveal All") : (zh ? "改名":"Rename")
         preview.title=expanded ? (zh ? "缩小":"Shrink") : (zh ? "放大":"Enlarge")
         footer.viewWithTag(90)?.removeFromSuperview()
         bytes.tag=90
@@ -373,19 +400,21 @@ final class Receipt:NSObject,NSWindowDelegate{
         updateHover(w.mouseLocationOutsideOfEventStream)
         finder.isEnabled=true
         finder.title=zh ? "访达" : "Finder"
-        finder.toolTip=zh ? "在访达中显示当前文件" : "Show current file in Finder"
-        let buttonWidth = min(104, floor((width-20)/3))
-        for (offset,button) in [rename,preview,finder].enumerated() {
-            button.frame=NSRect(x:(width-buttonWidth)/2+CGFloat(offset-1)*(buttonWidth+3),y:4,width:buttonWidth,height:27)
+        finder.toolTip=batch ? (zh ? "在访达中显示全部文件" : "Show all files in Finder")
+                             : (zh ? "在访达中显示当前文件" : "Show current file in Finder")
+        let buttonWidth = min(104, floor((width-24)/2))
+        for (offset,button) in [preview,finder].enumerated() {
+            button.frame=NSRect(x:floor(width/2)-buttonWidth-3+CGFloat(offset)*(buttonWidth+6),y:4,width:buttonWidth,height:27)
         }
     }
     @objc func revealCurrent(){
-        guard let file=image.file, FileManager.default.fileExists(atPath:file.path) else {
+        let files = image.files
+        guard !files.isEmpty else {
             finder.title=zh ? "已移走" : "Missing"
             finder.isEnabled=false
             return
         }
-        NSWorkspace.shared.activateFileViewerSelecting([file])
+        NSWorkspace.shared.activateFileViewerSelecting(files)
     }
     @objc func toggle(){
         guard let window=panel, let screen=window.screen else{return}
@@ -396,10 +425,6 @@ final class Receipt:NSObject,NSWindowDelegate{
         let big=NSRect(x:max(f.minX,baseRect.maxX-size.width),y:max(f.minY,baseRect.maxY-size.height),width:size.width,height:size.height)
         window.setFrame(expanded ? big:baseRect,display:true)
         layout()
-    }
-    @objc func changeName(){
-        if image.files.count>1 {NSWorkspace.shared.activateFileViewerSelecting(image.files);return}
-        exit(42)
     }
     private func anchor()->NSRect?{
         // WindowServer bounds use a top-left origin in logical points.
@@ -417,9 +442,14 @@ final class Receipt:NSObject,NSWindowDelegate{
         let room = editor.intersection(screen.visibleFrame)
         guard !room.isEmpty else {return}
         if expanded { expanded=false; panel.setFrame(baseRect,display:false) }
-        let w = min(panel.frame.width,room.width-16)
-        let h = min(panel.frame.height,room.height-16)
-        guard w>0 && h>0 else {return}
+        guard let size = image.image?.size, let file = image.file else { return }
+        let ratio = size.width / max(size.height, 1)
+        let maxHeight = min(410, max(160, screen.visibleFrame.height * 0.48))
+        let photoHeight = min(maxHeight, max(148, 300 / sqrt(ratio)))
+        let w = min(room.width - 16, 400, max(164, round(photoHeight * ratio)))
+        guard w > 16 else { return }
+        let h = min(room.height - 16, round(min(photoHeight, w / ratio)) + 61 + metadata(file, width:w).frame.height)
+        guard h > 0 else { return }
         panel.setFrame(CGRect(x:room.maxX-w-8,y:max(room.minY+8,room.maxY-h-70),width:w,height:h),display:false)
         layout()
     }
@@ -437,15 +467,20 @@ final class Receipt:NSObject,NSWindowDelegate{
     }
     private var idle = 0
     private var generation = 0
+    private var activeOverlay: ReceiptPanel?
 
     // Both thumbnails share a clock and a source, including when the receipt is reused.
     private func present(_ thumb: CGImage, motion: Motion?, landing: NSPanel?, bounds: CGRect, screen: NSScreen) {
         generation += 1
         let current = generation
+        activeOverlay?.orderOut(nil)
+        activeOverlay = nil
         idle = 0
         let finish = {
             if let window = landing {
-                if self.generation == current { window.orderFrontRegardless() }
+                guard self.generation == current else { return }
+                window.orderFrontRegardless()
+                self.updateHover(window.mouseLocationOutsideOfEventStream)
             } else { NSApp.terminate(nil) }
         }
         guard let motion, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { finish(); return }
@@ -453,7 +488,7 @@ final class Receipt:NSObject,NSWindowDelegate{
         let source = motion.rect(motion.page, in: bounds) ?? bounds.insetBy(dx: bounds.width * 0.25, dy: bounds.height * 0.22)
         let start = AVMakeRect(aspectRatio: aspect, insideRect: source)
         let paired = motion.archive && landing != nil
-        let duration = paired ? 1.18 : 1.06
+        let duration = paired ? 1.02 : 0.92
         var targets: [(CGRect, Bool)] = []
         if motion.archive {
             let visible = bounds.intersection(screen.visibleFrame)
@@ -479,6 +514,7 @@ final class Receipt:NSObject,NSWindowDelegate{
         overlay.contentView = view
         overlay.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         overlay.hidesOnDeactivate = false
+        activeOverlay = overlay
         let stage = CALayer()
         view.layer = stage
         view.wantsLayer = true
@@ -503,37 +539,44 @@ final class Receipt:NSObject,NSWindowDelegate{
         overlay.orderFrontRegardless()
         overlay.displayIfNeeded()
         CATransaction.flush()
-        var first: CFTimeInterval?
-        let timer = Timer(timeInterval:1.0/Double(max(60,min(120,screen.maximumFramesPerSecond))), repeats:true) { timer in
-            guard self.generation == current else {
-                timer.invalidate()
-                overlay.orderOut(nil)
-                return
-            }
-            let now = CACurrentMediaTime()
-            if first == nil { first = now }
-            let t = CGFloat(min(1,(now - (first ?? now))/duration))
-            let lift = 1 - pow(1-min(1,t/0.26),3)
-            let u = min(1,max(0,(t-0.36)/0.64))
-            let travel = u*u*(3-2*u)
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            for (card, goal, finalScale, side) in cards {
-                let x = origin.x + side * lift * min(26,start.width*0.055)
-                let y = origin.y + lift * rise
-                card.position = CGPoint(x:x+(goal.x-x)*travel,y:y+(goal.y-y)*travel)
-                let zoom = 1+0.075*lift
-                let scale = zoom+(finalScale-zoom)*travel
-                card.setAffineTransform(CGAffineTransform(rotationAngle:side*0.035*lift*(1-travel)).scaledBy(x:scale,y:scale))
-            }
-            CATransaction.commit()
-            if t>=1 {
-                timer.invalidate()
-                finish()
-                overlay.orderOut(nil)
-            }
+        // Submit both paths together. The compositor interpolates between the
+        // source, lifted pose and landing even if the app's main thread is busy.
+        let peak = Float(max(60, screen.maximumFramesPerSecond))
+        let easeUp = CAMediaTimingFunction(controlPoints: 0.18, 0.78, 0.38, 1)
+        let easeAway = CAMediaTimingFunction(controlPoints: 0.32, 0, 0.25, 1)
+        func track(_ key: String, _ values: [Any]) -> CAKeyframeAnimation {
+            let animation = CAKeyframeAnimation(keyPath: key)
+            animation.values = values
+            animation.duration = duration
+            animation.keyTimes = [0, 0.27, 1]
+            animation.timingFunctions = [easeUp, easeAway]
+            return animation
         }
-        RunLoop.main.add(timer, forMode:.common)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock {
+            guard self.generation == current else { return }
+            finish()
+            overlay.orderOut(nil)
+            self.activeOverlay = nil
+        }
+        for (card, goal, finalScale, side) in cards {
+            let lifted = CGPoint(x: origin.x + side * min(26, start.width * 0.055), y: origin.y + rise)
+            let flight = CAAnimationGroup()
+            flight.duration = duration
+            flight.animations = [
+                track("position", [NSValue(point: origin), NSValue(point: lifted), NSValue(point: goal)]),
+                track("transform.scale", [1.0, 1.075, finalScale]),
+                track("transform.rotation.z", [0.0, side * 0.035, 0.0])
+            ]
+            if #available(macOS 12, *) {
+                flight.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: peak, preferred: peak)
+            }
+            card.position = goal
+            card.setAffineTransform(CGAffineTransform(scaleX: finalScale, y: finalScale))
+            card.add(flight, forKey: "receipt.flight")
+        }
+        CATransaction.commit()
     }
 
     func show(_ path:String){
@@ -550,7 +593,6 @@ final class Receipt:NSObject,NSWindowDelegate{
             return area(a)<area(b)
         }),let src=CGImageSourceCreateWithURL(file as CFURL,nil),
               let thumb=CGImageSourceCreateThumbnailAtIndex(src,0,[kCGImageSourceCreateThumbnailFromImageIfAbsent:true,kCGImageSourceThumbnailMaxPixelSize:1500,kCGImageSourceCreateThumbnailWithTransform:true] as CFDictionary) else{return}
-        let f=screen.visibleFrame
         // Without a host window, keep a static receipt near the pointer. Never
         // substitute the display corners for the editor's destination points.
         let bounds=owner ?? CGRect(x:NSEvent.mouseLocation.x-220,y:NSEvent.mouseLocation.y-240,width:440,height:480)
@@ -564,18 +606,13 @@ final class Receipt:NSObject,NSWindowDelegate{
             app.run()
             return
         }
-        let ratio = CGFloat(thumb.width) / CGFloat(max(thumb.height, 1))
-        let maxHeight = min(410, max(160, f.height * 0.48))
-        let photoHeight = min(maxHeight, max(148, 300 / sqrt(ratio)))
-        let width = min(400, max(zh ? 244 : 292, photoHeight * ratio))
-        let height = min(f.height-40, min(photoHeight, width / ratio) + 61 + metadata(file,width:width).frame.height)
-        let rect = NSRect(origin: bounds.origin, size: NSSize(width: width, height: height))
+        let rect = NSRect(origin:bounds.origin, size:NSSize(width:300, height:400))
         let window=ReceiptPanel(contentRect:rect,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         panel=window
         window.isReleasedWhenClosed=false
         window.isOpaque=false
         window.backgroundColor = .clear
-        window.hasShadow=false
+        window.hasShadow=true
         window.acceptsMouseMovedEvents=true
         window.hidesOnDeactivate=false
         window.becomesKeyOnlyIfNeeded=true
@@ -583,20 +620,19 @@ final class Receipt:NSObject,NSWindowDelegate{
         window.isFloatingPanel=true
         window.delegate=self
         image.file=file
+        image.refreshBacks()
         image.image=NSImage(cgImage:thumb,size:.zero)
         image.imageScaling = .scaleProportionallyUpOrDown
         label.font = .systemFont(ofSize:10.5,weight:.medium)
         label.lineBreakMode = .byTruncatingMiddle
         label.alignment = .center
-        rename.target=self
-        rename.action=#selector(changeName)
         preview.target=self
         preview.action=#selector(toggle)
         finder.target=self
         finder.action=#selector(revealCurrent)
-        footer.wantsLayer=true
-        footer.layer?.backgroundColor=NSColor.windowBackgroundColor.cgColor
-        footer.layer?.cornerRadius=9
+        cardBackground.wantsLayer = true
+        cardBackground.layer?.cornerRadius = 8
+        cardBackground.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
         close.isBordered=false
         close.wantsLayer=true
         close.layer?.cornerRadius=10.5
@@ -605,12 +641,11 @@ final class Receipt:NSObject,NSWindowDelegate{
         close.setAccessibilityLabel(zh ? "关闭" : "Close")
         close.target=self
         close.action=#selector(dismiss)
-        for v in [label,rename,preview,finder] as [NSView]{footer.addSubview(v)}
-        for v in [image,footer,close] as [NSView]{window.contentView?.addSubview(v)}
+        for v in [label,preview,finder] as [NSView]{footer.addSubview(v)}
+        for v in [cardBackground,image,footer,close] as [NSView]{window.contentView?.addSubview(v)}
         image.onPress={ [weak self] in self?.updateHover(nil) }
         let area=NSTrackingArea(rect:.zero,options:[.activeAlways,.inVisibleRect,.mouseEnteredAndExited,.mouseMoved,.enabledDuringMouseDrag],owner:self,userInfo:nil)
         window.contentView?.addTrackingArea(area)
-        layout()
         DispatchQueue.global(qos:.utility).async {
             while let line=readLine(){
                 let data = Data(line.utf8)
@@ -624,7 +659,6 @@ final class Receipt:NSObject,NSWindowDelegate{
                         self.image.file=URL(fileURLWithPath:last)
                         self.image.image=NSImage(cgImage:thumb,size:.zero)
                         self.image.refreshBacks()
-                        self.layout()
                         let liveEditor = self.anchor()
                         let owner = liveEditor ?? bounds
                         let display = NSScreen.screens.first(where: { $0.frame.contains(CGPoint(x: owner.midX, y: owner.midY)) }) ?? screen
@@ -637,7 +671,8 @@ final class Receipt:NSObject,NSWindowDelegate{
                 guard c.count==3 else{continue}
                 DispatchQueue.main.async {
                     window.appearance=NSAppearance(named:c[1]<128 ? .darkAqua : .aqua)
-                    self.footer.layer?.backgroundColor=NSColor(srgbRed:c[0]/255,green:c[1]/255,blue:c[2]/255,alpha:1).cgColor
+                    let background = NSColor(srgbRed:c[0]/255,green:c[1]/255,blue:c[2]/255,alpha:1).cgColor
+                    self.cardBackground.layer?.backgroundColor = background
                 }
             }
         }
@@ -648,7 +683,7 @@ final class Receipt:NSObject,NSWindowDelegate{
             self.present(thumb,motion:host == nil ? nil : motion,landing:window,bounds:area,screen:screen)
         }
         Timer.scheduledTimer(withTimeInterval:1,repeats:true){ timer in
-            if self.editing || self.expanded || self.hovering || self.image.tracking || NSEvent.pressedMouseButtons != 0 {
+            if self.expanded || self.hovering || self.image.tracking || NSEvent.pressedMouseButtons != 0 {
                 self.idle=0
             } else {
                 self.idle += 1

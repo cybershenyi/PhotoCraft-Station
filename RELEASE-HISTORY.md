@@ -1,5 +1,35 @@
 # PhotoCraft Station 更新日志
 
+## 0.24.6.14 Beta 3 · 原位快改对齐优化
+
+- **对齐图标**　用三个图标切换左对齐、居中和右对齐，悬停可查看说明。
+- **文字定位**　自动识别文字下方分离的横线，减少横线和背景杂点造成的文字偏移。
+
+- **Alignment icons**　Switch between left, center and right alignment with labeled tooltips.
+- **Text positioning**　Reduce offsets caused by detached underlines and background noise.
+
+## 0.24.6.14 Beta 2 · 原位快改与通道抠图
+
+- **原位快改**　重新排列字体、字号和颜色控件，可手动选择字重或恢复自动匹配。
+- **原字覆盖**　按矩形覆盖原文，支持手动框选，识别 iOS 时间时将旁边的定位图标排除在外。
+- **通道抠图**　加粗可按 0.1 px 微调，预览与输出共用同一套计算。
+
+- **Quick Edit**　Choose the font, size, color and weight in the redesigned panel or restore the detected weight.
+- **Text coverage**　Cover the original text with a rectangle or draw your own. The iOS time selection excludes the location icon.
+- **Channel cutout**　Thicken strokes in 0.1 px increments with consistent previews and output.
+
+## 0.24.6.14 Beta 1 · 大爆炸面板与导出预览
+
+- **大爆炸面板**　长句自动换行，支持全选、逐行编辑和还原，底部显示待写入行数。
+- **原位快改**　日期和普通文字的取消、写入按钮统一放在底部。
+- **导出预览**　优化双向飞出动画，悬停时高亮预览，图片与信息栏等宽。
+- **MCP 提示**　复制成功后在按钮旁显示提示。
+
+- **Text recognition**　Review wrapped lines, select all, edit or restore a line, and see the selection count in the footer.
+- **Quick Edit**　Date and text editors now share the same bottom action bar.
+- **Export preview**　Smoother paired animations, hover feedback and a details panel aligned with the image.
+- **MCP feedback**　Copy confirmation appears next to the button.
+
 ## 0.24.6.13 · macOS 与 Windows · 2026-12-29
 
 - **一键复制给 AI**　点击顶栏 MCP 按钮复制定位信息，连续编辑同一目标无需重复复制。

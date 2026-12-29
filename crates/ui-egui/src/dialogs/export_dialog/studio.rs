@@ -586,9 +586,9 @@ fn tool_level(ctx: &egui::Context) -> egui::WindowLevel {
 fn words_window(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let title = crate::i18n::station("大爆炸");
     let limit = (ctx.content_rect().size()-egui::vec2(16.,52.)).max(egui::vec2(280.,200.));
-    let size = app.delivery.words_size.unwrap_or(egui::vec2(414.,(limit.y * 0.86).clamp(360.,960.))).min(limit);
+    let size = app.delivery.words_size.unwrap_or(egui::vec2(356.,(limit.y * 0.86).clamp(360.,590.))).min(limit);
     let builder = egui::ViewportBuilder::default().with_title(title).with_window_level(tool_level(ctx)).with_inner_size(size)
-        .with_min_inner_size(egui::vec2(280.,200.)).with_resizable(true);
+        .with_min_inner_size(egui::vec2(308.,380.)).with_resizable(true);
     let position = &mut app.delivery.words_position;
     if position.initial.is_none() && position.moved.is_none() {
         position.moved = std::fs::read(config().join("words-window-position")).ok()

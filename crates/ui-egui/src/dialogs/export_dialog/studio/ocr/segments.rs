@@ -11,9 +11,7 @@ pub(super) struct Editor {
 #[derive(Default)]
 pub(super) struct Action {
     pub changed: bool,
-    pub cancel: bool,
     pub apply: bool,
-    pub full: bool,
 }
 
 impl Editor {
@@ -179,7 +177,7 @@ impl Editor {
                     self.selected = j + 1;
                     *focus = true;
                 }
-                ui.label(*label);
+                input.labelled_by(ui.label(*label).id);
             }
         });
         if let Some((j, delta)) = step {
@@ -192,14 +190,8 @@ impl Editor {
         if let Some(t) = &updated {
             a.changed = *draft != *t;
             draft.clone_from(t);
-        } else {
-            ui.colored_label(ui.visuals().warn_fg_color, "请检查日期或时间");
         }
-        ui.horizontal(|ui| {
-            a.full = ui.button("整行").clicked();
-            a.cancel = super::editor_click(ui.button("取消"));
-            a.apply = super::editor_click(ui.add_enabled(updated.is_some(), egui::Button::new("写入图层"))) || enter && updated.is_some();
-        });
+        a.apply = enter && updated.is_some();
         a
     }
 }
