@@ -45,6 +45,7 @@ pub(crate) struct Delivery {
     words_open: bool,
     quick_active: bool,
     quick_edit: Option<ocr::Ocr>,
+    quick_preload: Option<ocr::Ocr>,
     quick_origins: HashMap<(u64, LayerId), photocraft_geom::Rect>,
     words_size: Option<egui::Vec2>,
     words_position: ToolPosition,
@@ -142,6 +143,14 @@ fn archive_day(root:&str, date:&str)->PathBuf {
     base.join(date.replace('-',"."))
 }
 fn initialize(app: &mut PhotocraftApp) {
+    // Adopt content bounds once. Later explicit changes in the thumbnail menu win.
+    if !app.delivery.initialized && cfg!(any(target_os = "macos", windows)) {
+        let marker = config().join("layer-thumbnail-bounds-v1");
+        if !marker.exists() && (app.session.prefs().interface.clip_thumbnails_to_layer_bounds
+            || app.run("prefs.set", json!({"path":"interface.clipThumbnailsToLayerBounds","value":true})).is_ok()) {
+            let _ = std::fs::create_dir_all(config()).and_then(|_| std::fs::write(marker, b"1"));
+        }
+    }
     let d = &mut app.delivery;
     if !d.initialized {
         d.initialized = true;

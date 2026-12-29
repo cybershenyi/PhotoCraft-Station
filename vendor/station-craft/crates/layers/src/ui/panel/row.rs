@@ -59,9 +59,7 @@ const FILM_HOLE_SHARE: f32 = 0.5;
 const WARNING_MARK_SHARE: f32 = 0.14;
 /// The kind glyph's share of the tile's shorter side.
 const KIND_GLYPH_SHARE: f32 = 0.64;
-/// A type layer's tile is ink on paper, the same in every theme, as the checkerboard is.
-const TYPE_PAPER: Color32 = Color32::from_rgb(0xfa, 0xfa, 0xfa);
-const TYPE_INK: Color32 = Color32::from_rgb(0x28, 0x28, 0x28);
+
 /// The transparency grid behind a layer's picture, light and dark cells: white and a light grey, the same in every
 /// theme (the reference application, photocraft#20346). The canvas keeps the theme's checkerboard. An app that
 /// composites a picture over the grid itself (a thumbnail blended in linear light) takes the same two colours.
@@ -225,7 +223,7 @@ fn paint_picture<Id: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(
 }
 
 /// The tile of a layer whose thumbnail has no picture: the sunken placeholder with `glyph` (a pixel layer has none),
-/// for a type layer its glyph in ink on paper, and for a group its folder glyph alone on the row, with no box, so a
+/// for a type layer its theme-aware glyph, and for a group its folder glyph alone on the row, with no box, so a
 /// group reads apart from the layers inside it (photocraft#8451).
 ///
 /// `ink` is the row's icon ink, which a group's glyph takes so it reads on a selected row's fill.
@@ -235,9 +233,8 @@ fn paint_kind_tile(painter: &ContentPainterCx<'_>, rect: Rect, kind: LayerKind, 
     let at = Rect::from_center_size(rect.center(), vec2(side, side));
     let icon = glyph.map(IconSpec::svg);
     if kind == LayerKind::Text {
-        painter.painter.rect_filled(rect, 0.0, TYPE_PAPER);
         if let Some(icon) = icon {
-            painter.icon(at, &icon.data_color(DataColor::new(TYPE_INK)));
+            painter.icon(at, &icon.color(ink));
         }
         return;
     }
@@ -558,7 +555,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id,statuses:
     let tiled = size != ThumbSize::None && !compact;
     // A guide or a spine shows its glyph where a thumbnail would be, like a row that asks for no thumbnail.
     let glyph_only = !info.thumbnail || matches!(info.kind, LayerKind::Guide | LayerKind::Spine);
-    let fit = if tiled { cx.tree.thumb_aspect(&LayerThumb::pixels(id.clone(), contents)) } else { None };
+    let fit = if tiled && info.kind != LayerKind::Text { cx.tree.thumb_aspect(&LayerThumb::pixels(id.clone(), contents)) } else { None };
     row = fitted(row, fit, contents);
     if tiled && !glyph_only {
         let host = cx.thumbs;
@@ -569,7 +566,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id,statuses:
             |part: LayerPart| info.stack_thumbs.iter().find(|(shown, _)| *shown == part).map(|(_, group)| cx.tree.sub_rows_open(id, *group));
         let (layer, kind, badge, stack) = (id.clone(), info.kind, info.thumb_badge, stack_badge(first));
         row = row.thumb_inked(size, move |painter, rect, ink| {
-            let painted = paint_picture(host, &LayerThumb::pixels(layer, contents), painter, rect, &layer_picture());
+            let painted = kind != LayerKind::Text && paint_picture(host, &LayerThumb::pixels(layer, contents), painter, rect, &layer_picture());
             if frame {
                 paint_frame_cell(painter, rect, painted);
                 if let Some(open) = stack {

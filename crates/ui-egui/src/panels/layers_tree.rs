@@ -942,6 +942,10 @@ impl LayerTree for PhotoLayers {
 
     fn thumb_aspect(&self, key: &LayerThumb<LayerId>) -> Option<ThumbAspect> {
         let doc = self.doc();
+        // Station keeps aligned, square cells independently of the document aspect.
+        if cfg!(any(target_os = "macos", windows)) && key.kind == LayerThumbKind::Pixels {
+            return Some(ThumbAspect::SQUARE);
+        }
         // A gradient fill's preview is drawn square whatever the canvas shape (`gradient_ui::thumbnail_image`).
         if key.kind == LayerThumbKind::Pixels && self.layer(&key.layer).is_some_and(|l| matches!(l.content, LayerContent::Fill(Fill::Gradient { .. }))) {
             return Some(ThumbAspect::SQUARE);
@@ -1756,6 +1760,31 @@ fn reduced_image(frame: Rect, side: u32, stretch: f32, read: impl FnMut(i32, i32
     egui::ColorImage::new([w, h], pixels.collect())
 }
 
+/// Pad the reduced layer before applying the transparency grid. Never stretch its pixels.
+fn square_thumbnail(image: egui::ColorImage) -> egui::ColorImage {
+    let [w, h] = image.size;
+    if w == h || w == 0 || h == 0 { return image; }
+    let side = w.max(h);
+    let mut tile = egui::ColorImage::filled([side, side], egui::Color32::TRANSPARENT);
+    let offset = (side - h) / 2 * side + (side - w) / 2;
+    for (row, pixels) in image.pixels.chunks_exact(w).enumerate() {
+        let start = offset + row * side;
+        tile.pixels[start..start + w].copy_from_slice(pixels);
+    }
+    tile
+}
+
+#[test]
+fn tall_and_wide_thumbnails_keep_their_pixels_in_square_slots() {
+    for size in [[2, 8], [8, 2]] {
+        let tile = square_thumbnail(egui::ColorImage::filled(size, egui::Color32::WHITE));
+        assert_eq!(tile.size, [8, 8]);
+        assert_eq!(tile.pixels.iter().filter(|p| p.a() == 255).count(), 16);
+        assert_eq!(tile.pixels[0].a(), 0);
+        assert_eq!(tile.pixels[27].a(), 255);
+    }
+}
+
 impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
     fn revision(&self, key: &LayerThumb<LayerId>, request: &ThumbRequest) -> Revision {
         let Some(l) = self.source(key) else { return Revision::new(0) };
@@ -1796,6 +1825,9 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
         match self.picture(key, request) {
             // A layer's picture sits on the transparency grid; its masks have none.
             ThumbRender::Ready(image) if matches!(key.kind, LayerThumbKind::Pixels | LayerThumbKind::FrameContent) => {
+                let image = if cfg!(any(target_os = "macos", windows)) && key.kind == LayerThumbKind::Pixels {
+                    square_thumbnail(image)
+                } else { image };
                 ThumbRender::Ready(self.paper.under(image, request))
             }
             render => render,

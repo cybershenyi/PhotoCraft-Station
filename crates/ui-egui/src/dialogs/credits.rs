@@ -84,6 +84,23 @@ pub fn about_info(_app: &PhotocraftApp) -> AboutInfo {
 
 fn about_info_for(identity: crate::os_window::LaunchIdentity, version: String, commit: Option<&str>) -> AboutInfo {
     let nightly = identity == crate::os_window::LaunchIdentity::NightlyV1;
+    if !nightly {
+        let zh = crate::i18n::current().code().starts_with("zh");
+        let version = format!("{}{}", crate::updates_ui::station_version(), crate::updates_ui::beta_suffix());
+        let intro = if zh {
+            "PhotoCraft Station 基于 ArtCraft 的 PhotoCraft 开发，由 cybershenyi 独立维护。支持 macOS 和 Windows，提供 PSD 分层编辑、文字排版、AI 局部修图和批量导出。"
+        } else {
+            "PhotoCraft Station is based on ArtCraft’s PhotoCraft and independently maintained by cybershenyi. Edit layered PSDs, set type, retouch with AI and batch export on macOS and Windows."
+        };
+        return AboutInfo::new(crate::os_window::name_for(identity), intro, version)
+            .community(AboutLink::new(if zh { "访问项目主页" } else { "View on GitHub" }, "https://github.com/cybershenyi/PhotoCraft-Station"))
+            .links(vec![
+                AboutLink::new("cybershenyi", "https://github.com/cybershenyi"),
+                AboutLink::new(if zh { "上游 PhotoCraft" } else { "Upstream PhotoCraft" }, "https://github.com/storytold/photocraft"),
+                AboutLink::new("ArtCraft", crate::links::ARTCRAFT_WEBSITE),
+            ])
+            .built_with(if zh { "特色功能　AI 发牌手 · 大爆炸 · 一步" } else { "AI Dealer · Big Bang · OneStep" });
+    }
     let mut links = vec![
         AboutLink::new(tl!("PhotoCraft website"), crate::links::APP_PAGE),
         AboutLink::new(tl!("GitHub"), crate::links::GITHUB),
@@ -137,14 +154,12 @@ mod nightly_about_tests {
     #[test]
     fn stable_about_preserves_its_name_version_and_existing_links() {
         let info = about_info_for(LaunchIdentity::Stable, "0.23.1 (dev build)".into(), None);
-        let expected = AboutInfo::new("PhotoCraft", "", "0.23.1 (dev build)".to_owned());
+        let version = format!("{}{}", crate::updates_ui::station_version(), crate::updates_ui::beta_suffix());
+        let expected = AboutInfo::new("PhotoCraft Station", "", version);
         assert_eq!(info.app_name, expected.app_name);
         assert_eq!(info.version, expected.version);
-        assert_eq!(
-            info.links.iter().map(|link| link.url.as_str()).collect::<Vec<_>>(),
-            [crate::links::APP_PAGE, crate::links::GITHUB, crate::links::ARTCRAFT_WEBSITE]
-        );
-        assert_eq!(info.community.unwrap().url, crate::links::DISCORD);
+        assert_eq!(info.links[0].url.as_str(), "https://github.com/cybershenyi");
+        assert_eq!(info.community.unwrap().url.as_str(), "https://github.com/cybershenyi/PhotoCraft-Station");
     }
 
     #[test]

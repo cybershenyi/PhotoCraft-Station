@@ -18,6 +18,8 @@ impl PhotocraftApp {
         if ctx.will_discard() {
             return;
         }
+        #[cfg(any(target_os = "macos", windows))]
+        crate::export_dialog::studio::chrome::drag_frame(self, ctx);
         let stages = std::mem::take(&mut self.perf.stage);
         let stages = self.slow_frames.finish(stages, gpu_canvas::now_ms(), self.perf.gpu, self.perf.gpu_ms);
         #[cfg(not(target_arch = "wasm32"))]
@@ -314,6 +316,10 @@ impl PhotocraftApp {
             .options_bottom_dock(false)
             .options_dock_band(12)
             .fixed_floating_options_bar(1100, 14, 34)
+            .status(cfg!(any(target_os = "macos", windows)) && panels::status_bar::shown(self)
+                    && panels::status_bar::uses_shell_slot(self),
+                |app| Some(panels::region_versions::status_bar(app)),
+                |ui, _cx, app| panels::status_bar(app, ui))
             .body(|ui, cx, app| {
                 app.full_screen_bars = cx.shell().is_some_and(|shell| crate::view_cmds::tab_shows_bars(&shell));
                 // The body runs every pass; the dock's columns and the document area replay while their versions hold.

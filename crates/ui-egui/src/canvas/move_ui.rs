@@ -1,5 +1,5 @@
 //! Move tool drags shown live (#128): while the pointer drags, the canvas shows the document with
-//! the moving layers already at the pointer, exactly as `layer.translate` will leave them, and
+//! the moving layers already at the pointer, temporarily above stationary siblings, and
 //! recomposites only where they were and where they are. Releasing commits one `layer.translate`
 //! (one history step) whose damage rect refreshes the same area.
 //!
@@ -691,7 +691,11 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         #[cfg(target_arch = "wasm32")]
         let moved = shift();
         match moved {
-            Ok(d) => {
+            Ok(mut d) => {
+                // Only the disposable display tree is lifted. Release commits the original stack.
+                if aim == MoveAim::Layer && !whole.is_empty() {
+                    lift_drag_preview(&mut d.layers, whole);
+                }
                 // Duotone documents display through their inks.
                 let d = photocraft_engine::mode_cmds::display_document(&d).unwrap_or(d);
                 p.shown = Some(Arc::new(d));
@@ -706,6 +710,58 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     }
     let p = app.move_preview.as_ref()?;
     Some((p.shown.clone()?, p.key()))
+}
+
+/// Stable partition in stacking order. A plain pass-through folder is transparent to
+/// the lift. Keep masked/isolated groups and artboards as boundaries for their children.
+fn lift_drag_preview(layers: &mut Vec<photocraft_doc::Layer>, targets: &[LayerId]) {
+    use photocraft_doc::{BlendMode, Layer, LayerContent};
+    fn gather(layers: &mut Vec<Layer>, targets: &[LayerId], top: &mut Vec<Layer>) {
+        let mut i = 0;
+        while i < layers.len() {
+            let base = layers.get(i + 1).is_some_and(|next| next.clipped);
+            let layer = &mut layers[i];
+            let independent = !base && !layer.clipped && layer.visible;
+            if targets.contains(&layer.id) {
+                if independent && !matches!(layer.content, LayerContent::Adjustment(_) | LayerContent::Filter(_))
+                    && !matches!(&layer.content, LayerContent::Group(g) if g.artboard.is_some()) {
+                    top.push(layers.remove(i));
+                    continue;
+                }
+            } else if let LayerContent::Group(g) = &mut layer.content {
+                if independent && g.artboard.is_none() && g.frame_stroke.is_none() && layer.frame.is_none()
+                    && layer.blend == BlendMode::PassThrough && layer.opacity == 1. && layer.fill_opacity == 1.
+                    && layer.mask.is_none() && layer.vector_mask.is_none() && layer.effects.items.is_empty() {
+                    gather(&mut g.children, targets, top);
+                } else {
+                    lift_drag_preview(&mut g.children, targets);
+                }
+            }
+            i += 1;
+        }
+    }
+    let mut top = Vec::new();
+    gather(layers, targets, &mut top);
+    layers.append(&mut top);
+}
+
+#[test]
+fn drag_lifts_only_preview_and_preserves_order() {
+    use photocraft_doc::Layer;
+    let a = Layer::group("A", vec![]);
+    let b = Layer::group("B", vec![]);
+    let ids = [b.id, a.id];
+    let real = vec![Layer::group("folder", vec![a]), b, Layer::group("cover", vec![])];
+    let mut preview = real.clone();
+    lift_drag_preview(&mut preview, &ids);
+    assert_eq!(preview.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["folder","cover","A","B"]);
+    assert_eq!(real[0].children().unwrap()[0].id, ids[1]);
+    assert_eq!(real[2].name, "cover");
+    let mut clipped = real.clone();
+    clipped[2].clipped = true;
+    let original = clipped.clone();
+    lift_drag_preview(&mut clipped, &ids[..1]);
+    assert_eq!(clipped, original);
 }
 
 /// Fewest layers in a document for [`costly_to_redraw`] to count it as many-layered.

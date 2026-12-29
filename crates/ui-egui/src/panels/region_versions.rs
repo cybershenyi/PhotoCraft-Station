@@ -150,12 +150,11 @@ pub(crate) fn search_panel(app: &PhotocraftApp) -> u64 {
 /// status bar. The language its labels are in reaches the slot's view through its place.
 pub(crate) fn status_bar(app: &PhotocraftApp) -> u64 {
     #[cfg(any(target_os = "macos", windows))]
-    let tick = app.ctx().input(|i| i.time as u64);
+    let tick = (app.ctx().input(|i| i.time as u64), crate::export_dialog::studio::chrome::drag_fps(app));
     #[cfg(not(any(target_os = "macos", windows)))]
     let tick = 0_u64;
     let item = MemoKey::of(&(super::chrome_ui::status_item(&app.ui.chrome), tick));
     let values = MemoKey::of(&super::chrome_ui::status_values(app));
-    let item = MemoKey::of(&super::chrome_ui::status_item(&app.ui.chrome));
     let zoom = crate::canvas::active_view(app).map(|view| view.zoom.to_bits());
     let message = (&app.ui.status, app.ui.status_error);
     let progress = MemoKey::of(&(crate::background_redraw::progress(app), crate::jobs_ui::status_job(app).map(|(_, progress)| progress)));

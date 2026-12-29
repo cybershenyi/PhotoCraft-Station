@@ -190,6 +190,7 @@ pub(crate) struct ShortcutsSession {
     /// Use Legacy Channel Shortcuts as ticked in the dialog (#14325): stored on OK, dropped by Cancel.
     pub(crate) legacy_channel: bool,
     /// The Shortcuts For category the last dialog showed, applied on this session's first pass.
+    pub(crate) pending_tool: Option<CommandRef>,
     pub(crate) pending_area: Option<String>,
 }
 
@@ -580,6 +581,14 @@ pub(crate) fn kys_text(name: &str, bytes: &[u8]) -> Result<String, String> {
     std::str::from_utf8(bytes).map(str::to_owned).map_err(|_| format!("{name}: not a keyboard shortcut set (.kys): not UTF-8"))
 }
 
+pub(crate) fn open_tool(app: &mut PhotocraftApp, command: CommandRef) {
+    open(app, 0);
+    if let Some(session) = app.prefs_rt.shortcuts.as_mut() {
+        session.pending_area = Some(TOOL_AREA.to_owned());
+        session.pending_tool = Some(command);
+    }
+}
+
 /// Opens the dialog (when it is not open) on tab `tab`: 0 Keyboard Shortcuts, 1 Menus.
 pub fn open(app: &mut PhotocraftApp, tab: u64) {
     if app.prefs_rt.shortcuts.is_some() {
@@ -600,6 +609,7 @@ pub fn open(app: &mut PhotocraftApp, tab: u64) {
         remembered: ImportAnswers::default(),
         legacy_channel: prefs.use_legacy_channel_shortcuts,
         // The category the last opening showed, Cancel or OK alike.
+        pending_tool: None,
         pending_area: app.prefs_rt.shortcuts_area.clone(),
     };
     app.prefs_rt.shortcuts = Some(session);
@@ -894,11 +904,12 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
         pending_import,
         remembered,
         legacy_channel,
-        pending_area,
+        pending_area, pending_tool,
     } = &mut session;
     if let Some(key) = pending_area.take() {
         let _ = dialog(keymap, profiles, &builtins, &options).set_json_field(ui, state, "area", &json!(key));
     }
+    if let Some(command) = pending_tool.take() { state.select(&command); }
     let mut dropped_tool_keys = Vec::new();
     if let Some(text) = pending_import.take() {
         // The tool rows are read from the draft as it stands before the review.

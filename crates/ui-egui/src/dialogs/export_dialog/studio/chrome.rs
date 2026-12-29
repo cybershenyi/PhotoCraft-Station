@@ -113,6 +113,19 @@ pub(crate) fn language_caption(code: &str, caption: &str) -> String {
     format!("{flag} {caption}")
 }
 
+// Isolate the regional-indicator pair from system and monochrome fallback fonts.
+fn language_label(ui: &Ui, code: &str, label: &str) -> egui::WidgetText {
+    let caption = language_caption(code, label);
+    let Some((flag, text)) = caption.split_once(' ') else { return caption.into() };
+    if !flag.chars().all(|c| ('🇦'..='🇿').contains(&c)) { return caption.into() }
+    let mut job = egui::text::LayoutJob::default();
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let flags = egui::FontId::new(font.size, egui::FontFamily::Name("station-flags".into()));
+    job.append(flag, 0., egui::TextFormat::simple(flags, Color32::WHITE));
+    job.append(&format!(" {text}"), 0., egui::TextFormat::simple(font, Color32::PLACEHOLDER));
+    job.into()
+}
+
 fn pinned_icon(psd: bool, selected: bool) -> egui::Atom<'static> {
     egui::Atom::paint(vec2(18., 18.), move |ui, args| {
         let paint = ui.painter();
@@ -218,7 +231,7 @@ pub(crate) fn appearance(available: Option<bool>, host: &'static str, preferred:
         let popup = language_popup(host);
         let draw_scale = |ui: &mut Ui| ui.button(zoom).on_hover_text(if en { "UI scale" } else { crate::i18n::station("界面缩放") });
         let draw_theme = |ui: &mut Ui| ui.button((theme_icon(), if en { "Theme" } else { crate::i18n::station("主题") }));
-        let draw_language = |ui: &mut Ui| ui.add(Button::new(language_caption(lang, caption)).selected(egui::Popup::is_id_open(ui.ctx(), popup)))
+        let draw_language = |ui: &mut Ui| ui.add(Button::new(language_label(ui, lang, caption)).selected(egui::Popup::is_id_open(ui.ctx(), popup)))
             .on_hover_text(crate::i18n::station("主界面语言"));
         let draw_copy = |ui: &mut Ui| {
             let label = if en { "Copy for AI" } else { "复制给 AI" };
@@ -306,7 +319,7 @@ pub(crate) fn appearance(available: Option<bool>, host: &'static str, preferred:
                 let height = (ui.ctx().content_rect().bottom() - button.rect.bottom() - 48.).max(80.);
                 let pinned = [("zh-hans","简体中文"), ("zh-hant","繁體中文"), ("en","English")];
                 for (id,label) in pinned {
-                    if crate::i18n::Lang::all().any(|l|l.code()==id) && ui.selectable_label(preferred==id,language_caption(id,label)).clicked(){
+                    if crate::i18n::Lang::all().any(|l|l.code()==id) && ui.selectable_label(preferred==id,language_label(ui, id,label)).clicked(){
                         prefs=Some(("interface.language",id));
                         ui.close();
                     }
@@ -315,7 +328,7 @@ pub(crate) fn appearance(available: Option<bool>, host: &'static str, preferred:
                 egui::ScrollArea::vertical().max_height((height-96.).max(50.)).show(ui, |ui| {
                     let system = ("auto", if en { "System" } else { crate::i18n::station("跟随系统") });
                     for (id, label) in std::iter::once(system).chain(crate::i18n::Lang::for_picker().into_iter().filter(|l|!pinned.iter().any(|p|p.0==l.code())).map(|l| (l.code(),l.name()))) {
-                        if ui.selectable_label(preferred == id, language_caption(id, label)).clicked() {
+                        if ui.selectable_label(preferred == id, language_label(ui, id, label)).clicked() {
                             prefs = Some(("interface.language", id));
                             ui.close();
                         }
@@ -613,6 +626,17 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
     let updates = &mut app.updates_rt;
     let d = &mut app.delivery;
     let colors = crate::theme::Tokens::get(ui.ctx());
+    // The editor surround follows the upstream pasteboard. Home keeps Station's contrast.
+    let home_bg = if !theme.is_dark() && theme.id() == crate::theme::AppTheme::pro_light().id() {
+        Color32::from_gray(214)
+    } else if !theme.is_dark() && theme.id() == crate::theme::AppTheme::pro_light_gray().id() {
+        Color32::from_gray(160)
+    } else if theme == crate::theme::AppTheme::pro() {
+        Color32::from_gray(40)
+    } else {
+        colors.canvas
+    };
+    ui.painter().rect_filled(ui.max_rect(), 0., home_bg);
     let limit_key=egui::Id::unique("home-limit");
     let mut limit=ui.data_mut(|d|*d.get_temp_mut_or_insert_with(limit_key,||std::fs::read_to_string(config().join("recent-limit")).ok().and_then(|s|s.parse::<usize>().ok()).unwrap_or(50)));
     let mut drop_at=None;
@@ -628,14 +652,16 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
     ui.horizontal_top(|ui| {
         ui.add_space(inset);
         if !app.session.documents().is_empty() {
-            let button = Button::new(RichText::new(format!("   {}", crate::i18n::station("返回画布"))).strong())
-                .min_size(vec2(100., 28.)).corner_radius(14.);
-            let r = ui.add(button).on_hover_text(format!("{}  Esc", crate::i18n::station("返回画布")));
-            let center = r.rect.left_center() + vec2(14., 0.);
-            let pen = egui::Stroke::new(1.6, ui.style().interact(&r).text_color());
-            for end in [vec2(1., -5.), vec2(1., 5.), vec2(6., 0.)] {
-                ui.painter().line_segment([center - vec2(4., 0.), center + end], pen);
-            }
+            let arrow = egui::Atom::paint(vec2(14., 14.), |ui, args| {
+                let center = args.rect.center();
+                let pen = egui::Stroke::new(1.6, args.fallback_text_color);
+                for end in [vec2(0., -5.), vec2(0., 5.), vec2(6., 0.)] {
+                    ui.painter().line_segment([center - vec2(5., 0.), center + end], pen);
+                }
+            });
+            let label = crate::i18n::station("返回画布");
+            let button = Button::new((arrow, label)).min_size(vec2(100., 28.)).corner_radius(14.);
+            let r = ui.add(button).on_hover_text(format!("{label}  Esc"));
             back = r.clicked();
         }
         let room = (ui.available_width() - inset).max(1.);
@@ -821,7 +847,7 @@ pub(crate) fn home(app: &mut PhotocraftApp, ui: &mut Ui) {
                                 recent_action=Some(craft::ui::shell::StartAction::OpenRecent(path.to_owned()));
                             }
                         }} else {
-                            let fill = thumbnail_fill(colors.canvas, colors.dark);
+                            let fill = thumbnail_fill(home_bg, colors.dark);
                             if let Some(action) = d.home.grid(ui, &files, folder, fill) {
                                 recent_action = Some(action);
                             }
@@ -1041,10 +1067,48 @@ impl Home {
 }
 
 #[derive(Default)]
+struct DragRate {
+    start: Option<f64>,
+    last: f64,
+    intervals: u32,
+    fps: Option<u32>,
+}
+impl DragRate {
+    fn sample(&mut self, time: f64, moving: bool, held: bool) {
+        if !held {
+            self.start = None;
+        } else if moving {
+            if let Some(start) = self.start && time > self.last && time - self.last < 0.25 {
+                self.intervals += 1;
+                if self.intervals >= 2 {
+                    self.fps = Some((self.intervals as f64 / (time - start)).round() as u32);
+                }
+            } else {
+                self.start = Some(time);
+                self.intervals = 0;
+                self.fps = None;
+            }
+            self.last = time;
+        }
+    }
+}
+pub(crate) fn drag_frame(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let rate = &mut app.delivery.metrics.drag;
+    let (time, moving, held) = ctx.input(|i| (i.time, i.pointer.is_decidedly_dragging()
+        && i.pointer.delta() != egui::Vec2::ZERO, i.pointer.any_down()));
+    let before = rate.fps;
+    rate.sample(time, moving, held);
+    if before != rate.fps { ctx.request_repaint(); }
+}
+pub(crate) fn drag_fps(app: &PhotocraftApp) -> Option<u32> { app.delivery.metrics.drag.fps }
+
+#[derive(Default)]
 pub(super) struct Metrics {
+    drag: DragRate,
     system: sysinfo::System,
     last: Option<Instant>,
-    value: String,
+    cpu: String,
+    ram: String,
 }
 pub(crate) fn metrics(app: &mut PhotocraftApp, ui:&mut Ui) {
     use sysinfo::{ProcessesToUpdate,ProcessRefreshKind};
@@ -1056,7 +1120,8 @@ pub(crate) fn metrics(app: &mut PhotocraftApp, ui:&mut Ui) {
                 // Pad after the unit so the label stays next to its value.
                 let cpu = format!("{:.1}%", proc.cpu_usage());
                 let ram = format!("{:.0} MB", proc.memory() as f64 / 1048576.);
-                m.value = format!("CPU {cpu:<7} RAM {ram:<8}");
+                m.cpu = cpu;
+                m.ram = ram;
             }
         }
         m.last=Some(Instant::now());
@@ -1065,7 +1130,11 @@ pub(crate) fn metrics(app: &mut PhotocraftApp, ui:&mut Ui) {
     let size=app.session.active().and_then(|st|st.path.as_ref()).and_then(|p|std::fs::metadata(p).ok())
         .map(|f|if f.len()<1048576 {format!("{:.1} KB",f.len() as f64/1024.)} else {format!("{:.2} MB",f.len() as f64/1048576.)}).unwrap_or_else(||"—".into());
     ui.separator();
-    ui.label(RichText::new(format!("{} {size:<10} {:<24}",crate::i18n::station("文件"),m.value)).monospace().size(11.5)).on_hover_text(crate::i18n::station("磁盘文件大小 · PhotoCraft Station 进程 CPU 和常驻内存"));
+    let fps = m.drag.fps.map_or_else(|| "—".to_owned(), |n| n.to_string());
+    ui.label(RichText::new(format!("{} {size:<10} CPU {:<7} FPS {fps:>3}  RAM {:<8}", crate::i18n::station("文件"), m.cpu, m.ram))
+        .monospace().size(11.5)).on_hover_text(if crate::i18n::current().code()=="en" {
+            "File size · Process CPU and memory · Average UI FPS during the current or last drag"
+        } else { "磁盘文件大小 · 进程 CPU 和内存 · FPS 为本次或上次拖动时的平均界面帧率" });
 }
 
 #[cfg(test)]

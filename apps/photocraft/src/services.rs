@@ -1425,13 +1425,12 @@ pub fn native(
             let clip=clip.clone();
             Box::new(move |html,plain| {
                 let Ok(mut slot)=clip.try_borrow_mut() else{return false};
-                if slot.is_none(){*slot=arboard::Clipboard::new().ok();}
-                slot.as_mut().is_some_and(|cb|cb.set_html(html,Some(plain)).is_ok())
+                slot.writer().ok().is_some_and(|cb|cb.set_html(html,Some(plain)).is_ok())
             })
         }),
         clipboard_get_html: Some({
             let clip=clip.clone();
-            Box::new(move ||clip.try_borrow_mut().ok()?.as_mut()?.get().html().ok())
+            Box::new(move ||clip.try_borrow_mut().ok()?.writer().ok()?.get().html().ok())
         }),
         clipboard_get_svg: Some({
             let clip = clip.clone();

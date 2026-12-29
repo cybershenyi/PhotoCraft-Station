@@ -352,6 +352,7 @@ final class Receipt:NSObject,NSWindowDelegate{
         let overImage = point.map { image.frame.contains($0) } ?? false
         let overFooter = point.map { footer.frame.contains($0) } ?? false
         hovering = overImage || overFooter
+        if hovering { restoreReceipt() }
         image.showHint = overImage && !image.tracking
         // Keep file information visible even when the pointer stays on the canvas.
         close.isHidden = !hovering && !expanded
@@ -466,6 +467,34 @@ final class Receipt:NSObject,NSWindowDelegate{
         }
     }
     private var idle = 0
+    private var fadeTimer: Timer?
+    private func restoreReceipt() {
+        idle = 0
+        fadeTimer?.invalidate()
+        fadeTimer = nil
+        if let panel, panel.alphaValue != 1 { panel.alphaValue = 1 }
+    }
+    private func fadeReceipt() {
+        guard let panel, fadeTimer == nil else { return }
+        let start = CACurrentMediaTime()
+        let duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.24 : 1.15
+        let timer = Timer(timeInterval: 1.0/60.0, repeats: true) { [weak self, weak panel] timer in
+            guard let self, let panel, self.fadeTimer === timer else { timer.invalidate(); return }
+            if self.hovering || self.expanded || self.image.tracking || NSEvent.pressedMouseButtons != 0 {
+                self.restoreReceipt()
+                return
+            }
+            let t = min(1, (CACurrentMediaTime() - start) / duration)
+            panel.alphaValue = 1 - t*t*(3 - 2*t)
+            if t >= 1 {
+                timer.invalidate()
+                self.fadeTimer = nil
+                panel.close()
+            }
+        }
+        fadeTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
     private var generation = 0
     private var activeOverlay: ReceiptPanel?
 
@@ -475,7 +504,7 @@ final class Receipt:NSObject,NSWindowDelegate{
         let current = generation
         activeOverlay?.orderOut(nil)
         activeOverlay = nil
-        idle = 0
+        restoreReceipt()
         let finish = {
             if let window = landing {
                 guard self.generation == current else { return }
@@ -688,7 +717,7 @@ final class Receipt:NSObject,NSWindowDelegate{
             } else {
                 self.idle += 1
             }
-            if self.idle>=5 {timer.invalidate(); NSApp.terminate(nil)}
+            if self.idle>=5 { self.fadeReceipt() }
         }
         app.run()
     }

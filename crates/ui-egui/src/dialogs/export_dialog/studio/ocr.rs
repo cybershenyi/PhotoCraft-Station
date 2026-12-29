@@ -6,7 +6,7 @@ mod library;
 use std::{
     io::Write,
     process::{Command, Stdio},
-    sync::mpsc::{Receiver, TryRecvError, channel},
+    sync::{Arc as ScanArc, OnceLock as ScanResult},
 };
 fn ios_runs(text: &str, weight: u16, display: bool, wide_date: bool) -> Vec<Value> {
     let mut runs = Vec::new();
@@ -80,7 +80,7 @@ struct Match {
     x: f32,
     baseline: f32,
 }
-#[derive(serde::Deserialize)]
+#[derive(Clone,serde::Deserialize)]
 struct Line {
     #[serde(default)]
     style: Option<Match>,
@@ -99,7 +99,7 @@ struct Line {
 }
 #[derive(Default)]
 pub(super) struct Ocr {
-    pending: Option<Receiver<Result<Vec<Line>, String>>>,
+    pending: Option<ScanArc<ScanResult<Result<Vec<Line>, String>>>>,
     target: (u64, u64),
     popup_at: Option<egui::Pos2>,
     popup_rect: Option<egui::Rect>,
@@ -119,6 +119,7 @@ pub(super) struct Ocr {
     custom_rects: std::collections::HashMap<usize,DocRect>,
     drawing: bool,
     original_weights: std::collections::HashMap<usize,u16>,
+    pinned_anchors: std::collections::HashMap<usize,[f64;2]>,
     manual_weights: std::collections::HashSet<usize>,
     searching: bool,
     font_query:String,
@@ -174,45 +175,70 @@ fn run_vision(bytes: Vec<u8>, need_style: bool, original: Option<&Path>,crop:Opt
     }
     serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())
 }
+// Only the immutable Vision result is shared. Each panel owns its draft and selection.
+impl Ocr {
+    fn fresh_view(&self) -> Self {
+        Self { target:self.target, area:self.area, mode:1, source_doc:self.source_doc.clone(),
+               live:self.live.clone(), pending:self.pending.clone(), ..Self::default() }
+    }
+}
+fn quick_job(app:&mut PhotocraftApp, force:bool) -> Result<Ocr,String> {
+    let st=app.session.active().ok_or("请先打开文档")?;
+    let key=(st.doc.id.0, st.revision);
+    let area=pixels::bounds(&st.doc)?;
+    if !force && let Some(job)=&app.delivery.quick_preload
+        && job.target==key && job.area==Some(area)
+        && !matches!(job.pending.as_ref().and_then(|p|p.get()),Some(Err(_))) {
+        return Ok(job.fresh_view());
+    }
+    let job=scan_mode(app,true)?;
+    app.delivery.quick_preload=Some(job.fresh_view());
+    Ok(job)
+}
+
 pub(crate) fn start(app: &mut PhotocraftApp) -> Result<(), String> {
     app.delivery.ocr = scan_mode(app, false)?;
     Ok(())
 }
-// Keep one local result, including an in-flight job, for the current document.
+
 pub(super) fn warm(app: &mut PhotocraftApp, ctx: &egui::Context, immediate: bool) {
-    let Some(st) = app.session.active() else {
-        app.delivery.ocr = Ocr::default();
+    let Some(st)=app.session.active() else {
+        app.delivery.ocr=Ocr::default();
+        app.delivery.quick_preload=None;
         return;
     };
-    let key = (st.doc.id.0, st.revision);
-    let Ok(area) = pixels::bounds(&st.doc) else { return; };
-    let cache = &mut app.delivery.ocr;
-    if cache.target == key && cache.area == Some(area) {
-        cache.scheduled = None;
-        return;
+    let key=(st.doc.id.0,st.revision);
+    let area=pixels::bounds(&st.doc).ok();
+    if app.delivery.quick_preload.as_ref().is_some_and(|j|j.target!=key || j.area!=area) {
+        app.delivery.quick_preload=None;
     }
+    let Some(area)=area else {app.delivery.ocr=Ocr::default();return};
+    let cache=&mut app.delivery.ocr;
+    if cache.target==key && cache.area==Some(area) {cache.scheduled=None;return}
     if !immediate {
-        // Defer rapid tab switches and edits. Avoid speculative copies of oversized canvases.
-        if u64::from(area.width() as u32) * u64::from(area.height() as u32) > 32_000_000 { return; }
-        let now = std::time::Instant::now();
-        if cache.scheduled.map(|(id, rev, _)| (id, rev)) != Some(key) {
-            cache.scheduled = Some((key.0, key.1, now));
+        if u64::from(area.width() as u32)*u64::from(area.height() as u32)>32_000_000 {return}
+        if cache.scheduled.map(|(id,rev,_)|(id,rev))!=Some(key) {
+            cache.scheduled=Some((key.0,key.1,std::time::Instant::now()));
         }
-        let delay = std::time::Duration::from_millis(550);
-        if let Some((_, _, start)) = cache.scheduled && start.elapsed() < delay {
+        let delay=std::time::Duration::from_millis(450);
+        if let Some((_,_,start))=cache.scheduled && start.elapsed()<delay {
             ctx.request_repaint_after(delay.saturating_sub(start.elapsed()));
             return;
         }
     }
-    if let Err(error) = start(app) {
-        app.delivery.ocr = Ocr { target: key, area: Some(area), status: error, ..Default::default() };
+    let count=st.doc.layers.len();
+    // Copy uses the displayed document. Quick Edit excludes generated cover and text layers.
+    if let Ok(job)=quick_job(app,false) && job.source_doc.as_ref().is_some_and(|doc|doc.layers.len()==count) {
+        app.delivery.ocr=job;
+    } else if let Err(error)=start(app) {
+        app.delivery.ocr=Ocr{target:key,area:Some(area),status:error,..Default::default()};
     }
 }
-fn begin_quick(app: &mut PhotocraftApp) -> Result<(), String> {
-    let job = scan_mode(app, true)?;
-    super::set_special(app, "studioWords", true);
-    app.delivery.quick_edit = Some(job);
-    app.delivery.quick_active = true;
+fn begin_quick(app:&mut PhotocraftApp,force:bool)->Result<(),String>{
+    let job=quick_job(app,force)?;
+    super::set_special(app,"studioWords",true);
+    app.delivery.quick_edit=Some(job);
+    app.delivery.quick_active=true;
     Ok(())
 }
 
@@ -263,7 +289,7 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     ui.spacing_mut().interact_size.y=20.;
     let mut quick = app.delivery.quick_active;
     if quick && app.delivery.quick_edit.is_none(){
-        match scan_mode(app,true){Ok(job)=>app.delivery.quick_edit=Some(job),Err(e)=>{ui.label(e);}}
+        match quick_job(app,false){Ok(job)=>app.delivery.quick_edit=Some(job),Err(e)=>{ui.label(e);}}
     }
     let import = results::tabs(ui, &mut quick);
     if quick != app.delivery.quick_active {
@@ -271,7 +297,7 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let _=std::fs::create_dir_all(&dir);
         let _=std::fs::write(dir.join("words-tab"),if quick{"quick"}else{"copy"});
         if quick && !matches_source(app) {
-            if let Err(error) = begin_quick(app) {
+            if let Err(error) = begin_quick(app,false) {
                 ui.label(error);
                 return;
             }
@@ -300,7 +326,7 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         };
     }
     if retry {
-        if let Err(error) = begin_quick(app) { ui.label(error); }
+        if let Err(error) = begin_quick(app,true) { ui.label(error); }
         ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
         return;
     }
@@ -337,10 +363,18 @@ fn scan_mode(app: &PhotocraftApp, need_style: bool) -> Result<Ocr, String> {
     let canvas = st.doc.bounds();
     let original = if need_style { st.path.clone() } else { None };
     let doc = if need_style { std::sync::Arc::new(base_document(&st.doc)) } else { st.doc.clone() };
-    let (tx, rx) = channel();
+    let tx=ScanArc::new(ScanResult::new());
+    let rx=tx.clone();
     let scan = Ocr { source_doc: need_style.then(||doc.clone()), mode: 1, area: Some(area), pending: Some(rx), target: (st.doc.id.0, st.revision), ..Default::default() };
     let alive = std::sync::Arc::downgrade(&scan.live);
+    struct Completion(ScanArc<ScanResult<Result<Vec<Line>, String>>>);
+    impl Drop for Completion {
+        fn drop(&mut self) {
+            if self.0.get().is_none() { let _ = self.0.set(Err("识别中断".into())); }
+        }
+    }
     std::thread::spawn(move || {
+        let completion = Completion(tx);
         // Limit concurrent Vision jobs while switching documents.
         static WORKER: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _guard = WORKER.lock().unwrap_or_else(|e| e.into_inner());
@@ -396,7 +430,7 @@ fn scan_mode(app: &PhotocraftApp, need_style: bool) -> Result<Ocr, String> {
             }
             lines
         });
-        let _ = tx.send(result);
+        let _ = completion.0.set(result);
     });
     Ok(scan)
 }
@@ -561,14 +595,13 @@ impl Ocr {
     fn poll(&mut self, ui: &mut egui::Ui) -> bool {
         if let Some(rx) = &self.pending {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
-            match rx.try_recv() {
-                Ok(Ok(lines)) => {
-                    self.status = format!("识别到 {} 行", lines.len());
-                    self.lines = lines;
+            match rx.get() {
+                Some(Ok(lines)) => {
+                    self.status=format!("识别到 {} 行",lines.len());
+                    self.lines=lines.clone();
                 }
-                Ok(Err(e)) => self.status = e,
-                Err(TryRecvError::Disconnected) => self.status = "识别中断".into(),
-                _ => {
+                Some(Err(e)) => self.status=e.clone(),
+                None => {
                     ui.spinner();
                     ui.label("正在本机识别…");
                     return false;
@@ -617,6 +650,26 @@ struct QuickPreview {
     region: DocRect,
     tex: egui::TextureHandle,
     warning: bool,
+}
+
+impl QuickPreview {
+    // Preserve the first line's document origin, as in type.setStyle. Once
+    // switched, subsequent edits grow around the new point-text anchor.
+    fn anchor_for(&self, align: &str, dpi: f32) -> Option<[f64;2]> {
+        let layer = self.group.children()?.iter().find(|l|l.id == self.text)?;
+        let LayerContent::Text(t) = &layer.content else {return None};
+        let mut next = t.clone();
+        let attrs = json!({"align":align});
+        photocraft_engine::type_cmds::style_paragraphs(&mut next, 0, t.text.len(), &|p| {
+            photocraft_engine::type_cmds::apply_para_props(p, &attrs);
+        });
+        let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e|e.into_inner());
+        let (x,y) = engine.layout(t,dpi).lines.first().map(|l|(l.x0,l.baseline))?;
+        let (u,v) = engine.layout(&next,dpi).lines.first().map(|l|(l.x0,l.baseline))?;
+        let (dx,dy) = (f64::from(x)-f64::from(u), f64::from(y)-f64::from(v));
+        let m = &t.transform.m;
+        Some([m[4]+m[0]*dx+m[2]*dy, m[5]+m[1]*dx+m[3]*dy])
+    }
 }
 
 fn is_clock(line:&Line)->bool {
@@ -773,7 +826,11 @@ impl Ocr {
         t.antialias=photocraft_doc::text::AntiAlias::Smooth;
         photocraft_engine::type_cmds::refresh(&doc,&mut t);
         // Anchor the rendered ink rather than side bearings or OCR padding.
-        if let Some(src)=source.filter(|r|r.height()*3>=original.height()) {
+        if let Some(&[x,y]) = self.pinned_anchors.get(&i) {
+            t.transform.m[4]=x;
+            t.transform.m[5]=y;
+            photocraft_engine::type_cmds::refresh(&doc,&mut t);
+        } else if let Some(src)=source.filter(|r|r.height()*3>=original.height()) {
             let probe=Layer::new(String::new(),LayerContent::Text(t.clone()));
             if let Some(ink)=probe.surface().map(|s|s.content_bounds()).filter(|r|!r.is_empty()) {
                 let anchor=|r:DocRect|match self.lines[i].style.as_ref().map(|m|m.align.as_str()){
@@ -963,6 +1020,7 @@ pub(crate) fn overlay(app:&mut PhotocraftApp,ui:&mut egui::Ui){
     let Some(mut scan)=app.delivery.quick_edit.take() else{return};
     let ctx=ui.ctx().clone();
     let doc=&st.doc;
+    let quick_dpi=doc.resolution_dpi;
     let current=scan.target==(doc.id.0,st.revision) && scan.area==pixels::bounds(doc).ok();
     let point=|x:i32,y:i32|view.to_screen(craft::behavior::kurbo::Point::new(f64::from(x),f64::from(y)));
     let screen=|r:DocRect|egui::Rect::from_two_pos(point(r.x0,r.y0),point(r.x1,r.y1));
@@ -1244,7 +1302,13 @@ pub(crate) fn overlay(app:&mut PhotocraftApp,ui:&mut egui::Ui){
                                 let center = btn.rect.center() + egui::vec2(edge*(7.-half), row as f32*3.5-5.25);
                                 ui.painter().hline(center.x-half..=center.x+half, center.y, (1.6,color));
                             }
-                            if btn.clicked(){m.align=key.into();changed=true;}
+                            if btn.clicked() && !selected {
+                                if let Some(anchor)=scan.preview.as_ref().and_then(|p|p.anchor_for(key,quick_dpi)) {
+                                    scan.pinned_anchors.insert(i,anchor);
+                                } else { scan.pinned_anchors.remove(&i); }
+                                m.align=key.into();
+                                changed=true;
+                            }
                         }
                         if ios_controls(ui,m){
                             changed=true;
@@ -1374,7 +1438,7 @@ pub(crate) fn control(app:&mut PhotocraftApp,ctx:&egui::Context,method:&str,p:&V
         return library::import(&p["library"],&library::path());
     }
     if method=="studio.quick.start"{
-        begin_quick(app)?;
+        begin_quick(app,false)?;
         ctx.request_repaint();
         return Ok(json!({"pending":true}))
     }
@@ -1414,7 +1478,14 @@ pub(crate) fn control(app:&mut PhotocraftApp,ctx:&egui::Context,method:&str,p:&V
         if method=="studio.quick.preview"{
             let mut style=job.lines[i].style.clone().ok_or("未识别样式")?;
             if let Some(v)=p.get("align"){
-                style.align=v.as_str().filter(|s|matches!(*s,"left"|"center"|"right")).ok_or("对齐方式无效")?.to_owned();
+                let align=v.as_str().filter(|s|matches!(*s,"left"|"center"|"right")).ok_or("对齐方式无效")?.to_owned();
+                if align != style.align {
+                    if job.editing==Some(i) && let Some(preview)=&job.preview
+                        && let Some(anchor)=preview.anchor_for(&align,app.session.active().ok_or("文档已关闭")?.doc.resolution_dpi) {
+                        job.pinned_anchors.insert(i,anchor);
+                    } else { job.pinned_anchors.remove(&i); }
+                    style.align=align;
+                }
             }
             if let Some(v)=p.get("hsb"){style.rgb=hsb::parse(v)?;}
             if let Some(v)=p.get("font"){
@@ -1515,6 +1586,18 @@ fn quick_continuous_write_and_controls() {
         let mut p=json!({"doc":id,"revision":state["revision"],"index":i,"text":format!("Title {i}"),"align":align,"hsb":[210,80,100]});
         control(&mut app,&ctx,"studio.quick.select",&p).unwrap();
         control(&mut app,&ctx,"studio.quick.preview",&p).unwrap();
+        if i == 0 && align == "center" {
+            let bounds = |app:&PhotocraftApp| {
+                let v=app.delivery.quick_edit.as_ref().unwrap().preview.as_ref().unwrap();
+                v.group.children().unwrap().iter().find(|l|l.id==v.text).unwrap().surface().unwrap().content_bounds()
+            };
+            let start=bounds(&app);
+            for next in ["left","right","center","right","left","center"] {
+                p["align"]=json!(next);
+                control(&mut app,&ctx,"studio.quick.preview",&p).unwrap();
+                assert_eq!(bounds(&app),start);
+            }
+        }
         assert!(control(&mut app,&ctx,"studio.quick.commit",&p).is_err());
         p["confirm"]=json!(true);
         control(&mut app,&ctx,"studio.quick.commit",&p).unwrap();

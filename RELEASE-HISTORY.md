@@ -1,44 +1,32 @@
 # PhotoCraft Station 更新日志
 
-## 0.25.0.14 Beta 4 · 文字识别与图像编辑优化
+## 0.25.0.14 · 原位快改与画布体验优化
 
-- **分开编辑**　原位快改将标签和冒号后的内容分别识别，保留时间里的冒号。
-- **混排定位**　改善 iOS 截图中汉字和数字混排时的字号与位置匹配。
-- **上游更新**　合并 PhotoCraft 0.25.0，改善 PSD 图层效果保留、图片导出和锐化处理。
+- **原位快改**　重新设计编辑面板，切换对齐方式时文字留在原位，字体、字重和覆盖范围都可单独调整。
+- **后台识字**　打开图片后在本机提前识别文字，减少打开大爆炸时的等待。
+- **分开编辑字段**　按冒号拆分标签和内容，时间里的冒号保持完整。
+- **精细抠图**　通道抠图支持按小数像素调整加粗幅度。
+- **拖动预览**　移动图层时保持内容可见，松手后恢复原有遮挡关系。
+- **移动帧率**　底栏 CPU 占用率旁显示本次拖动的 FPS。
+- **快捷键设置**　点击工具旁的齿轮，或右键点击交换颜色、恢复默认颜色，即可修改快捷键。
+- **欢迎页**　恢复浅灰和亮白主题配色，点击「一步」缩略图直接返回画布。
+- **图层缩略图**　组和文字图层的图标不再随竖长画布挤成细条。
+- **导出预览**　导出成片增加缓慢渐隐效果，预览信息与图片对齐。
+- **关于软件**　显示完整版本号、独立维护者和项目主页。
 
-- **Separate fields**　Edit labels and values independently in Quick Edit while keeping times intact.
-- **Mixed text**　Improve sizing and placement of Chinese text mixed with digits in iOS screenshots.
-- **Upstream update**　Integrate PhotoCraft 0.25.0 improvements to PSD effects, export and sharpening.
+### What’s new
 
-## 0.24.6.14 Beta 3 · 原位快改对齐优化
-
-- **对齐图标**　用三个图标切换左对齐、居中和右对齐，悬停可查看说明。
-- **文字定位**　自动识别文字下方分离的横线，减少横线和背景杂点造成的文字偏移。
-
-- **Alignment icons**　Switch between left, center and right alignment with labeled tooltips.
-- **Text positioning**　Reduce offsets caused by detached underlines and background noise.
-
-## 0.24.6.14 Beta 2 · 原位快改与通道抠图
-
-- **原位快改**　重新排列字体、字号和颜色控件，可手动选择字重或恢复自动匹配。
-- **原字覆盖**　按矩形覆盖原文，支持手动框选，识别 iOS 时间时将旁边的定位图标排除在外。
-- **通道抠图**　加粗可按 0.1 px 微调，预览与输出共用同一套计算。
-
-- **Quick Edit**　Choose the font, size, color and weight in the redesigned panel or restore the detected weight.
-- **Text coverage**　Cover the original text with a rectangle or draw your own. The iOS time selection excludes the location icon.
-- **Channel cutout**　Thicken strokes in 0.1 px increments with consistent previews and output.
-
-## 0.24.6.14 Beta 1 · 大爆炸面板与导出预览
-
-- **大爆炸面板**　长句自动换行，支持全选、逐行编辑和还原，底部显示待写入行数。
-- **原位快改**　日期和普通文字的取消、写入按钮统一放在底部。
-- **导出预览**　优化双向飞出动画，悬停时高亮预览，图片与信息栏等宽。
-- **MCP 提示**　复制成功后在按钮旁显示提示。
-
-- **Text recognition**　Review wrapped lines, select all, edit or restore a line, and see the selection count in the footer.
-- **Quick Edit**　Date and text editors now share the same bottom action bar.
-- **Export preview**　Smoother paired animations, hover feedback and a details panel aligned with the image.
-- **MCP feedback**　Copy confirmation appears next to the button.
+- **Quick Edit** Change alignment in place and adjust the font, weight and cover area separately.
+- **Background OCR** Local recognition starts when you open an image so Big Bang is ready sooner.
+- **Separate fields** Edit labels and values separately while keeping times intact.
+- **Channel cutout** Thicken strokes in fractions of a pixel.
+- **Layer preview** See the layer as you drag it, then restore normal stacking on release.
+- **Drag FPS** See the frame rate next to CPU usage in the status bar.
+- **Shortcuts** Click the gear beside a tool or right-click Swap Colors or Default Colors to edit its shortcut.
+- **Home** Restored both light themes and made OneStep thumbnails return directly to the canvas.
+- **Thumbnails** Group and text icons keep their proportions on tall canvases.
+- **Export preview** The preview fades out slowly and its details line up with the image.
+- **About** Find the full version, maintainer and project page.
 
 ## 0.24.6.13 · macOS 与 Windows · 2026-12-29
 

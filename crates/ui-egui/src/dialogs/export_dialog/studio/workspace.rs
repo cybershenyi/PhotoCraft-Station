@@ -803,7 +803,7 @@ pub(super) fn rail(app: &mut PhotocraftApp, ui: &mut Ui) {
                     ui.close();
                 }
             });
-            if r.on_hover_text(&st.doc.name).clicked() && !selected {
+            if r.on_hover_text(&st.doc.name).clicked() {
                 switch = Some(idx)
             }
         }
@@ -853,7 +853,14 @@ pub(super) fn rail(app: &mut PhotocraftApp, ui: &mut Ui) {
         app.delivery.message = e;
     }
     if let Some(idx) = switch {
-        app.delivery.message = app.run("document.activate", json!({"document":idx})).err().unwrap_or_default()
+        if active != Some(idx) {
+            if let Err(error) = app.run("document.activate", json!({"document":idx})) {
+                app.delivery.message = error;
+                return;
+            }
+        }
+        app.ui.chrome.home = None;
+        ui.ctx().request_repaint();
     }
 }
 pub(super) fn reference(app: &mut PhotocraftApp, ui: &mut Ui) {

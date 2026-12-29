@@ -717,6 +717,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                     }
                 };
                 let menu = Menu::inline(name.clone());
+                let mut shortcut_rows = Vec::new();
                 let rows = with_env(ui, scaled, |ui| {
                     menu.show(ui, |ui, _| {
                         let mut ran = None;
@@ -743,6 +744,9 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                                 item = item.automation_key(crate::runtime::access::part_key(owner, key));
                             }
                             let row = show_tooltip(item, ui, tips, &tool.id);
+                            if tool.command.id.starts_with("toolSelect.") || tool.command.id.starts_with("tools.select.") {
+                                shortcut_rows.push((at, row.response.rect));
+                            }
                             if marked == Some(at) {
                                 TargetMark::new(row.response.rect).id_salt("marked_row").show_mark(ui);
                             }
@@ -753,8 +757,30 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                         ran
                     })
                 });
+                let mut ran = rows.inner.flatten();
+                if let (Some((_,first)),Some((_,last))) = (shortcut_rows.first(),shortcut_rows.last()) {
+                    let (column,_) = ui.allocate_exact_size(egui::vec2(24.,last.bottom()-first.top()),egui::Sense::hover());
+                    for (at,row) in shortcut_rows {
+                        let rect = egui::Rect::from_center_size(egui::pos2(column.center().x,row.center().y),egui::vec2(24.,row.height()));
+                        let button = ui.interact(rect,ui.id().with(("edit-key",at)),egui::Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("修改快捷键 / Edit shortcut");
+                        let style = ui.style().interact(&button);
+                        if button.hovered() { ui.painter().rect_filled(rect.shrink(1.),3.,style.bg_fill); }
+                        let pen = egui::Stroke::new(1.4,style.fg_stroke.color);
+                        let c = rect.center();
+                        for radius in [2.,5.] { ui.painter().circle_stroke(c,radius,pen); }
+                        for tooth in 0..8 {
+                            let v = egui::Vec2::angled(tooth as f32 * std::f32::consts::FRAC_PI_4);
+                            ui.painter().line_segment([c+v*5.,c+v*7.],pen);
+                        }
+                        if button.clicked() {
+                            ui.ctx().data_mut(|d|d.insert_temp(egui::Id::unique("station.tool-shortcut"),tools[at].command.id.clone()));
+                            ran = Some(FlyoutRow::Shortcut);
+                        }
+                    }
+                }
                 let bar = tear_off.then(|| TearOffBar::new().label(bar_name.clone()).show(ui));
-                (rows.inner.flatten(), bar)
+                (ran, bar)
             });
             let flyout = row.output.rect;
             row.inner.map(|(ran, bar)| (ran, bar, flyout))
@@ -772,6 +798,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         let torn = bar.and_then(|bar| bar.torn.or(released.filter(|pos| bar.response.rect.contains(*pos))));
         if let Some(row) = ran {
             match row {
+                FlyoutRow::Shortcut => {},
                 FlyoutRow::Lead => self.lead_ran = true,
                 FlyoutRow::Tool(at) => self.picked = Some(tools[at].id.clone()),
             }
@@ -841,6 +868,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
 /// A row of the flyout that ran.
 #[derive(Clone, Copy)]
 enum FlyoutRow {
+    Shortcut,
     /// The lead row.
     Lead,
     /// The tool at this index.

@@ -89,6 +89,8 @@ pub(crate) fn shown(app: &PhotocraftApp) -> bool {
 pub(crate) fn document_area_status(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let env = Env::of(ui);
     let normal_body = env.get::<ShellEntry>().0.is_some_and(|shell| shell.body_mode() == BodyMode::Normal);
+    // Station reserves a window-wide footer, including Home.
+    if cfg!(any(target_os = "macos", windows)) && uses_shell_slot(app) { return; }
     if !normal_body || !shown(app) || app.home_screen_up() || crate::canvas::document_area::panes_show(app) {
         return;
     }

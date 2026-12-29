@@ -659,6 +659,11 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let out =
         rail(&slots, &extras, &current, &remembered, opens, show_more, opens_on_hover(app)).tips(&cards).show_rail(ui, |ui, at| footer(app, ui, at, false));
     crate::haptics::on_flyout(app, out.flyout);
+    if let Some(id) = ui.ctx().data_mut(|d|d.remove_temp::<String>(egui::Id::unique("station.tool-shortcut")))
+        && let Some(&tool) = TOOL_SECTIONS.iter().flat_map(|s|s.iter()).flat_map(|slot|slot.iter())
+            .find(|&&t|super::tool_commands::rail_tool(t).command.id == id) {
+        crate::prefs_ui::shortcuts::open_tool(app, CommandRef::new(crate::tool_shortcuts::id(tool)));
+    }
 
     // A click on another tool with a Perspective Crop quad pending asks "Crop the image?" first (#11969): the tool and the
     // double click wait for the answer.
@@ -877,6 +882,20 @@ pub(super) fn color_chips(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: u
         pair.show_at(ui, rect)
     });
     let Some(out) = shown.inner else { return };
+    if let Some(pos) = ui.input(|i|i.pointer.secondary_clicked().then(||i.pointer.interact_pos()).flatten())
+        && ui.rect_contains_pointer(out.response.rect) {
+        let r = out.response.rect;
+        // SwatchPair measures a square pair of wells plus one button row.
+        let side = (r.height()-r.width()).clamp(0.,r.width()*0.5);
+        let left = egui::Rect::from_min_size(r.min,egui::Vec2::splat(side));
+        let right = left.translate(egui::vec2(r.width()-side,0.));
+        if left.contains(pos) || right.contains(pos) {
+            let swap = right.contains(pos) != crate::direction::is_rtl();
+            let id = if swap {"tools.swapColors"} else {"tools.defaultColors"};
+            crate::prefs_ui::shortcuts::open_tool(app,CommandRef::new(id));
+            return;
+        }
+    }
     match out.clicked {
         Some(Well::Secondary) => {
             chip_action(app, "background");

@@ -1061,9 +1061,11 @@ fn ui_fonts(ctx: &egui::Context, ui_language: &str) -> UiFonts<'static> {
     let mut emoji = Emoji::default();
     // All language picker flags from Noto Color Emoji (@fontsource/noto-color-emoji 5.3.4).
     // Keep both regional indicators together, even on systems without color flag glyphs.
-    emoji.color = Some(FontData::from_static(include_bytes!("../../../assets/fonts/StationLanguageEmoji.ttf")));
+    add("StationLanguageEmoji", bundled(include_bytes!("../../../assets/fonts/StationLanguageEmoji.ttf")),
+        &[FontRef::named("station-flags")]);
     emoji.monochrome = craft::ui::fonts::noto_emoji();
     let mut fonts = UiFonts::new(&I18nScripts)
+        .family(Family::named("station-flags"))
         .family(Family::named("medium").weight(500))
         .family(Family::named(SEMIBOLD).weight(600))
         .craft_faces(&crate::cjk_fonts::craft_faces())

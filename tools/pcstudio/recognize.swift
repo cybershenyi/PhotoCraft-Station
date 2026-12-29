@@ -203,6 +203,7 @@ struct Match: Encodable {
     let weight: Int
     var rgb: [UInt8]
     var align: String? = nil
+    var fitError=Double(1)
     var source="本机拟合"
     let px, scale, x, baseline: CGFloat
 }
@@ -247,6 +248,15 @@ func match(_ image: CGImage, _ text: String, _ box: CGRect, preferred:(String,St
     }
     let peak = delta.sorted()[delta.count*98/100]
     guard peak>56 else{return nil}
+    // Ignore detached horizontal rules before estimating type size and baseline.
+    if h >= 10 && part.width >= 2 * part.height {
+        let density = (0..<h).map { y in (0..<w).filter { delta[y*w+$0] > peak/4 }.count }
+        if let rule = (h*2/3..<h).last(where:{density[$0]*10 >= w*7}),
+           let gap = (h/2..<rule).last(where:{density[$0] <= w/200}),
+           rule-gap <= h/4, density[..<gap].filter({$0>w/25}).count >= h/3 {
+            for i in gap*w..<delta.count { delta[i]=0 }
+        }
+    }
     var x0=w, x1=0, y0=h, y1=0, sums=[Int](repeating:0,count:3), count=0
     for i in delta.indices where delta[i]>peak*4/10 {
         x0=min(x0,i%w);x1=max(x1,i%w);y0=min(y0,i/w);y1=max(y1,i/w)
@@ -423,6 +433,7 @@ func match(_ image: CGImage, _ text: String, _ box: CGRect, preferred:(String,St
                         baseline:crop.minY + bottom + b.minY * fit)
         }
     }
+    best?.fitError=score
     if score>0.19{best?.source="拟合误差较大 · 请核对"}
     return best
 }
@@ -510,8 +521,24 @@ do {
             clock.separateField=true
             return [clock]
         }
+        // For ambiguous short strings only, require strong visual evidence
+        // before replacing Vision's first candidate. Never infer new digits.
+        var chosen = hit
+        if let image, index < 100, hit.confidence < 0.7, (2...18).contains(hit.string.count),
+           let initial = match(image,hit.string,box), initial.fitError > 0.08 {
+            var lowest = initial.fitError
+            for other in observation.topCandidates(3).dropFirst()
+                where other.confidence >= hit.confidence-0.12 && other.string.count == hit.string.count
+                && other.string.filter({$0.isNumber}) == hit.string.filter({$0.isNumber}) {
+                if let alt = match(image,other.string,box), alt.fitError < lowest,
+                   alt.fitError+0.018 < initial.fitError*0.85 {
+                    lowest=alt.fitError
+                    chosen=other
+                }
+            }
+        }
         let tokenizer = NLTokenizer(unit: .word)
-        let text = hit.string
+        let text = chosen.string
         tokenizer.string = text
         var words:[String] = []
         var offset = text.startIndex
@@ -525,7 +552,7 @@ do {
         var gap: CGFloat?
         let style=index<200 ? image.flatMap {match($0,text,box) { gap=$0 }} : nil
         func line(_ str:String, _ b:CGRect, _ fit:Match?, _ tokens:[String]) -> Line {
-            return Line(style:trainedMatch(fit,fields,image,b,str),text:str,words:tokens,confidence:hit.confidence,x:b.minX,y:1-b.minY,width:b.width,height:b.height)
+            return Line(style:trainedMatch(fit,fields,image,b,str),text:str,words:tokens,confidence:chosen.confidence,x:b.minX,y:1-b.minY,width:b.width,height:b.height)
         }
         let timestamp=text.range(of:#"\d{4}[-年/.]\d{1,2}[-月/.]\d{1,2}日?\s+\d{1,2}[:：]\d{2}"#,options:.regularExpression) != nil
         if let gap, let image, let (a,b) = fieldParts(text) {
@@ -582,7 +609,7 @@ do {
                           l.height>=median*0.64,l.height<=median*(textKind(l.text)=="mixed" || textKind(l.text)=="han" ? 1.75 : 1.28),
                           !l.text.contains("¥"), !l.text.contains("￥") else{continue}
                     let box=CGRect(x:l.x,y:1-l.y,width:l.width,height:l.height)
-                    if var fit=match(image,l.text,box,preferred:(ps,family,400)){
+                    if var fit=match(image,l.text,box,preferred:(ps,family,400)), fit.fitError <= prior.fitError+0.01 {
                         fit.source="正文统一拟合"
                         lines[i].style=fit
                     }
