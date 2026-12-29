@@ -2,31 +2,25 @@
 
 ## 0.25.0.14 · 原位快改与画布体验优化
 
-- **原位快改**　重新设计编辑面板，切换对齐方式时文字留在原位，字体、字重和覆盖范围都可单独调整。
-- **后台识字**　打开图片后在本机提前识别文字，减少打开大爆炸时的等待。
-- **分开编辑字段**　按冒号拆分标签和内容，时间里的冒号保持完整。
+- **大爆炸**　原位快改UI重做，提升识别率和速度。
 - **精细抠图**　通道抠图支持按小数像素调整加粗幅度。
 - **拖动预览**　移动图层时保持内容可见，松手后恢复原有遮挡关系。
 - **移动帧率**　底栏 CPU 占用率旁显示本次拖动的 FPS。
 - **快捷键设置**　点击工具旁的齿轮，或右键点击交换颜色、恢复默认颜色，即可修改快捷键。
-- **欢迎页**　恢复浅灰和亮白主题配色，点击「一步」缩略图直接返回画布。
+- **欢迎页**　点击「一步」缩略图直接返回画布。
 - **图层缩略图**　组和文字图层的图标不再随竖长画布挤成细条。
 - **导出预览**　导出成片增加缓慢渐隐效果，预览信息与图片对齐。
-- **关于软件**　显示完整版本号、独立维护者和项目主页。
 
 ### What’s new
 
-- **Quick Edit** Change alignment in place and adjust the font, weight and cover area separately.
-- **Background OCR** Local recognition starts when you open an image so Big Bang is ready sooner.
-- **Separate fields** Edit labels and values separately while keeping times intact.
+- **Big Bang** Redesigned Quick Edit and improved text recognition speed and accuracy.
 - **Channel cutout** Thicken strokes in fractions of a pixel.
 - **Layer preview** See the layer as you drag it, then restore normal stacking on release.
 - **Drag FPS** See the frame rate next to CPU usage in the status bar.
 - **Shortcuts** Click the gear beside a tool or right-click Swap Colors or Default Colors to edit its shortcut.
-- **Home** Restored both light themes and made OneStep thumbnails return directly to the canvas.
+- **Home** Click a OneStep thumbnail to return directly to the canvas.
 - **Thumbnails** Group and text icons keep their proportions on tall canvases.
 - **Export preview** The preview fades out slowly and its details line up with the image.
-- **About** Find the full version, maintainer and project page.
 
 ## 0.24.6.13 · macOS 与 Windows · 2026-12-29
 
