@@ -71,33 +71,37 @@ fn click_top(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
 
 #[test]
 fn a_theme_clicked_in_the_window_menu_shows_it() {
-    let mut h = harness();
-    let theme = AppTheme::classic();
-    let before = shown(&h);
-    assert_ne!(before.0, theme.id().as_str(), "the app starts on another theme");
-    click_top(&mut h, "Window");
-    hover_top(&mut h, "Appearance");
-    // The light themes are in the Appearance menu's Light Theme submenu.
-    hover_top(&mut h, "Light Theme");
-    let name = h.state().framework.theme_name(theme.id(), false);
-    click_top(&mut h, &name);
-    assert!(!craft::ui::menu::bar::is_open(&h.ctx), "the pick closes the menu");
-    let after = shown(&h);
-    assert_eq!((after.0.as_str(), after.1), (theme.id().as_str(), false), "status: {}", h.state().ui.status);
-    assert_ne!(after.2, before.2, "the panels take the theme's fill");
-    assert_eq!(after.2, theme.tokens().chrome);
+    for document in [false, true] {
+        let mut h = harness(document);
+        let theme = AppTheme::classic();
+        let before = shown(&h);
+        assert_ne!(before.0, theme.id().as_str(), "the app starts on another theme");
+        click_top(&mut h, "Window");
+        hover_top(&mut h, "Appearance");
+        // The light themes are in the Appearance menu's Light Theme submenu.
+        hover_top(&mut h, "Light Theme");
+        let name = h.state().framework.theme_name(theme.id(), false);
+        click_top(&mut h, &name);
+        assert!(!craft::ui::menu::bar::is_open(&h.ctx), "the pick closes the menu");
+        let after = shown(&h);
+        assert_eq!((after.0.as_str(), after.1), (theme.id().as_str(), false), "status: {}", h.state().ui.status);
+        assert_ne!(after.2, before.2, "the panels take the theme's fill");
+        assert_eq!(after.2, theme.tokens().chrome);
+    }
 }
 
 #[test]
 fn a_language_fired_from_the_menu_is_saved() {
     // A language other than English where the build has the catalogs; English (from Automatic) where it has only that.
     let code = crate::i18n::Lang::all().map(crate::i18n::Lang::code).find(|code| *code != "en").unwrap_or("en");
-    let mut h = harness();
-    assert_eq!(h.state().session.prefs().interface.language, "auto");
-    let row = CommandRef::with_params(LANGUAGE_COMMAND, serde_json::json!({"lang": code}));
-    assert!(fire(&h.ctx.clone(), row, FireSource::Menu), "the runtime takes the menu's language row");
-    settle(&mut h);
-    assert_eq!(h.state().session.prefs().interface.language, code, "status: {}", h.state().ui.status);
+    for document in [false, true] {
+        let mut h = harness(document);
+        assert_eq!(h.state().session.prefs().interface.language, "auto");
+        let row = CommandRef::with_params(LANGUAGE_COMMAND, serde_json::json!({"lang": code}));
+        assert!(fire(&h.ctx.clone(), row, FireSource::Menu), "the runtime takes the menu's language row");
+        settle(&mut h);
+        assert_eq!(h.state().session.prefs().interface.language, code, "status: {}", h.state().ui.status);
+    }
 }
 
 #[cfg(any(target_os = "macos", windows))]

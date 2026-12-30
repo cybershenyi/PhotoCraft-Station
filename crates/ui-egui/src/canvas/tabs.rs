@@ -57,7 +57,7 @@ pub(crate) fn document_index(app: &PhotocraftApp, id: DocId) -> Option<usize> {
 pub(super) fn strip(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>) {
     let ctx = ui.ctx().clone();
     #[cfg(any(target_os="macos",windows))]
-    if app.session.documents().iter().any(|s|s.path.is_some()) {
+    if !app.session.documents().is_empty() {
         let (response, asked)=station_tabs(app,ui,&ctx);
         app.dock_drop_rect=Some(response.rect);
         let mut menu=cx.keep::<TabMenu>().clone();
@@ -758,6 +758,17 @@ fn rename_path(app: &PhotocraftApp, key: DocTab) -> Option<&str> {
     std::path::Path::new(path).file_name().map(|_| path)
 }
 
+#[cfg(any(target_os = "macos", windows))]
+fn paint_active_tab(ui: &egui::Ui, rect: egui::Rect, accent: egui::Color32) {
+    if !rect.is_positive() {
+        return;
+    }
+    let painter = ui.painter();
+    painter.rect_filled(rect, 0., accent.gamma_multiply(0.13));
+    let line = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 2.), rect.right_bottom());
+    painter.rect_filled(line, 0., accent);
+}
+
 // Use the framework's laid-out rectangles so hidden overflow tabs never have a button
 // and a pencil follows its document during reorder, zoom or a title change.
 #[cfg(any(target_os = "macos", windows))]
@@ -806,6 +817,9 @@ fn editable_strip(
         tab
     });
     let response = shown.response.response;
+    if let Some((_, rect)) = shown.tab_rects.iter().find(|(key, _)| Some(*key) == selected) {
+        paint_active_tab(ui, rect.intersect(response.rect), app.ui.theme.tokens().accent);
+    }
     let mut rename = None;
     for &(key, rect) in &shown.tab_rects {
         let DocTab::View(id) = key else { continue };

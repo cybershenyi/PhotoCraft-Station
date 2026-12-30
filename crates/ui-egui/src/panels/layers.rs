@@ -207,8 +207,9 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     #[cfg(any(target_os = "macos", windows))]
     crate::export_dialog::studio::live::drop_on_layer(app, ui, out.hovered);
-    if out.hovered.is_some() {
+    if app.hover_layer != out.hovered {
         app.hover_layer = out.hovered;
+        ctx.request_repaint();
     }
     // Preview on Canvas When Reordering Layers: the move the release would make.
     match out.drop_preview.as_ref().filter(|_| app.ui.layers_settings.options.preview_on_canvas_when_reordering) {

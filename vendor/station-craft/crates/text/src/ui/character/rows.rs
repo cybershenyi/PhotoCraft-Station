@@ -26,6 +26,18 @@ use super::{
 #[cfg(feature = "font-picker")]
 use craft_font_manager::picker::FontPicker;
 
+// Remember the actual hit target so the host can normalize physical mouse
+// detents before the wheel router accumulates them into 40-point lines.
+fn show_number<V: NumberValue + 'static>(ui: &mut Ui, field: NumberField<'_, V>) -> NumberOutput<V> {
+    let out = field.show(ui);
+    let r = &out.edit.response;
+    if r.enabled() && r.contains_pointer() {
+        let key = Id::unique("station.character-wheel").with(ui.ctx().viewport_id());
+        ui.ctx().data_mut(|d| d.insert_temp(key, r.id));
+    }
+    out
+}
+
 /// The unit the length fields of a pattern show their numbers in.
 pub(crate) struct Lengths<'u> {
     pub(crate) units: &'u Units,
@@ -276,7 +288,7 @@ impl Lengths<'_> {
                 Some(decimals) => field.max_decimals(decimals),
                 None => field,
             };
-            disabled_for(field, &label, disabled.as_ref()).show(ui)
+            show_number(ui, disabled_for(field, &label, disabled.as_ref()))
         });
         field.inner
     }
@@ -312,7 +324,7 @@ impl Lengths<'_> {
                 Some(key) => field.doc_key(key),
                 None => field,
             };
-            let out = field.show(ui);
+            let out = show_number(ui, field);
             (out.edit.events, out.out_of_range)
         });
         shown.inner.unwrap_or_default()
@@ -335,7 +347,7 @@ impl Lengths<'_> {
                 .commit_decimals(0)
                 .scrub_by_label()
                 .sizing(Sizing::FillWidth);
-            self.targeted(field).show(ui).edit.events
+            show_number(ui, self.targeted(field)).edit.events
         });
         shown.inner.unwrap_or_default()
     }
@@ -373,7 +385,7 @@ impl Lengths<'_> {
                 Some(key) => field.doc_key(key),
                 None => field,
             };
-            let out = disabled_for(field, &label, disabled.as_ref()).show(ui);
+            let out = show_number(ui, disabled_for(field, &label, disabled.as_ref()));
             (out.edit.events, out.preset, out.out_of_range)
         });
         shown.inner.unwrap_or_default()
@@ -695,7 +707,7 @@ pub(crate) fn named_leading_row(
             Some(word) => field.derived(true).derived_word(word),
             None => field,
         };
-        let out = lengths.targeted(field).show(ui);
+        let out = show_number(ui, lengths.targeted(field));
         (out.edit.events, out.out_of_range)
     });
     let (events, alert) = field.inner.unwrap_or_default();

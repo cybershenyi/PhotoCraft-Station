@@ -604,7 +604,19 @@ pub fn batch_text(s: &mut Session, p: &Value) -> Result<Value> {
 /// One edit per stack replacement or cross-layer transfer. The underlying
 /// bitmap, type, group and Photoshop smart-object representation stay intact.
 fn into_native_filter(f: photocraft_compose::studio_filters::Filter) -> Result<photocraft_doc::SmartFilter> {
+    use photocraft_compose::studio_filters as fx;
+    let native = || fx::COMMANDS[f.kind as usize];
+    let precise = f64::from(f.radius) / 10.;
     let (command, params) = match f.kind {
+        fx::RIPPLE => (native(), json!({"amount":f.amount,"size":match f.radius {1=>"small",3=>"large",_=>"medium"}})),
+        fx::USM => (native(), json!({"amount":f.amount,"threshold":f.threshold,"radius":precise})),
+        fx::SMART => (native(), json!({"amount":f.amount,"reduceNoise":f.threshold,"radius":precise})),
+        fx::HIGH_PASS => (native(), json!({"radius":precise})),
+        fx::BOX_BLUR => (native(), json!({"radius":f.radius})),
+        fx::DUST | fx::SURFACE => (native(), json!({"radius":f.radius,"threshold":f.threshold})),
+        fx::EMBOSS => (native(), json!({"angle":f.angle,"height":f.radius,"amount":f.amount})),
+        fx::MINIMUM | fx::MAXIMUM => (native(), json!({"radius":f.radius,"preserve":if f.threshold==1 {"roundness"} else {"squareness"}})),
+        fx::EDGES | fx::MORE | fx::BLUR | fx::BLUR_MORE | fx::DESPECKLE | fx::FIND_EDGES | fx::SOLARIZE => (native(), json!({})),
         0 => ("filter.blur.gaussianBlur", json!({"radius":f.radius})),
         1 => ("filter.blur.motionBlur", json!({"distance":f.radius,"angle":f.angle})),
         3 => ("filter.sharpen.sharpen", json!({})),
@@ -680,7 +692,12 @@ pub fn live_filters(s: &mut Session, p: &Value) -> Result<Value> {
             let radius = u8::try_from(v["radius"].as_u64().ok_or_else(invalid)?).map_err(|_| invalid())?;
             let angle = i16::try_from(v["angle"].as_i64().unwrap_or(0)).map_err(|_| invalid())?;
             let mix = u8::try_from(v["mix"].as_u64().unwrap_or(100)).map_err(|_| invalid())?;
-            stack.push(Filter { kind, radius, angle, mix, enabled: v["enabled"].as_bool().unwrap_or(true) });
+            let defaults = Filter::new(kind);
+            let amount = i16::try_from(v["amount"].as_i64().unwrap_or(i64::from(defaults.amount))).map_err(|_| invalid())?;
+            let threshold = u8::try_from(v["threshold"].as_u64().unwrap_or(u64::from(defaults.threshold))).map_err(|_| invalid())?;
+            let filter = Filter { kind, radius, angle, amount, threshold, mix, enabled: v["enabled"].as_bool().unwrap_or(true) };
+            if !filter.valid() { return Err(invalid()); }
+            stack.push(filter);
         }
     }
     let count = stack.len();

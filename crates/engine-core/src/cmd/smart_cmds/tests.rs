@@ -1025,6 +1025,41 @@ fn smart_filter_commands_check_an_explicit_layer_target() {
     assert_eq!(active(&s), curves);
 }
 
+#[test]
+fn smart_filters_copy_and_move_to_pixels_without_converting_or_losing_the_source() {
+    use photocraft_compose::studio_filters as fx;
+    let mut s = session(8);
+    paint(&mut s);
+    let from = convert(&mut s);
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 3})).unwrap();
+    let to = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    paint(&mut s);
+    let check = |s: &Session, source_count: usize, target_count: usize| {
+        let doc = &s.active().unwrap().doc;
+        let LayerContent::Smart(sm) = &doc.layer(LayerId(from)).unwrap().content else { panic!("source changed type") };
+        assert_eq!(sm.smart_filters.len(), source_count);
+        let dst = doc.layer(LayerId(to)).unwrap();
+        assert!(matches!(dst.content, LayerContent::Raster(_)));
+        let stack = fx::read(dst);
+        assert_eq!(stack.len(), target_count);
+        assert!(stack.iter().all(|f| f.kind == 0 && f.radius == 3 && f.enabled));
+    };
+    let before = flat(&s);
+    let transfer = "layer.smartFilter.transfer";
+    s.execute(transfer, json!({"from":from,"to":to,"filter":0,"copy":true})).unwrap();
+    check(&s, 1, 1);
+    assert!(max_diff(&flat(&s), &before) > 1e-3);
+    s.undo();
+    check(&s, 1, 0);
+    assert_eq!(flat(&s), before);
+    s.redo();
+    check(&s, 1, 1);
+    s.execute(transfer, json!({"from":from,"to":to})).unwrap();
+    check(&s, 0, 2);
+    s.undo();
+    check(&s, 1, 1);
+}
+
 /// #4271: dragging smart filters onto another smart object moves them, ⌥-dragging copies them;
 /// one filter or all of them (with the filter mask), each in one undo step.
 #[test]
@@ -1060,8 +1095,13 @@ fn smart_filters_move_or_copy_to_another_smart_object() {
     assert!(so(&s, b).smart_filters.is_empty());
     assert_eq!(flat(&s), before);
 
-    // Drag the offset: it moves to the top of B's filters.
     s.redo();
+    // One row copies without the shared mask even if the source stack is masked.
+    s.execute("layer.smartFilter.transfer", json!({"from":a,"to":pixel,"filter":1,"copy":true})).unwrap();
+    assert!(so(&s, a).filter_mask.is_some());
+    assert_eq!(photocraft_compose::studio_filters::read(s.active().unwrap().doc.layer(LayerId(pixel)).unwrap()).len(), 1);
+    s.undo();
+    // Drag the offset: it moves to the top of B's filters.
     s.execute("layer.smartFilter.transfer", json!({"from": a, "to": b, "filter": 0})).unwrap();
     assert_eq!(commands(&so(&s, a)), [blur]);
     assert_eq!(commands(&so(&s, b)), [blur, offset]);
@@ -1076,7 +1116,7 @@ fn smart_filters_move_or_copy_to_another_smart_object() {
     assert_eq!(so(&s, a).smart_filters.len(), 1);
     assert_eq!(so(&s, b).smart_filters.len(), 2);
 
-    // Refused: onto itself, onto a layer that isn't a smart object, a bad index, no filters.
+    // Refused: onto itself, a masked stack on a pixel layer, a bad index, no filters.
     let transfer = |s: &mut Session, p: Value| s.execute("layer.smartFilter.transfer", p);
     assert!(transfer(&mut s, json!({"from": a, "to": a})).is_err());
     assert!(transfer(&mut s, json!({"from": a, "to": pixel})).is_err());

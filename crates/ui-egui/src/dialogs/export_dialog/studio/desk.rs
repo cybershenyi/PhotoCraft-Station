@@ -18,6 +18,7 @@ mod jobs;
 mod gpt;
 mod network;
 mod panels;
+mod selection_history;
 mod viewer;
 mod output;
 mod receipt;
@@ -35,6 +36,7 @@ struct Seat {
     watermark: bool,
     avatar: Option<usize>,
     card_alias: String,
+    cover_mode: Option<String>,
     name: String,
     base: String,
     model: String,
@@ -236,6 +238,8 @@ pub(super) struct Desk {
     demo_seen: bool,
     intro: Option<DealerIntro>,
     order: Vec<usize>,
+    history: HashMap<u64, selection_history::History>,
+    cover_textures: HashMap<usize,Option<TextureHandle>>,
     gallery: Vec<(PathBuf, TextureHandle)>,
     picked: Option<usize>,
     chosen:Vec<PathBuf>,
@@ -330,7 +334,23 @@ impl Desk {
     fn sync(&mut self, _app: &PhotocraftApp) { self.load(); }
     fn configured(&mut self,i:usize)->bool {
         let id=self.seats[i].account(i);
-        self.session_keys.contains_key(&id) || *self.configured.entry(id.clone()).or_insert_with(||stored_key(&id).is_some_and(|k|!k.trim().is_empty()))
+        self.session_keys.contains_key(&id) || *self.configured.entry(id).or_insert_with_key(|_account| {
+            // Cover rendering only needs an existence check. Reading password
+            // data here can open a Keychain prompt in the middle of a frame.
+            #[cfg(target_os = "macos")]
+            {
+                use security_framework::item::{ItemClass, ItemSearchOptions};
+                ItemSearchOptions::new()
+                    .class(ItemClass::generic_password())
+                    .service(SERVICE)
+                    .account(_account)
+                    .load_attributes(true)
+                    .search()
+                    .is_ok_and(|items| !items.is_empty())
+            }
+            #[cfg(not(target_os = "macos"))]
+            { false }
+        })
     }
     fn picture(&mut self, ctx: &egui::Context, role: usize) -> Option<TextureHandle> {
         if let Some(t) = self.textures.get(&role) {

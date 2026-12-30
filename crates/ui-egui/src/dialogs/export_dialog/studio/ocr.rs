@@ -1245,10 +1245,11 @@ pub(crate) fn overlay(app:&mut PhotocraftApp,ui:&mut egui::Ui){
                     });
                     if scan.searching{
                         let fonts=crate::type_tool::families();
-                        let query=scan.font_query.to_lowercase().replace(' ',"");
+                        let query: String = scan.font_query.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
                         let all=scan.font_query==m.font;
                         use crate::type_tool::fonts::{rank,display_family};
-                        let mut matches:Vec<_>=fonts.iter().filter(|f|all||rank(f,&query)<3).collect();
+                        let search = crate::type_tool::fonts::FamilySearch::new(ui.ctx(), if all { "" } else { &query });
+                        let mut matches:Vec<_>=fonts.iter().filter(|f|search.matches(f)).collect();
                         let recents=&app.ui.recent_fonts;
                         matches.sort_by_cached_key(|f| (recents.iter().position(|n| n==*f).unwrap_or(usize::MAX),if all {0} else {rank(f,&query)}));
                         let n_recent=matches.iter().take_while(|f|recents.contains(**f)).count();

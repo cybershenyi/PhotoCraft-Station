@@ -1130,7 +1130,12 @@ impl<'a> Planner<'a> {
             },
             _ => {
                 if let Some(s) = layer.surface() {
-                    self.surface_tex(&mut p, layer.id, s);
+                    if photocraft_compose::studio_filters::active(layer) {
+                        let surface = super::live::source(layer, s, self.cx.canvas)?;
+                        p.tex = Some(TexUse { layer: layer.id, role: Role::Content, surface: SurfaceRef::Derived(surface) });
+                    } else {
+                        self.surface_tex(&mut p, layer.id, s);
+                    }
                 }
             }
         }

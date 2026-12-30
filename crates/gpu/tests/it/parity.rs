@@ -5671,3 +5671,26 @@ const GROUPS: Groups = &[
     MEASURED_EFFECT_LAYOUTS_MATCH_THE_CPU,
     EFFECT_MAPS_AND_LARGE_DOCUMENTS_UPDATE_IN_PLACE,
 ];
+
+#[test]
+fn studio_filters_across_tiles_and_source_edits() {
+    use photocraft_compose::studio_filters as fx;
+    use photocraft_raster::Surface;
+
+    let Some(mut g) = gpu() else { return };
+    let mut d = Document::new("live", Size::new(650, 160), ColorMode::Rgb, SampleType::U8);
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(Rect::new(4, 18, 629, 107), &[0.1, 0.2, 0.7, 1.0]);
+    s.fill_rect(Rect::new(487, 44, 553, 141), &[1.0, 0.3, 0.6, 0.4]);
+    d.layers.push(Layer::new("sample", LayerContent::Raster(s)));
+    let mut ripple = fx::Filter::new(fx::RIPPLE);
+    ripple.amount = 340;
+    ripple.radius = 3;
+    let median = fx::Filter::new(fx::MEDIAN);
+    assert!(fx::write(&mut d.layers[0], &[ripple]));
+    check(&mut g, &d, "live ripple");
+    assert!(fx::write(&mut d.layers[0], &[median, ripple]));
+    check(&mut g, &d, "live median and ripple");
+    d.layers[0].surface_mut().unwrap().fill_rect(Rect::new(490, 29, 531, 83), &[0.0, 0.0, 0.0, 1.0]);
+    check(&mut g, &d, "edited source");
+}

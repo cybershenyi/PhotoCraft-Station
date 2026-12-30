@@ -3,6 +3,37 @@
 use super::*;
 use photocraft_raster::Surface;
 
+impl Seat {
+    fn result_label(&self, index: usize) -> (photocraft_doc::LabelColor, Option<[u8; 3]>) {
+        use photocraft_doc::LabelColor::{Blue, Gray, Green, Orange, Red, Seafoam, Violet, Yellow};
+
+        // Plan accounts can occupy any seat, including a custom slot.
+        if self.base == ARK_PLAN {
+            return (Red, None);
+        }
+        let colors = [Green, Orange, Blue, Gray, Red, Violet, Yellow, Seafoam];
+        let custom = (index == 0 || self.model.starts_with("gpt-image"))
+            .then_some(photocraft_engine::layer_label_cmds::CHATGPT_GREEN);
+        (colors.get(index).copied().unwrap_or(Gray), custom)
+    }
+}
+
+#[test]
+fn ark_plan_result_label_follows_the_endpoint() {
+    use photocraft_doc::LabelColor::{Gray, Red};
+
+    let mut seat = Seat::preset(1);
+    seat.base = format!("{ARK_PLAN}/images/generations/");
+    seat.normalize_image_endpoint();
+    for index in [0, 1, 3, 8] {
+        assert_eq!(seat.result_label(index), (Red, None));
+    }
+    let mut other = Seat::preset(3);
+    other.name = "火山Plan".into();
+    assert_eq!(other.result_label(3), (Gray, None));
+    assert_eq!(Seat::preset(0).result_label(0).1, Some(photocraft_engine::layer_label_cmds::CHATGPT_GREEN));
+}
+
 #[derive(Clone)]
 pub(super) struct Draft {
     pub directory: Option<PathBuf>,
@@ -121,10 +152,8 @@ impl Task {
             let i=self.draft.index;
             let prefix = self.draft.seat.layer_prefix(i);
             let label=format!("{prefix}-{}",self.draft.prompt);
-            use photocraft_doc::LabelColor::{Green,Orange,Blue,Gray,Red,Violet,Yellow,Seafoam};
-            let color=[Green,Orange,Blue,Gray,Red,Violet,Yellow,Seafoam].get(i).copied().unwrap_or(Gray);
-            pixels::place_colored(app, area.edit, &pic, &label, mask.clone(),color,
-                (i == 0 || self.draft.seat.model.starts_with("gpt-image")).then_some(photocraft_engine::layer_label_cmds::CHATGPT_GREEN),
+            let (color, custom) = self.draft.seat.result_label(i);
+            pixels::place_colored(app, area.edit, &pic, &label, mask.clone(), color, custom,
                 self.draft.board.map(|b| b.id))?;
             self.applied += 1;
             if let Some(id)=app.session.active().and_then(|s|s.active_layer){self.placed.push(id);}

@@ -193,7 +193,7 @@ fn pane_bar_heights(app: &PhotocraftApp) -> (f32, f32) {
     StyleCx::with_root(app.ctx(), |cx| {
         let size = &cx.tokens.size.bar;
         let tabs = if crate::prefs_ui::large_tabs(app) { size.title } else { size.tab };
-        (tabs, if crate::panels::status_bar::shown(app) { size.status } else { 0.0 })
+        (tabs, if !cfg!(any(target_os = "macos", windows)) && crate::panels::status_bar::shown(app) { size.status } else { 0.0 })
     })
 }
 

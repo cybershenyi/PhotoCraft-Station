@@ -329,6 +329,61 @@ fn associated(family: &str, query: &str) -> bool {
     key.contains(query) || NAMES.iter().any(|(name, aliases)| key.contains(name) && aliases.contains(query))
 }
 #[cfg(any(target_os = "macos", windows))]
+type FontLinks = std::collections::BTreeMap<String, Vec<String>>;
+
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) struct FamilySearch<'a> {
+    term: &'a str,
+    aliases: Vec<String>,
+}
+
+#[cfg(any(target_os = "macos", windows))]
+impl<'a> FamilySearch<'a> {
+    pub(crate) fn new(ctx: &egui::Context, term: &'a str) -> Self {
+        if term.is_empty() {
+            return Self { term, aliases: Vec::new() };
+        }
+        let key = egui::Id::unique("station-font-links");
+        let links = ctx.data(|d| d.get_temp::<std::sync::Arc<FontLinks>>(key)).unwrap_or_else(|| {
+            let path = crate::export_dialog::studio::config().join("font-keywords.json");
+            let map = std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<FontLinks>(&b).ok()).unwrap_or_default();
+            let links = std::sync::Arc::new(map);
+            ctx.data_mut(|d| d.insert_temp(key, links.clone()));
+            links
+        });
+        Self::with_links(term, &links)
+    }
+
+    fn with_links(term: &'a str, links: &FontLinks) -> Self {
+        let mut aliases: Vec<_> = include_str!("../../station-fonts.tsv").lines()
+            .filter_map(|v| v.split_once('\t'))
+            .filter(|(_, keys)| keys.to_lowercase().contains(term))
+            .map(|(name, _)| name.to_lowercase()).collect();
+        aliases.extend(links.iter().filter(|(key, _)| key.to_lowercase().contains(term))
+            .flat_map(|(_, names)| names.iter().map(|n| n.to_lowercase())));
+        Self { term, aliases }
+    }
+
+    pub(crate) fn matches(&self, family: &str) -> bool {
+        if self.term.is_empty() || rank(family, self.term) < 3 { return true; }
+        let name = family.to_lowercase();
+        self.aliases.iter().any(|alias| !alias.is_empty() && name.contains(alias))
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", windows)))]
+#[test]
+fn station_font_keywords() {
+    let links = FontLinks::from([("工作用".into(), vec!["Example Sans".into()])]);
+    for (term, name) in [("支付宝", "AlipayNumber"), ("支付宝", "AlibabaSans102 V2 Num_Alipay"),
+                         ("微信", "WeChat Sans Std"), ("蓝厂", "vivo Sans SC VF"),
+                         ("工作用", "Example Sans"), ("arial", "Arial")] {
+        assert!(FamilySearch::with_links(term, &links).matches(name), "{term} / {name}");
+    }
+    assert!(!FamilySearch::with_links("支付宝", &links).matches("Arial"));
+}
+
+#[cfg(any(target_os = "macos", windows))]
 pub(super) fn related_search(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     search_field(app, ui, None);
 }
@@ -381,19 +436,8 @@ pub(super) fn search_field(app: &mut PhotocraftApp, ui: &mut egui::Ui, compact: 
         ui.set_width(list_width - 16.);
         ui.set_max_height(height);
         let names = families();
-        let path=crate::export_dialog::studio::config().join("font-keywords.json");
-        type Links=std::collections::BTreeMap<String,Vec<String>>;
-        let key=id.with("links");
-        let links=ui.ctx().data(|d|d.get_temp::<Links>(key)).unwrap_or_else(||{
-            let map=std::fs::read(&path).ok().and_then(|b|serde_json::from_slice::<Links>(&b).ok()).unwrap_or_default();
-            ui.ctx().data_mut(|d|d.insert_temp(key,map.clone()));
-            map
-        });
-        let synonyms:Vec<_>=include_str!("../../station-fonts.tsv").lines().filter_map(|v|v.split_once('\t'))
-            .filter(|(_,keys)|keys.to_lowercase().contains(&term)).map(|(name,_)|name.to_lowercase()).collect();
-        let mut found: Vec<_> = names.iter().filter(|n| term.is_empty() || rank(n,&term)<3 ||
-            synonyms.iter().any(|s|n.to_lowercase().contains(s.as_str())) ||
-            links.iter().any(|(k,v)|k.contains(&term)&&v.contains(n))).collect();
+        let search = FamilySearch::new(ui.ctx(), &term);
+        let mut found: Vec<_> = names.iter().filter(|n| search.matches(n)).collect();
         if term.is_empty() {
             found.sort_by_cached_key(|name| app.ui.recent_fonts.iter().position(|n| n == *name).unwrap_or(usize::MAX));
         } else {

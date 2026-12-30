@@ -366,3 +366,28 @@ fn moving_selected_pixels_leaves_a_linked_layer_and_does_not_snap_to_it() {
     assert_eq!(sel, Some(77), "stays 3 px above the linked layer's top");
     assert_eq!(child_bounds(&app, "linked").y0, 120, "the linked layer stayed put");
 }
+
+#[test]
+fn thin_corner_scaling_keeps_subpixel_motion_and_opposite_anchor() {
+    use craft::behavior::geometry::quad::{BoxPart, BoxRules, BoxState, drag};
+    let rules = BoxRules::default().with_aspect_linked(true);
+    let mods = craft::keymap::Mods::default();
+    for (w,h) in [(190.,20.), (20.,190.), (100.,100.)] {
+        let start = BoxState::from_rect(Rect::new(0.,0.,w,h));
+        assert!(!thin_linked_corner(&rules, &start, BoxPart::Edge(0), mods));
+        for i in 0..4 {
+            let part = BoxPart::Corner(i as u8);
+            assert_eq!(thin_linked_corner(&rules, &start, part, mods), w != h);
+            let from = start.quad[i];
+            let fixed = start.quad[(i+2)%4];
+            let mut last = start.clone();
+            for px in 1..=4 {
+                let delta = (from-fixed).normalize() * (px as f64 / 9.56);
+                let next = drag(&start, &last, part, from, from+delta, mods, &rules);
+                assert!(next.quad[i].distance(from+delta) < 1e-6);
+                assert!(next.quad[(i+2)%4].distance(fixed) < 1e-6);
+                last = next;
+            }
+        }
+    }
+}

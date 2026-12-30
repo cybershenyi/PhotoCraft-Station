@@ -391,6 +391,7 @@ impl Desk {
         });
     }
     fn range(&mut self, app: &mut PhotocraftApp, ui: &mut Ui, inline_refs:bool) {
+        if !inline_refs {self.history_buttons(app,ui);}
         let Some(st) = app.session.active() else {
             ui.weak(crate::i18n::station("打开图像或创建文档"));
             return;
@@ -1160,6 +1161,7 @@ impl Desk {
         };
         let selection = app.session.active().map(|st| (st.doc.id.0, st.doc.selection.as_ref().map(|mask| mask.generation())));
         let drawing = ctx.input(|i| i.pointer.any_down()) || crate::canvas::tools::in_gesture(app);
+        if !drawing {self.remember_selection(app);}
         let focus = app.delivery.dealer_selection.update(selection, drawing) && !app.dialog_open();
 
         let mut embedded=false;
@@ -1411,8 +1413,9 @@ impl Desk {
         let name = self.seats[i].title(i);
         let face = egui::Id::unique(("station-card-face", i));
         let (slot, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
-        if resp.drag_started_by(egui::PointerButton::Primary) {
-            resp.dnd_set_drag_payload(DealerDrag(n));
+        if resp.dragged_by(egui::PointerButton::Primary)
+            && ui.input(|input| input.pointer.press_start_time().is_some_and(|start|input.time-start>=0.35)) {
+            egui::DragAndDrop::set_payload(ui.ctx(),DealerDrag(n));
         }
         let now = ui.input(|i| i.time);
         if resp.is_pointer_button_down_on() || resp.secondary_clicked() {
@@ -1462,7 +1465,25 @@ impl Desk {
         let mut retry = None;
         let mut path = None;
         if !front {
-            if let Some(t) = self.picture(ui.ctx(), role) {
+            let mode=self.seats[i].cover_mode.as_deref().unwrap_or(if role==Seat::preset(i).role {"auto"}else{"character"});
+            let custom=mode=="custom";
+            let icon=mode=="icon" || (mode=="auto" && !self.configured(i));
+            let uploaded=custom.then(||self.cover_textures.entry(i).or_insert_with(|| {
+                let path=config().join(format!("dealer-cover-{i}.png"));
+                let img=image::open(path).ok()?.to_rgba8();
+                Some(pixels::texture(ui.ctx(),"dealer-cover",&img))
+            }).clone()).flatten();
+            if let Some(tex)=uploaded {
+                paint(ui,&tex,body);
+            } else if icon || custom {
+                ui.painter().rect_filled(body,radius,bg);
+                let tex=self.account_avatar(ui.ctx(),self.avatar_index(i));
+                let side=size.x*0.38;
+                paint(ui,&tex,Rect::from_center_size(body.center(),vec2(side*width,side)));
+                if width>0.85 {
+                    ui.painter().with_clip_rect(body.intersect(ui.clip_rect())).text(body.center()+vec2(0.,size.y*0.26),egui::Align2::CENTER_CENTER,&name,egui::FontId::proportional((size.x*0.09).clamp(10.,16.)),ui.visuals().text_color());
+                }
+            } else if let Some(t) = self.picture(ui.ctx(), role) {
                 paint(ui, &t, body);
             }
             if resp.clicked() {
@@ -1648,7 +1669,7 @@ impl Desk {
                     if self.seats[j].dealer_image() && j != i && ui.button(self.seats[j].title(j)).clicked() {
                         if let Some(k) = self.order.iter().position(|&v| v == j) {
                             self.order.swap(n, k);
-                            self.seats[j].role = Seat::preset(j).role;
+
                             self.seats[j].enabled = true;
                             if k >= self.slots {
                                 self.seats[i].enabled = false;
@@ -1660,6 +1681,34 @@ impl Desk {
                 }
             });
             ui.menu_button(crate::i18n::station("替换卡面"), |ui| {
+                let zh=crate::i18n::current().code().starts_with("zh");
+                for (mode,label) in [("auto",if zh{"跟随 API 配置"}else{"Follow API setup"}),("icon",if zh{"厂商图标"}else{"Provider icon"})] {
+                    if ui.button(label).clicked(){
+                        self.seats[i].cover_mode=Some(mode.into());
+                        self.seats[i].role=Seat::preset(i).role;
+                        changed=true;
+                        ui.close();
+                    }
+                }
+                if ui.button(if zh{"上传图片…"}else{"Choose image…"}).clicked(){
+                    ui.close();
+                    if let Some(file)=rfd::FileDialog::new().add_filter("Image",&["png","jpg","jpeg","webp"]).pick_file(){
+                        let result=(||->Option<()>{
+                            if file.metadata().ok()?.len()>12*1024*1024{return None}
+                            let reader=image::ImageReader::open(&file).ok()?.with_guessed_format().ok()?;
+                            let (w,h)=reader.into_dimensions().ok()?;
+                            if w==0 || h==0 || w>4096 || h>4096 || w*h>12000000{return None}
+                            let img=image::open(file).ok()?.resize_to_fill(500,700,image::imageops::FilterType::Lanczos3);
+                            std::fs::create_dir_all(config()).ok()?;
+                            img.save(config().join(format!("dealer-cover-{i}.png"))).ok()
+                        })();
+                        if result.is_some(){
+                            self.cover_textures.remove(&i);
+                            self.seats[i].cover_mode=Some("custom".into());
+                            changed=true;
+                        }else{self.message=if zh{"无法读取或保存卡面图片"}else{"Could not load or save the cover"}.into();}
+                    }
+                }
                 for j in roles::card_face_order() {
                     let Some(label) = roles::image_label(j) else { continue };
                     let item = ui.selectable_value(&mut self.seats[i].role, j, label);
@@ -1668,6 +1717,7 @@ impl Desk {
                             ui.image((tex.id(), egui::vec2(120., 168.)));
                         }
                     }).clicked() {
+                        self.seats[i].cover_mode=Some("character".into());
                         changed = true;
                         ui.close();
                     }
@@ -2526,7 +2576,7 @@ fn creator_with_two_batches_and_no_document() {
         let path=std::env::temp_dir().join(format!("pcs-{name}-{}.png",std::process::id()));
         image::RgbaImage::from_pixel(640,360,image::Rgba([90,143,155,255])).save(&path).unwrap();
         for id in [2,1] {
-            let draft=Draft{source_count:0,directory:path.parent().map(Path::to_owned),studio_batch:Some(id),target:None,area:None,preserve:None,selection:None,range:Range::default(),prompt:"Test".into(),mode:2,seat:d.seats[id-1].clone(),index:id-1,base_size:None,sources:vec![],mask:None,attach:false};
+            let draft=Draft{board:None,source_count:0,directory:path.parent().map(Path::to_owned),studio_batch:Some(id),target:None,area:None,preserve:None,selection:None,range:Range::default(),prompt:"Test".into(),mode:2,seat:d.seats[id-1].clone(),index:id-1,base_size:None,sources:vec![],mask:None,attach:false};
             d.jobs.push(Task{progress:Default::default(),id,draft,rx:None,began:Instant::now(),seconds:1.,result:"返回 1 张".into(),success:true,images:vec![path.clone()],applied:0,placed:vec![],usage:None,cost:None,dimensions:Some("请求 自动 · 返图 640×360".into()),ready:false,thumbnail:None,submitted:"12:00".into()});
         }
         let mut h=egui_kittest::Harness::builder().allow_missing_glyphs().with_size(vec2(1200.,760.)).with_theme(theme)

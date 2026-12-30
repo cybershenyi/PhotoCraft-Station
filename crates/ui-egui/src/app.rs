@@ -351,6 +351,27 @@ impl PhotocraftApp {
     }
 }
 
+// A light turn should step immediately, without turning every sub-event
+// from a smooth mouse driver into a full step. Preserve normal detents.
+fn field_wheel_delta(points: f32, first: bool) -> f32 {
+    if points.abs() >= 40.0 || points == 0.0 {
+        points
+    } else if first {
+        points.signum() * 40.0
+    } else {
+        (points * 3.0).clamp(-40.0, 40.0)
+    }
+}
+
+#[test]
+fn small_mouse_ticks_step_without_multiplying_full_ticks() {
+    assert_eq!(field_wheel_delta(1., true), 40.);
+    assert_eq!(field_wheel_delta(-1., true), -40.);
+    assert_eq!(field_wheel_delta(1., false), 3.);
+    assert_eq!(field_wheel_delta(0., true), 0.);
+    assert_eq!(field_wheel_delta(80., true), 80.);
+}
+
 impl eframe::App for PhotocraftApp {
     fn on_exit(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
@@ -389,6 +410,36 @@ impl eframe::App for PhotocraftApp {
 
     /// Drain the platform's tablet reader (WinTab, Wayland) before the frame's input is processed.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let key = egui::Id::unique("station.character-wheel").with(ctx.viewport_id());
+        if !ctx.any_popup_open()
+            && let Some(id) = ctx.data(|d| d.get_temp::<egui::Id>(key))
+            && let Some(response) = ctx.read_response(id)
+            && response.enabled() && response.contains_pointer()
+        {
+            let now = raw_input.time.unwrap_or_else(|| ctx.input(|i| i.time));
+            let mut pos = ctx.pointer_hover_pos();
+            let run = key.with(id);
+            let mut last = ctx.data(|d| d.get_temp::<(f64, f32)>(run));
+            for event in &mut raw_input.events {
+                match event {
+                    egui::Event::PointerMoved(p) => pos = Some(*p),
+                    egui::Event::PointerGone => pos = None,
+                    egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta,
+                        source: egui::MouseWheelSource::Wheel, modifiers, .. }
+                        if !modifiers.command && !modifiers.ctrl && delta.y.abs() > delta.x.abs()
+                            && pos.is_some_and(|p| response.interact_rect.contains(p)) => {
+                        let dir = delta.y.signum();
+                        let first = last.is_none_or(|(time, sign)| now - time > 0.15 || sign != dir);
+                        delta.y = field_wheel_delta(delta.y, first);
+                        last = Some((now, dir));
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(sample) = last {
+                ctx.data_mut(|d| d.insert_temp(run, sample));
+            }
+        }
         // Claim the wheel before either the dock or canvas sees it, even at list boundaries.
         let wheel=egui::Id::unique("station.model-wheel");
         if let Some((popup,rect))=ctx.data(|d|d.get_temp::<(egui::Id,egui::Rect)>(wheel))

@@ -657,7 +657,7 @@ mod tests {
         app.ui.text_edit = None;
         app.ui.tool = Tool::Move;
         assert!(eligible(&app));
-        assert!(text_anchor(&mut app).is_some());
+        assert!(text_anchor(&mut app, layer).is_some());
     }
 
     /// Warp Text command is enabled while editing a text layer.

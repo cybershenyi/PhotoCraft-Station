@@ -308,7 +308,6 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     // conversation.
     panel(crate::agent_panel::PANEL, || tl!("Agent").to_string(), "robot", 160.0, crate::agent_panel::body),
     floating("measurementLog", || tl!("Measurement Log").to_string(), "ruler", [620.0, 320.0], crate::tools::analysis::log_panel::body),
-    floating("notes", || tl!("Notes").to_string(), "square_plus", [260.0, 300.0], |app, ui| scrolled(app, ui, crate::tools::analysis::notes_panel::body)),
     #[cfg(any(target_os = "macos", windows))]
     PanelEntry {
         min: [112., 86.],
@@ -587,6 +586,28 @@ fn full_layout(name: &str) -> Layout<String> {
         ai.flyout_height=Some(708.);
         (expanded,Column::new(vec![workspace_group("navigator"),workspace_group("history"),workspace_group("brushes"),ai]).with_iconic(true))
     } else { (expanded,icons) };
+    // Custom columns replace the legacy History group. Keep its closed tabs addressable
+    // so the atomic preset transaction never targets a missing panel.
+    let (mut expanded, mut icons) = (expanded, icons);
+    for column in [&mut expanded, &mut icons] {
+        for group in &mut column.groups {
+            if group.panels.iter().any(|id| id == "history") {
+                for id in STARTS_CLOSED {
+                    if !group.panels.iter().any(|p| p == id) {
+                        group.panels.push(id.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    expanded.groups.push(Group::new(vec![crate::agent_panel::PANEL.to_owned()], 0));
+    icons.groups.push(Group::new(STYLE_GROUP.map(str::to_owned).to_vec(), 0));
+    if glyphs_icon {
+        let mut glyphs = Group::new(vec!["glyphs".to_owned()], 0);
+        glyphs.flyout_width = Some(GLYPHS_FLYOUT[0]);
+        glyphs.flyout_height = Some(GLYPHS_FLYOUT[1]);
+        icons.groups.push(glyphs);
+    }
     let canvas =
         Node::split(Axis::Y, SplitSize::FixedSecond(TIMELINE_HEIGHT), Node::tabs(vec![CANVAS.to_owned()], 0), Node::tabs(vec!["timeline".to_owned()], 0));
     #[cfg(any(target_os = "macos", windows))]
@@ -661,15 +682,48 @@ const DEFAULT_PRESET: &str = "Essentials";
 
 fn build_preset(name: &str) -> Workspace<String> {
     let shown = preset_panels(name);
-    let closes = PANELS.iter().map(|panel| panel.id).filter(|id| !shown.contains(id)).map(|id| Action::close(id.to_owned()));
-    let mut workspace = Workspace::new(full_layout(name));
-    // The built-in layout holds every registered panel once and each of them may close, so a refusal does not arise; the
-    // full layout with every panel shown is the fallback.
+    let full = Workspace::new(full_layout(name));
+    let mut workspace = full.clone();
+    let close = |id: &String| id != CANVAS && !shown.contains(&id.as_str());
+    let panels = full.layout().panels();
+    let closes = panels.iter().copied().filter(|id| close(id)).cloned().map(Action::close);
     if workspace.apply_all(closes, false, |panel: &String| permissions(panel)).is_err() {
-        workspace = Workspace::new(full_layout(name));
+        // A single rejected close must not expose every native tool window.
+        for id in panels.into_iter().filter(|id| close(id)) {
+            if let Err(error) = workspace.apply(Action::close(id.clone()), false, |panel: &String| permissions(panel)) {
+                eprintln!("Could not hide panel {id} in {name}: {error:?}");
+            }
+        }
     }
-    keep_glyphs_apart(&Workspace::new(full_layout(name)), &[], &mut workspace);
+    keep_glyphs_apart(&full, &[], &mut workspace);
     workspace
+}
+
+// Older desktop builds saved the entire staging layout after a failed preset close.
+// Match its missing registry entries AND its mass of singleton windows. Leave normal
+// custom layouts, dock placements and any unrelated floats intact.
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn repair_exposed_tools(workspace: &mut Workspace<String>) {
+    let layout = workspace.layout();
+    if layout.floating.len() < 15 {
+        return;
+    }
+    let known = |id: &str| layout.contains(&id.to_owned()) || workspace.hidden().iter().any(|(p, _)| p == id);
+    if STYLE_GROUP.into_iter().any(known) || known(crate::agent_panel::PANEL) {
+        return;
+    }
+    let singles: Vec<_> = layout.floating.iter().filter_map(|w| {
+        let mut panels = w.panels();
+        let id = panels.next()?;
+        (panels.next().is_none() && entry(id).is_some_and(|p| p.float_size.is_some() || p.id == NOTES)).then(|| id.clone())
+    }).collect();
+    if singles.len() < 15 || !["studioMusic", "studioTidy", "studioFilters", "gradientEditor"].iter()
+        .all(|&id| singles.iter().any(|p| p == id)) {
+        return;
+    }
+    if let Err(error) = workspace.apply_all(singles.into_iter().map(Action::close), false, |p: &String| permissions(p)) {
+        eprintln!("Could not close legacy floating panels: {error:?}");
+    }
 }
 
 /// Keeps the places Glyphs and the style panels return to independent of each other (#30298), after `actions` made
@@ -752,3 +806,47 @@ pub(crate) fn default_workspace() -> Workspace<String> {
 #[cfg(test)]
 #[path = "brush_settings_tab_order_tests.rs"]
 mod brush_settings_tab_order_tests;
+
+#[cfg(test)]
+mod preset_visibility_tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn presets_register_once_and_never_show_staging_windows() {
+        let ids: BTreeSet<_> = PANELS.iter().map(|p| p.id).collect();
+        assert_eq!(ids.len(), PANELS.len());
+        for name in [
+            "Essentials", "Author Recommended Layout", "PhotoCraft Essentials", "Photography",
+            "Painting", "Pixel Art", "Graphic and Web", "Motion", "Core Tools",
+        ] {
+            let full = full_layout(name);
+            full.validate().unwrap();
+            let mut registered = ids.clone();
+            registered.insert(CANVAS);
+            assert_eq!(full.panels().into_iter().map(String::as_str).collect::<BTreeSet<_>>(), registered, "{name}");
+            let actual = build_preset(name);
+            actual.validate().unwrap();
+            assert!(actual.layout().floating.is_empty(), "{name}");
+            let mut expected: BTreeSet<_> = preset_panels(name).into_iter().collect();
+            expected.insert(CANVAS);
+            assert_eq!(actual.layout().panels().into_iter().map(String::as_str).collect::<BTreeSet<_>>(), expected, "{name}");
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn repair_targets_only_the_old_exposed_layout() {
+        let full = full_layout("Essentials");
+        let mut custom = Workspace::new(full.clone());
+        repair_exposed_tools(&mut custom);
+        assert_eq!(custom.layout(), &full);
+        let mut legacy = Workspace::new(Layout::new(Some(Node::tabs(vec![CANVAS.to_owned()], 0)), full.floating));
+        repair_exposed_tools(&mut legacy);
+        assert!(legacy.layout().floating.is_empty());
+        assert!(legacy.hidden().iter().any(|(p, _)| p == "studioMusic"));
+        let repaired = legacy.clone();
+        repair_exposed_tools(&mut legacy);
+        assert_eq!(legacy, repaired);
+    }
+}

@@ -233,9 +233,6 @@ impl Library {
         let mut next = None;
         ui.horizontal_wrapped(|ui| {
 
-            if ui.button("上一级").clicked() {
-                next = folder.parent().map(Path::to_owned);
-            }
             if ui.button("刷新").clicked() {
                 next = Some(folder.clone())
             }
@@ -243,6 +240,10 @@ impl Library {
             for dir in trail.iter().rev() {
                 if ui.selectable_label(*dir==folder,dir.file_name().map_or_else(||"/".into(),|n|n.to_string_lossy())).on_hover_text(dir.display().to_string()).clicked(){next=Some(dir.to_path_buf());}
                 if *dir!=folder {ui.weak("›");}
+            }
+            let parent = folder.parent().filter(|path| !path.as_os_str().is_empty());
+            if ui.add_enabled(parent.is_some(), egui::Button::new("↑ 上级目录")).clicked() {
+                next = parent.map(Path::to_owned);
             }
             if ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("搜索文件名").desired_width(156.)).changed() {
                 self.page = 0;

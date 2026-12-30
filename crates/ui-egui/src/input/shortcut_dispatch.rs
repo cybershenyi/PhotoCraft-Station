@@ -339,9 +339,11 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
         if def.paths.is_empty() {
             def.paths.extend(menu_path(&def.command.id));
         }
-        // The Move tool's boundary keys are in no menu; they are filed under Tools, as in Photoshop's list.
+        // File brush steps and the Move tool boundary keys under Tools even when they have no menu entry.
         if def.paths.is_empty()
-            && (crate::move_hover::boundary_command(&def.command.id).is_some() || matches!(def.command.id.as_str(), "tools.swapColors" | "tools.defaultColors"))
+            && (brush_tip_step(&def.command.id)
+                || crate::move_hover::boundary_command(&def.command.id).is_some()
+                || matches!(def.command.id.as_str(), "tools.swapColors" | "tools.defaultColors"))
         {
             def.paths.push(vec!["Tools".into(), def.label.clone()]);
         }

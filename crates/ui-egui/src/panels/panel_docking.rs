@@ -1909,6 +1909,8 @@ fn loaded(app: &PhotocraftApp, saved: &Value) -> Workspace {
             migrated(saved, &default)
         }
     };
+    #[cfg(any(target_os = "macos", windows))]
+    registry::repair_exposed_tools(&mut workspace);
     workspace.reconcile(|panel: &String| registry::registered(panel), |panel: &String| permissions(panel), &default);
     if predates_toolbar {
         let language = crate::i18n::Lang::from_pref(&app.session.prefs().interface.language);

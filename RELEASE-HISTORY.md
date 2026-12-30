@@ -1,5 +1,21 @@
 # PhotoCraft Station 更新日志
 
+## 0.25.0.15 · 提高软件流畅度，改善软件稳定性😁
+
+- **画布渲染**　更多像素层和文字层滤镜组合可继续用 GPU 合成。
+- **波纹**　智能对象也能按百分比调节波纹，重新编辑时保留强度和大小。
+- **浮窗**　减少多个工具窗口重叠时的反复置顶。
+- **多文档编辑**　当前标签页用主题色突出显示，欢迎页可直接返回上级目录。
+- **原位快改**　在字体框输入「支付宝」「微信」等关联词查找本机字体。
+- **AI 发牌手**　按文档循环切换选区，长按拖动排序，卡面可跟随 API 配置切换。
+
+- **Canvas** More filter combinations on pixel and text layers support GPU compositing.
+- **Ripple** Adjust ripple strength as a percentage on smart objects and keep the settings when reopening.
+- **Tool windows** Reduce repeated window reordering when tools overlap.
+- **Navigation** Spot the active tab by its accent color and open the parent folder from Home.
+- **Quick Edit** Search installed fonts using keywords such as Alipay and WeChat.
+- **AI Dealer** Cycle through selections per document, hold and drag to reorder cards, and switch covers based on API configuration.
+
 ## 0.25.0.14 · 原位快改与画布体验优化
 
 - **大爆炸**　原位快改UI重做，提升识别率和速度。

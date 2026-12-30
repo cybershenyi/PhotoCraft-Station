@@ -921,6 +921,34 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
         }
     }
+    // Keep the hosted dialog for smart filter targets, masks and selections so
+    // preview, cancel, history and recorded values still use the same command.
+    if command == "filter.distort.ripple" {
+        let zh = crate::i18n::current().code().starts_with("zh");
+        for row in &mut list {
+            match row.key.as_str() {
+                "amount" => {
+                    if zh { row.label = Label::from("数量"); }
+                    *row = row.clone().decimals(0).typed_decimals(0).unit(UnitKind::Percent);
+                }
+                "size" => {
+                    if zh { row.label = Label::from("大小"); }
+                    if let ParamKind::Choice { options, .. } = &row.kind {
+                        let mut choices = options.clone();
+                        if zh {
+                            for (id, label) in &mut choices {
+                                *label = Label::from(match id.as_str() {
+                                    "small" => "小", "medium" => "中", "large" => "大", _ => continue,
+                                });
+                            }
+                        }
+                        row.kind = ParamKind::radio(choices, Some("medium".into()));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
     list
 }
 

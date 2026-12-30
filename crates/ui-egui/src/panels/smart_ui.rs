@@ -10,20 +10,72 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
-pub(crate) const LIVE_NAMES: [&str; 8] = ["高斯模糊", "动感模糊", "波纹", "锐化", "马赛克", "颗粒", "浑厚 Plus", "中间值"];
+pub(crate) const LIVE_NAMES: [&str; photocraft_compose::studio_filters::KINDS.len()] = [
+    "高斯模糊",
+    "动感模糊",
+    "波纹（旧版）",
+    "锐化",
+    "马赛克",
+    "颗粒",
+    "浑厚 Plus",
+    "中间值",
+    "波纹",
+    "锐化边缘",
+    "进一步锐化",
+    "智能锐化",
+    "USM 锐化",
+    "高反差保留",
+    "模糊",
+    "进一步模糊",
+    "方框模糊",
+    "表面模糊",
+    "去斑",
+    "蒙尘与划痕",
+    "浮雕效果",
+    "查找边缘",
+    "曝光过度",
+    "最小值",
+    "最大值",
+];
 
 pub(crate) fn live_label(kind: u8) -> &'static str {
     if crate::i18n::current().code().starts_with("zh") {
         LIVE_NAMES[kind as usize]
     } else {
-        ["Gaussian Blur", "Motion Blur", "Ripple", "Sharpen", "Mosaic", "Grain", "Thicken Plus", "Median"][kind as usize]
+        [
+    "Gaussian Blur",
+    "Motion Blur",
+    "Ripple (legacy)",
+    "Sharpen",
+    "Mosaic",
+    "Grain",
+    "Thicken Plus",
+    "Median",
+    "Ripple",
+    "Sharpen Edges",
+    "Sharpen More",
+    "Smart Sharpen",
+    "Unsharp Mask",
+    "High Pass",
+    "Blur",
+    "Blur More",
+    "Box Blur",
+    "Surface Blur",
+    "Despeckle",
+    "Dust & Scratches",
+    "Emboss",
+    "Find Edges",
+    "Solarize",
+    "Minimum",
+    "Maximum",
+][kind as usize]
     }
 }
 
 pub(crate) fn live_action(id: LayerId, stack: &[photocraft_compose::studio_filters::Filter]) -> (String, Value) {
     let filters = stack.iter().map(|f| json!({
         "kind":photocraft_compose::studio_filters::KINDS[f.kind as usize], "radius":f.radius,
-        "angle":f.angle, "mix":f.mix, "enabled":f.enabled
+        "angle":f.angle, "amount":f.amount, "threshold":f.threshold, "mix":f.mix, "enabled":f.enabled
     })).collect::<Vec<_>>();
     ("layer.liveFilters".into(), json!({"layer":id.0, "filters":filters}))
 }

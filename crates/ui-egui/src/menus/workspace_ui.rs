@@ -242,6 +242,10 @@ pub fn load(app: &mut PhotocraftApp) {
             set.saved = stored.saved;
             set.locked = stored.locked;
             set.edited = stored.edited;
+            #[cfg(any(target_os = "macos", windows))]
+            for layout in set.edited.values_mut().chain(set.saved.iter_mut().map(|w| &mut w.layout)) {
+                crate::panels::registry::repair_exposed_tools(layout);
+            }
             if set.find(&stored.current).is_some() {
                 set.current = stored.current;
             }

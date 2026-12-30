@@ -553,3 +553,24 @@ fn a_type_layers_targeted_mask_never_asks_to_rasterize() {
         assert!(crate::menus::is_enabled(&app, id), "{id}: live on the type layer");
     }
 }
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn group_sharpen_menu_preserves_existing_filter_and_type() {
+    use photocraft_compose::studio_filters as fx;
+    let mut app = app_with(Kind::Type);
+    app.run("layer.groupLayers", json!({})).unwrap();
+    let group = app.session.active().unwrap().active_layer.unwrap();
+    for (i, kind) in [0, fx::EDGES, fx::MORE, fx::SMART, fx::USM, fx::HIGH_PASS, fx::RIPPLE].into_iter().enumerate() {
+        let command = fx::COMMANDS[kind as usize];
+        assert!(crate::menus::is_enabled(&app, command), "{command}");
+        menu(&mut app, command).unwrap();
+        let layer = app.session.active().unwrap().doc.layer(group).unwrap();
+        assert!(matches!(layer.children().unwrap()[0].content, LayerContent::Text(_)));
+        let stack = fx::read(layer);
+        assert_eq!(stack.len(), i + 1);
+        assert_eq!(stack[0].kind, 0);
+        assert_eq!(stack[i].kind, kind);
+        assert!(prompt(&app).is_none());
+    }
+}

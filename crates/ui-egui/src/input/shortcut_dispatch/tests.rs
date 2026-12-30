@@ -1156,7 +1156,7 @@ fn a_key_for_a_missing_action_reports_it() {
 fn station_bound_f2_precedes_row_rename_once() {
     let mut h = harness();
     add_action(&mut h, "F2 test", &[("layer.new.layer", json!({"name":"F2 overlay"}))]);
-    crate::actions::assign_shortcut(h.state_mut(), "F2 test", "F2").unwrap();
+    crate::actions::assign_shortcut(h.state_mut(), 0, "F2").unwrap();
     h.run_steps(2);
     let ctx = h.ctx.clone();
     let before = names(&h).len();

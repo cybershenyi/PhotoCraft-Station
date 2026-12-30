@@ -68,8 +68,8 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut Ui) {
     ui.horizontal_wrapped(|ui| {
         ui.menu_button("＋ 添加滤镜", |ui| {
             for (i, name) in LABELS.iter().enumerate() {
-                if ui.button(*name).clicked() {
-                    stack.push(Filter { kind: i as u8, radius: if i == 1 { 12 } else { 4 }, angle: 0, mix: 100, enabled: true });
+                if i != 2 && ui.button(*name).clicked() {
+                    stack.push(Filter::new(i as u8));
                     changed = true;
                     ui.close();
                 }
@@ -116,7 +116,9 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut Ui) {
                 });
                 ui.spacing_mut().slider_width = (ui.available_width() - 120.).max(48.);
                 ui.add_enabled_ui(f.enabled, |ui| {
-                    if f.kind == fx::THICKEN {
+                    if f.kind >= fx::RIPPLE {
+                        changed |= extended_controls(ui, f);
+                    } else if f.kind == fx::THICKEN {
                         let mut width = f32::from(f.radius) / 10.;
                         if ui.add(egui::Slider::new(&mut width, 0.1..=3.2).step_by(0.1).text("增厚").suffix(" px")).changed() {
                             f.radius = (width * 10.).round() as u8;
@@ -163,23 +165,16 @@ fn apply(app: &mut PhotocraftApp, id: u64, stack: Vec<Filter>) {
     app.delivery.message = write_stack(app,id,stack).err().unwrap_or_default();
 }
 
-pub(crate) fn group_filter_kind(id:&str)->Option<u8>{
-    Some(match id {
-        "filter.noise.median"=>fx::MEDIAN,
-        "filter.blur.gaussianBlur"=>0,
-        "filter.blur.motionBlur" => 1,
-        "filter.distort.ripple" => 2,
-        "filter.sharpen.sharpen" => 3,
-        "filter.pixelate.mosaic" => 4,
-        "filter.noise.addNoise" => 5,
-        _ => return None,
-    })
+pub(crate) fn group_filter_kind(id: &str) -> Option<u8> {
+    fx::COMMANDS.iter().position(|&cmd| !cmd.is_empty() && cmd == id).map(|i| i as u8)
 }
 
 pub(crate) fn text_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value,String>> {
     let kind = group_filter_kind(id)?;
     let st = app.session.active()?;
     let layer = st.doc.layer(st.active_layer?)?;
+    // Keep the regular pixel-layer dialogs for commands added for groups.
+    if kind > fx::RIPPLE && matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) { return None; }
     if !(layer.is_group() || matches!(layer.content,photocraft_doc::LayerContent::Text(_) | photocraft_doc::LayerContent::Raster(_)))
         || app.layer_mask_targeted() || photocraft_engine::channel_cmds::edits_channel(&app.session)
         || !matches!(photocraft_engine::color_channels::target(&app.session, params), Ok(None))
@@ -188,7 +183,7 @@ pub(crate) fn text_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> 
         || st.doc.selection.is_some() || params.as_object().is_some_and(|o|!o.is_empty()) {return None;}
     let mut stack=fx::read(layer);
     if stack.len() >= fx::MAX {return Some(Err("智能滤镜已达上限，请先移除一个滤镜".into()));}
-    stack.push(Filter{kind,radius:match kind {1=>12, fx::MEDIAN=>1,_=>4},angle:0,mix:100,enabled:true});
+    stack.push(Filter::new(kind));
     let target=layer.id.0;
     let index=stack.len()-1;
     Some(write_stack(app,target,stack).inspect(|_| {
@@ -241,7 +236,7 @@ pub(crate) fn weight_control(app: &mut PhotocraftApp, ui: &mut Ui) {
             if let Some(n) = i {
                 stack[n].enabled = on;
             } else {
-                stack.insert(0, Filter { kind: fx::THICKEN, radius: 6, angle: 0, mix: 100, enabled: true });
+                stack.insert(0, Filter { radius: 6, ..Filter::new(fx::THICKEN) });
             }
             apply(app, id, stack);
         }
@@ -249,4 +244,53 @@ pub(crate) fn weight_control(app: &mut PhotocraftApp, ui: &mut Ui) {
             let _ = crate::panel_docking::show_panel(app, "studioFilters", Some(true));
         }
     });
+}
+
+fn extended_controls(ui: &mut Ui, f: &mut Filter) -> bool {
+    use egui::Slider;
+    let before = *f;
+    if matches!(f.kind, fx::SMART | fx::USM | fx::EMBOSS | fx::RIPPLE) {
+        let range = if f.kind == fx::RIPPLE { -999..=999 } else { 1..=500 };
+        ui.add(Slider::new(&mut f.amount, range).text("数量").suffix("%"));
+    }
+    match f.kind {
+        fx::RIPPLE => {
+            ui.horizontal(|ui| {
+                ui.label("大小");
+                for (size, label) in [(1,"小"), (2,"中"), (3,"大")] {
+                    ui.selectable_value(&mut f.radius, size, label);
+                }
+            });
+        }
+        fx::SMART | fx::USM | fx::HIGH_PASS => {
+            let mut radius = f32::from(f.radius) / 10.;
+            if ui.add(Slider::new(&mut radius, 0.1..=25.5).step_by(0.1).text("半径").suffix(" px")).changed() {
+                f.radius = (radius * 10.).round() as u8;
+            }
+        }
+        fx::EMBOSS => {
+            ui.add(Slider::new(&mut f.angle, -180..=180).text("角度").suffix("°"));
+            ui.add(Slider::new(&mut f.radius, 1..=32).text("高度").suffix(" px"));
+        }
+        fx::BOX_BLUR | fx::DUST | fx::SURFACE | fx::MINIMUM | fx::MAXIMUM => {
+            ui.add(Slider::new(&mut f.radius, 1..=32).text("半径").suffix(" px"));
+        }
+        _ => {}
+    }
+    match f.kind {
+        fx::SMART => { ui.add(Slider::new(&mut f.threshold, 0..=100).text("减少杂色").suffix("%")); }
+        fx::USM | fx::DUST | fx::SURFACE => {
+            let low = if f.kind == fx::SURFACE { 2 } else { 0 };
+            ui.add(Slider::new(&mut f.threshold, low..=255).text("阈值"));
+        }
+        fx::MINIMUM | fx::MAXIMUM => {
+            ui.horizontal(|ui| {
+                ui.label("保留");
+                ui.selectable_value(&mut f.threshold, 0, "方形");
+                ui.selectable_value(&mut f.threshold, 1, "圆形");
+            });
+        }
+        _ => {}
+    }
+    *f != before
 }

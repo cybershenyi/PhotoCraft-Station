@@ -512,6 +512,45 @@ pub(crate) fn listed_in_dialog(def: &CommandDef) -> bool {
     !(ENGINE_CONVERTS.contains(&def.command.id.as_str()) && def.paths.is_empty())
 }
 
+/// Keep the original label searchable for users coming from English presets.
+fn localize_shortcut(row: &mut CommandDef, lang: crate::i18n::Lang) {
+    let id = row.command.id.as_str();
+    if id.starts_with(photocraft_engine::prefs::PLAY_SHORTCUT_PREFIX) {
+        return;
+    }
+    let aliases: &[&str] = match id {
+        "tools.decreaseBrushSize" => &["笔刷大小", "画笔大小", "减小笔刷大小", "缩小笔刷", "笔刷尺寸", "画笔尺寸", "笔刷直径", "画笔直径", "Brush Size", "["],
+        "tools.increaseBrushSize" => &["笔刷大小", "画笔大小", "增大笔刷大小", "放大笔刷", "笔刷尺寸", "画笔尺寸", "笔刷直径", "画笔直径", "Brush Size", "]"],
+        "tools.decreaseBrushHardness" => &["减小笔刷硬度", "画笔硬度", "Brush Hardness", "Shift+["],
+        "tools.increaseBrushHardness" => &["增大笔刷硬度", "画笔硬度", "Brush Hardness", "Shift+]"],
+        "tools.swapColors" => &[
+            "交换", "交换颜色", "交换前景色和背景色", "前景色", "背景色", "切换颜色",
+            "交換顏色", "Swap Colors", "Switch Foreground and Background Colors",
+        ],
+        _ => &[],
+    };
+    row.aliases.extend(aliases.iter().map(|&s| s.to_owned()));
+    let label = row.label.as_str();
+    let translated = match (lang.code(), id) {
+        ("zh-hans", "tools.swapColors") => "交换颜色（前景色和背景色）".into(),
+        ("zh-hant", "tools.swapColors") => "交換顏色（前景色和背景色）".into(),
+        ("zh-hans", "tools.defaultColors") => "恢复默认前景色和背景色".into(),
+        ("zh-hans", _) if id.starts_with("tools.nextInGroup.") => {
+            let tool = label.strip_prefix("Next ").unwrap_or(label);
+            let (base, suffix) = tool.split_at(tool.rfind(" (").unwrap_or(tool.len()));
+            format!("切换同组工具（{}）{suffix}", crate::i18n::tr(lang, base))
+        }
+        ("zh-hans", _) => match label.strip_suffix(" (cycles)") {
+            Some(base) => format!("{}（循环切换）", crate::i18n::tr(lang, base)),
+            None => crate::i18n::tr(lang, label).to_owned(),
+        },
+        _ => return,
+    };
+    if translated != label {
+        row.aliases.push(std::mem::replace(&mut row.label, translated));
+    }
+}
+
 fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Keymap {
     let platform = windows::os_of(app.ctx());
     // The runtime catalog's held rows while they are current; built here before the first frame holds them.
@@ -535,31 +574,8 @@ fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Key
     rows.retain(|row| !row.command.id.starts_with("file.openRecent."));
     // A run started with Use Legacy Undo Shortcuts lists the undo keys it uses as their defaults (#14319).
     crate::shortcut_dispatch::legacy_undo_defaults(&mut rows, app.session.prefs().legacy_undo_keys);
-    // Search both the tool's short name and its full description even when
-    // the user is running in English or editing an imported shortcut set.
-    let lang = crate::i18n::Lang::from_pref(&app.session.prefs().interface.language);
     for row in &mut rows {
-        if row.command.id == "tools.swapColors" {
-            row.aliases.push(row.label.clone());
-            row.aliases.extend([
-                "交换", "交换颜色", "交换前景色和背景色", "前景色", "背景色", "切换颜色",
-                "交換顏色", "Swap Colors", "Switch Foreground and Background Colors",
-            ].map(String::from));
-            match lang.code() {
-                "zh-hans" => row.label = "交换颜色（前景色和背景色）".into(),
-                "zh-hant" => row.label = "交換顏色（前景色和背景色）".into(),
-                _ => {}
-            }
-        } else if lang.code() == "zh-hans" {
-            let label = row.label.as_str();
-            row.label = if row.command.id == "tools.defaultColors" {
-                "恢复默认前景色和背景色".into()
-            } else if let Some(base) = label.strip_suffix(" (cycles)") {
-                format!("{}（循环切换）", crate::i18n::tr(lang, base))
-            } else {
-                crate::i18n::tr(lang, label).to_owned()
-            };
-        }
+        localize_shortcut(row, language);
     }
     Keymap::new(rows, Scopes::new(), platform).with_reserved(reserved::system(platform)).with_overrides(keymap_defs::prefs_overrides(app.session.prefs()))
 }
@@ -2076,12 +2092,20 @@ fn station_language_swap_search_and_rebind() {
         h.run_steps(4);
         let command = CommandRef::new("tools.swapColors");
         let draft = &h.state().prefs_rt.shortcuts.as_ref().unwrap().keymap;
+        for (id, bracket) in [("tools.decreaseBrushSize", "["), ("tools.increaseBrushSize", "]")] {
+            let row = draft.catalog().iter().find(|row| row.command.id == id).unwrap();
+            assert_eq!(category_of(row), TOOL_AREA);
+            for query in ["笔刷大小", "画笔大小", "Brush Size", bracket] {
+                assert!(row.aliases.iter().any(|alias| alias == query), "{id}: {query}");
+            }
+        }
         let label = draft.catalog().iter().find(|row| row.command.id == command.id).unwrap().label.clone();
         assert!(draft.bindings(&command).iter().any(|b| b.trigger.to_string().eq_ignore_ascii_case("X")));
         for query in ["交换", "交换颜色", "前景色", "背景色", "Swap Colors"] {
             let session = h.state_mut().prefs_rt.shortcuts.as_mut().unwrap();
             crate::testing::run_ui(&ctx, Default::default(), |ui| {
-                dialog(&mut session.keymap, &mut session.profiles, &builtins(), &options())
+                let opts = options(false, &session.keymap);
+                dialog(&mut session.keymap, &mut session.profiles, &builtins(), &opts)
                     .set_json_field(ui, &mut session.state, "search", &json!(query)).unwrap();
             });
             h.run_steps(5);

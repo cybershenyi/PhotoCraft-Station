@@ -42,7 +42,7 @@ pub fn filter_receipt_drop(input: &mut egui::RawInput) {
 
 /// Keep ordinary tool windows above their own editor without using a global floating level.
 pub fn order_station_tools(input: &egui::RawInput) {
-    use objc2_app_kit::NSWindowOrderingMode;
+
     if input.viewports.len() < 2 {return;}
     let Some(mtm) = MainThreadMarker::new() else {return};
     let app = NSApplication::sharedApplication(mtm);
@@ -51,26 +51,22 @@ pub fn order_station_tools(input: &egui::RawInput) {
     let Some(title) = input.viewports.get(&egui::ViewportId::ROOT).and_then(|v|v.title.as_deref()) else {return};
     if title.is_empty() || main.title().to_string() != title {return;}
     let windows = app.orderedWindows();
-    let mut behind = false;
+
     for window in windows.iter() {
-        if window.windowNumber() == main.windowNumber() {behind = true;continue;}
+        if window.windowNumber() == main.windowNumber() {continue;}
         if !window.isVisible() || window.isMiniaturized() {continue;}
         let name = window.title().to_string();
-        if input.viewports.get(&egui::ViewportId::from_hash_of("station-words"))
-            .and_then(|v| v.title.as_deref()) == Some(name.as_str()) {
-            // Keep the utility above the document throughout a drag. Reordering on
-            // every change of key window briefly hides it behind the editor.
-            let level = main.level() + 1;
-            if window.level() != level {
-                window.setHidesOnDeactivate(true);
-                window.setLevel(level);
-            }
-            continue;
-        }
-        if behind && input.viewports.iter().any(|(id,v)| v.title.as_deref()==Some(name.as_str()) &&
-            (["station-creator","station-dealer"].iter().any(|key| *id==egui::ViewportId::from_hash_of(*key))
-             || *id==egui::ViewportId::from_hash_of(("pc-studio-preview",name.as_str())))) {
-            window.orderWindow_relativeTo(NSWindowOrderingMode::Above,main.windowNumber());
+        // Set one stable level for all tool panels. Repeatedly raising each
+        // panel relative to the editor can reorder overlapping siblings.
+        let tool = input.viewports.iter().any(|(id, v)| {
+            v.title.as_deref() == Some(name.as_str())
+                && (["station-words", "station-creator", "station-dealer"].iter()
+                    .any(|key| *id == egui::ViewportId::from_hash_of(*key))
+                    || *id == egui::ViewportId::from_hash_of(("pc-studio-preview", name.as_str())))
+        });
+        if tool && window.level() != main.level() + 1 {
+            window.setHidesOnDeactivate(true);
+            window.setLevel(main.level() + 1);
         }
     }
 }

@@ -1,5 +1,4 @@
-//! #28304: in the n-up and Tile layouts each pane shows its whole status bar, and no other one lies under the window
-//! (real app).
+//! Station shares a shell footer across panes. Other hosts draw one per pane.
 
 use egui::accesskit::Role;
 use egui::{Rect, vec2};
@@ -30,7 +29,7 @@ fn bars(h: &H) -> Vec<(Rect, Rect)> {
 }
 
 #[test]
-fn every_pane_shows_its_whole_status_bar_and_the_window_no_other() {
+fn split_views_use_the_host_status_layout() {
     let mut h: H = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
@@ -42,6 +41,17 @@ fn every_pane_shows_its_whole_status_bar_and_the_window_no_other() {
     h.run_steps(8);
     let single = bars(&h);
     let &[(single_bar, single_field)] = single.as_slice() else { panic!("one status bar for one tab bar: {single:?}") };
+
+    if cfg!(any(target_os = "macos", windows)) {
+        for id in ["window.arrange.twoUpVertical", "window.arrange.sixUp"] {
+            arrange(&mut h, id);
+            let shown = bars(&h);
+            assert_eq!(shown.len(), 1, "{id}");
+            assert!((shown[0].0.bottom() - single_bar.bottom()).abs() < 1.0);
+            assert_eq!(super::pane_bar_heights(h.state()).1, 0.0);
+        }
+        return;
+    }
 
     let id = "window.arrange.sixUp";
     arrange(&mut h, id);

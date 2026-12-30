@@ -127,7 +127,7 @@ fn compact_type_edit_menu_pastes_source_or_destination_style() {
         true
     }));
     app.services.clipboard_get_html = Some(Box::new(move || Some(html.borrow().clone())));
-    app.services.clipboard_get_text = Some(Box::new(|| Some("H".into())));
+    app.services.clipboard_get_text = Some(Box::new(|| Ok(Some("H".into()))));
     app.run("type.edit", json!({"layer":layer,"runs":[{"start":0,"end":1,"font":"Example","size":36,"color":"#ff3300"}]})).unwrap();
     let styles = |app: &PhotocraftApp| crate::type_tool::target_text(app).unwrap().char_runs();
     let original = styles(&app);

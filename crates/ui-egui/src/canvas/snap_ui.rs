@@ -669,12 +669,36 @@ fn targets_with_options(
     targets
 }
 
+// A guide near the short axis can move a linked corner many times the
+// snap distance along its diagonal. Leave those drags to the scale solver.
+fn thin_linked_corner(
+    rules: &craft::behavior::geometry::quad::BoxRules,
+    state: &craft::behavior::geometry::quad::BoxState,
+    part: craft::behavior::geometry::quad::BoxPart,
+    mods: craft::keymap::Mods,
+) -> bool {
+    let craft::behavior::geometry::quad::BoxPart::Corner(i) = part else { return false };
+    let Some(anchor) = rules.proportional_corner_anchor(state, part, mods) else { return false };
+    let diagonal = state.quad[usize::from(i % 4)] - anchor;
+    let (x, y) = (diagonal.x.abs(), diagonal.y.abs());
+    x.max(y) > 3.0 * x.min(y)
+}
+
 /// The canvas `Snap` of document `idx`: View › Snap To over its targets, without the layers a drag moves, on the
 /// pixel grid where `pixel_grid` says.
 pub(crate) fn snap(app: &PhotocraftApp, idx: usize) -> Snap {
     let active = app.session.active_index() == Some(idx);
     let doc = app.session.documents().get(idx).map(|st| st.doc.id);
-    Snap::new(canvas_targets(app, idx, None), options(app, doc)).whole_pixels(active && pixel_grid(app))
+    let mut opts = options(app, doc);
+    if active && opts.on
+        && let Some(t) = &app.ui.transform
+        && let Some((part, _)) = t.drag
+        && thin_linked_corner(&t.session.box_rules(&crate::transform_tool::settings(app)), t.session.state(), part,
+            craft::ui::runtime::pointer::mods(app.ctx()))
+    {
+        opts.on = false;
+    }
+    Snap::new(canvas_targets(app, idx, None), opts).whole_pixels(active && pixel_grid(app))
 }
 
 /// The targets [`snap`] gives the canvas for document `idx`, the same cached `Arc`, also without `moving`: a Path

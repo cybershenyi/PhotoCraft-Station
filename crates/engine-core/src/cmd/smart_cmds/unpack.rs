@@ -467,6 +467,38 @@ pub(super) fn attach_filters(out:&mut Layer,items:&[photocraft_doc::SmartFilter]
         let unsupported=||other(format!("暂时无法无损转换 {} 的参数，已保留原图层",f.command));
         if f.blend!=BlendMode::Normal{return Err(unsupported());}
         let p=|key:&str,default:f64|f.params[key].as_f64().unwrap_or(default);
+        if let Some(i) = fx::COMMANDS.iter().position(|&cmd| cmd == f.command).filter(|&i| i >= usize::from(fx::RIPPLE)) {
+            let mut live = fx::Filter::new(i as u8);
+            let integer = |v: f64, lo: i16, hi: i16| {
+                if v.fract() == 0. && v >= f64::from(lo) && v <= f64::from(hi) { Ok(v as i16) } else { Err(unsupported()) }
+            };
+            match live.kind {
+                fx::RIPPLE => live.radius = match f.params["size"].as_str().unwrap_or("medium") {
+                    "small" => 1, "medium" => 2, "large" => 3, _ => return Err(unsupported())
+                },
+                fx::USM | fx::SMART | fx::HIGH_PASS => live.radius = integer(10. * p("radius", f64::from(live.radius)/10.), 1, 255)? as u8,
+                fx::EMBOSS => {
+                    live.angle = integer(p("angle", 135.), -180, 180)?;
+                    live.radius = integer(p("height", 3.), 1, 32)? as u8;
+                }
+                fx::BOX_BLUR | fx::SURFACE | fx::DUST | fx::MINIMUM | fx::MAXIMUM =>
+                    live.radius = integer(p("radius", f64::from(live.radius)), 1, 32)? as u8,
+                _ => {}
+            }
+            live.amount = integer(p("amount", f64::from(live.amount)), -999, 999)?;
+            live.threshold = match live.kind {
+                fx::MINIMUM | fx::MAXIMUM => match f.params["preserve"].as_str().unwrap_or("squareness") {
+                    "squareness" => 0, "roundness" => 1, _ => return Err(unsupported()),
+                },
+                fx::SMART => integer(p("reduceNoise", 10.), 0, 100)? as u8,
+                _ => integer(p("threshold", f64::from(live.threshold)), 0, 255)? as u8,
+            };
+            live.mix = (f.opacity*100.).round() as u8;
+            live.enabled = on && f.visible;
+            if !live.valid() { return Err(unsupported()); }
+            stack.push(live);
+            continue;
+        }
         let (kind,r,a)=match f.command.as_str(){
             "filter.noise.median"=>(fx::MEDIAN,p("radius",1.),0.),
             "filter.blur.gaussianBlur"=>(0,p("radius",1.),0.),
@@ -476,7 +508,7 @@ pub(super) fn attach_filters(out:&mut Layer,items:&[photocraft_doc::SmartFilter]
             _=>return Err(unsupported())
         };
         if !(1.0..=32.0).contains(&r)||r.fract()!=0.||a.abs()>180.||a.fract()!=0.{return Err(unsupported());}
-        stack.push(fx::Filter{kind,radius:r as u8,angle:a as i16,mix:(f.opacity*100.).round() as u8,enabled:on&&f.visible});
+        stack.push(fx::Filter{kind,radius:r as u8,angle:a as i16,amount:0,threshold:0,mix:(f.opacity*100.).round() as u8,enabled:on&&f.visible});
     }
     stack.extend_from_slice(outer);
     if !fx::write(out,&stack){return Err(other("滤镜数量或总半径超出限制，已保留原图层"));}

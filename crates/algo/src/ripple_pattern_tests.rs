@@ -1,4 +1,4 @@
-//! #31797: Ripple shifts the pixels in the measured pattern.
+//! #31797: Ripple uses the Patchy Station document-space pattern.
 
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
@@ -9,19 +9,15 @@ use crate::{FilterParams, RippleSize, apply_tiled};
 const CANVAS: Rect = Rect { x0: 0, y0: 0, x1: 256, y1: 256 };
 const SIZES: [RippleSize; 3] = [RippleSize::Small, RippleSize::Medium, RippleSize::Large];
 
-/// The measured shifts at Amount 100 for Small, Medium and Large.
+/// Reference displacements from Patchy Station render_ripple at 100%.
 type Row = ((i32, i32), [(f32, f32); 3]);
-const MEASURED: [Row; 10] = [
-    ((32, 32), [(-0.42, -0.3), (0.2, 0.34), (0.84, -0.92)]),
-    ((64, 64), [(-0.26, -0.19), (-0.36, -0.6), (-1.16, 0.64)]),
-    ((100, 100), [(-0.85, -1.4), (-0.47, -1.06), (3.31, 1.42)]),
-    ((128, 128), [(-0.16, 0.36), (0.8, 0.13), (0.05, 0.59)]),
-    ((128, 64), [(0.19, 0.89), (-0.05, -0.4), (4.18, 3.72)]),
-    ((64, 128), [(1.01, 0.81), (-0.37, 1.39), (-3.04, 1.11)]),
-    ((200, 40), [(0.89, -0.11), (0.74, 0.54), (-0.87, -0.07)]),
-    ((40, 200), [(0.23, 0.67), (0.2, -0.38), (-2.65, -4.61)]),
-    ((180, 180), [(-0.51, -0.23), (-0.45, 1.53), (-2.8, 0.54)]),
-    ((17, 151), [(0.83, 0.27), (-0.73, -0.87), (-0.49, 1.26)]),
+const MEASURED: [Row; 6] = [
+    ((32, 32), [(-0.638053, -0.464542), (-1.677379, 1.436305), (-3.334792, 3.801058)]),
+    ((64, 64), [(0.126804, -1.203542), (-1.103777, -0.683986), (4.876134, 1.091644)]),
+    ((100, 100), [(-0.349233, 0.290355), (-0.982667, 0.225631), (-0.716367, -2.609860)]),
+    ((128, 128), [(-0.171893, 0.413229), (1.497939, 1.199034), (3.316075, 1.044869)]),
+    ((150, 150), [(-0.140416, -0.081255), (-1.562565, -0.797476), (-2.967507, -1.066763)]),
+    ((178, 178), [(0.057097, 0.342170), (0.721729, -1.225922), (4.737914, 4.134703)]),
 ];
 
 /// The pixel at each place of the canvas after Ripple within `bounds`, on a layer that stores where each pixel was.
@@ -46,21 +42,21 @@ fn the_shifts_match_the_measured_ones_and_grow_with_the_amount() {
             let out = rippled(CANVAS, amount, size);
             for ((x, y), shifts) in MEASURED {
                 let ((dx, dy), (want_x, want_y)) = (shift(&out, x, y), shifts[i]);
-                // The table is rounded to 0.01 px, which counts ten times at Amount 999.
-                let close = |got: f32, want: f32| (got - k * want).abs() <= 0.03 * k.abs().max(1.0);
-                assert!(close(dx, want_x) && close(dy, want_y), "{size:?}, amount {amount}, ({x}, {y}): {dx} {dy}, not {k} * {want_x} {want_y}");
+                // Allow f32 pixel-centre interpolation error.
+                let close = |pos: i32, got: f32, want: f32| (pos as f32 + got - (pos as f32 + k * want).clamp(0., 255.)).abs() <= 0.001 * k.abs().max(1.0);
+                assert!(close(x, dx, want_x) && close(y, dy, want_y), "{size:?}, amount {amount}, ({x}, {y}): {dx} {dy}, not {k} * {want_x} {want_y}");
             }
         }
     }
 }
 
 #[test]
-fn the_pattern_starts_at_the_corner_of_the_bounds() {
+fn selection_uses_the_same_document_space_pattern() {
     let bounds = Rect::new(40, 30, 200, 180);
     for size in SIZES {
         let (whole, part) = (rippled(CANVAS, 100.0, size), rippled(bounds, 100.0, size));
         for (x, y) in [(20, 25), (64, 64), (99, 40), (120, 120)] {
-            let ((a, b), (c, d)) = (shift(&whole, x, y), shift(&part, x + 40, y + 30));
+            let ((a, b), (c, d)) = (shift(&whole, x + 40, y + 30), shift(&part, x + 40, y + 30));
             assert!((a - c).abs() < 0.01 && (b - d).abs() < 0.01, "{size:?}, ({x}, {y}): {a} {b} and {c} {d}");
         }
     }
@@ -75,7 +71,7 @@ fn a_place_outside_the_bounds_takes_the_edge_pixel() {
         let out = rippled(bounds, amount, RippleSize::Large);
         let mut past = 0;
         for (x, y) in (30..180).flat_map(|y| (40..200).map(move |x| (x, y))) {
-            let (dx, dy) = shift(&free, (x - 40) % 99 + 99, (y - 30) % 99 + 99);
+            let (dx, dy) = shift(&free, x, y);
             let from = (x as f32 + dx * amount / 100.0, y as f32 + dy * amount / 100.0);
             let edge = (from.0.clamp(40.0, 199.0), from.1.clamp(30.0, 179.0));
             let (dx, dy) = shift(&out, x, y);
@@ -87,7 +83,7 @@ fn a_place_outside_the_bounds_takes_the_edge_pixel() {
     }
 }
 
-/// #31797: a red square on a transparent layer spreads as far as measured at Amount 999, Large.
+/// #31797: a red square on a transparent layer spreads as far as the Patchy reference at Amount 999, Large.
 #[test]
 fn the_transparency_moves_with_the_colour() {
     let mut surface = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
@@ -97,7 +93,7 @@ fn the_transparency_moves_with_the_colour() {
     assert!(visible.iter().all(|&(x, y)| out.pixel(x, y)[0] > 0.99), "the colour goes with the opacity");
     let (columns, rows) = (visible.iter().map(|p| p.0), visible.iter().map(|p| p.1));
     let seen = [columns.clone().min(), rows.clone().min(), columns.max(), rows.max()].map(|v| v.expect("something is visible"));
-    for (got, want) in seen.into_iter().zip([22, 65, 162, 204]) {
-        assert!((got - want).abs() <= 2, "{seen:?}, not 22, 65, 162, 204");
+    for (got, want) in seen.into_iter().zip([12, 72, 143, 196]) {
+        assert!((got - want).abs() <= 2, "{seen:?}, not 12, 72, 143, 196");
     }
 }

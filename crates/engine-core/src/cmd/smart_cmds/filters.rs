@@ -490,7 +490,6 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
     let src = smart(doc, from)?;
     let native=smart(doc,to).is_ok();
     let enabled=src.filters_enabled;
-    let masked=src.filter_mask.is_some();
     if doc.effective_locks(to).all || (!copy && doc.effective_locks(from).all) {
         return Err(other("请选择未锁定的图层"));
     }
@@ -522,14 +521,15 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
         label,
         move |doc, _, ctx| {
             if native {
-            let dst = smart_mut(doc, to)?;
-            dst.smart_filters.extend(filters);
-            if dst.filter_mask.is_none() {
-                dst.filter_mask = mask;
-            }
-            refresh_or_fail_in(doc, to, ctx)?;
-            } else{
-                super::unpack::attach_filters(doc.layer_mut(to).ok_or(EngineError::NoLayer(to))?,&filters,enabled,masked,&[])?;
+                let dst = smart_mut(doc, to)?;
+                dst.smart_filters.extend(filters);
+                if dst.filter_mask.is_none() {
+                    dst.filter_mask = mask;
+                }
+            } else {
+                // A single row carries no shared mask. A whole stack must keep its mask or fail atomically.
+                let dst = doc.layer_mut(to).ok_or(EngineError::NoLayer(to))?;
+                super::unpack::attach_filters(dst, &filters, enabled, mask.is_some(), &[])?;
             }
             if !copy {
                 let src = smart_mut(doc, from)?;
@@ -549,7 +549,8 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
             crate::layer_multi_cmds::validate_mockup_dependencies(doc, to)?;
             let changed = if copy { vec![to] } else { vec![from, to] };
             let mockups = crate::layer_multi_cmds::affected_mockups(doc, &changed, false);
-            for &id in changed.iter().filter(|id| !mockups.contains(id)).chain(mockups.iter()) {
+            // A live filter is composed directly on a regular layer. Only smart objects have a cache to rebuild.
+            for &id in changed.iter().filter(|&&id| (id != to || native) && !mockups.contains(&id)).chain(mockups.iter()) {
                 refresh_or_fail_in(doc, id, ctx)?;
             }
             Ok(())

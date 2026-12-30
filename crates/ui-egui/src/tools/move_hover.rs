@@ -167,7 +167,7 @@ pub(crate) fn target(app: &mut PhotocraftApp, at: Option<[f64; 2]>, command: boo
     };
     let group = app.ui.tool_options.move_target == "group";
     let st = app.session.active()?;
-    let (doc, revision, active) = (st.doc.id, st.revision, st.active_layer);
+    let (doc, revision) = (st.doc.id, st.revision);
     let (target_layer, bounds) = match app.move_hover.as_ref().filter(|h| h.doc == doc && h.revision == revision && h.at == at && h.group == group) {
         Some(h) => (h.target_layer, h.bounds),
         None => {
@@ -198,7 +198,7 @@ pub(crate) fn target(app: &mut PhotocraftApp, at: Option<[f64; 2]>, command: boo
     };
     // The active layer is never outlined (#18433). Checked after the cache: picking another layer
     // doesn't change the document revision.
-    if target_layer.is_some() && target_layer == active {
+    if target_layer.is_some_and(|id| st.is_layer_selected(id)) {
         app.canvas_hover_layer = None;
         return None;
     }
@@ -249,6 +249,10 @@ pub(crate) fn active_outline(app: &mut PhotocraftApp, at: Option<[f64; 2]>, comm
         && app.ui.transform.is_none()
         && let Some(st) = app.session.active()
     {
+        app.canvas_hover_layer = None;
+        if st.is_layer_selected(id) {
+            return None;
+        }
         return outline(&st.doc, id);
     }
     target(app, at, command, pressed)
@@ -373,6 +377,8 @@ mod tests {
         app.ui.tool = Tool::Move;
         assert_eq!(active_outline(&mut app, None, false, false), None);
         app.hover_layer = Some(target_layer);
+        assert_eq!(active_outline(&mut app, None, false, false), None);
+        app.session.execute("layer.new.layer", json!({})).unwrap();
         assert_eq!(active_outline(&mut app, None, false, false), Some(a));
 
         for tool in [Tool::Brush, Tool::Dodge, Tool::Eraser] {
