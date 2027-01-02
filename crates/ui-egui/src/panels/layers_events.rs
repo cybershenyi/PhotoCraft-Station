@@ -193,6 +193,11 @@ fn toggle_actions(doc: &photocraft_doc::Document, toggle: LayerToggle<LayerId>, 
 
 const LOAD_BLANK_VIDEO_SELECTION: &str = "ui.loadBlankVideoSelection";
 
+fn group_selection(id: LayerId, mods: Mods) -> Value {
+    let operation = craft::behavior::geometry::SelectionOperation::from_mods(mods).name();
+    json!({"channel": "transparency", "layer": id.0, "groupAlpha": true, "operation": operation})
+}
+
 /// The commands a click on a layer's thumbnail makes.
 fn thumb_click_actions(st: &photocraft_engine::DocState, id: LayerId, part: LayerPart, mods: Mods, actions: &mut Vec<Action>) {
     let doc = &st.doc;
@@ -211,9 +216,7 @@ fn thumb_click_actions(st: &photocraft_engine::DocState, id: LayerId, part: Laye
         let params = match part {
             LayerPart::LayerMask | LayerPart::VectorMask => mask_kind(part).map(|k| crate::mask_thumbs_ui::load_params(l, k, mods)),
             LayerPart::FrameShape if l.frame.is_some() => Some(crate::mask_thumbs_ui::load_params(l, MaskKind::Vector, mods)),
-            LayerPart::Pixels if l.is_group() => Some(
-                json!({"channel":"transparency","layer":id.0,"groupAlpha":true,"operation":craft::behavior::geometry::SelectionOperation::from_mods(mods).name()}),
-            ),
+            LayerPart::Pixels if l.is_group() => Some(group_selection(id, mods)),
             LayerPart::Pixels | LayerPart::FrameShape if !doc.is_background(id) && !l.is_group() => {
                 Some(json!({"channel": "transparency", "layer": id.0, "operation": craft::behavior::geometry::SelectionOperation::from_mods(mods).name()}))
             }
@@ -269,6 +272,15 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
     let filter_index = |id: &LayerId, row: usize| layers_tree::filter_index(&doc, id, row);
     match event {
         LayersEvent::Select(select) => {
+            // The folder tile loads coverage even when the row is already selected.
+            if select.click && select.mods == Mods::default() && select.part == Some(LayerPart::Pixels)
+                && let SelectionChange::Set(ids) = &select.change
+                && let [id] = ids.as_slice()
+                && layer(id).is_some_and(|l| l.is_group() && l.artboard().is_none() && l.frame.is_none())
+            {
+                actions.push(("select.loadSelection".into(), group_selection(*id, select.mods)));
+                return;
+            }
             // Before the select, so a click on a mask thumbnail targets its mask from the composite.
             target_composite_on_click(st, &select, actions);
             match &select.row {

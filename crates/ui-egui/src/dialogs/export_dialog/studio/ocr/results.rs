@@ -183,9 +183,8 @@ impl Ocr {
         }
     }
 
-    pub(super) fn results(&mut self, ui: &mut Ui, current: bool) -> (bool, bool) {
+    pub(super) fn results(&mut self, ui: &mut Ui, current: bool) -> bool {
         let mut write = false;
-        let mut done = false;
         ui.horizontal(|ui| {
             ui.set_height(28.);
             ui.strong("识别结果");
@@ -205,7 +204,7 @@ impl Ocr {
             });
         });
         let editing = self.editing;
-        let reserve = if editing.is_some() { 158. } else { 54. };
+        let reserve = if editing.is_some() { 202. } else { 98. };
         let height = (ui.ctx().content_rect().bottom() - ui.cursor().top() - reserve - 16.).max(48.);
         egui::ScrollArea::vertical().id_salt("words-lines").auto_shrink([false, false]).max_height(height).show(ui, |ui| {
             if !self.import_notice.is_empty() {
@@ -261,12 +260,10 @@ impl Ocr {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let ready =
                     current && self.can_write() && self.pending.is_none() && self.batch.iter().all(|(&i, s)| Some(i) == self.editing || !s.trim().is_empty());
-                let mut button = Button::new(RichText::new("写入图层").strong().color(Color32::WHITE)).min_size(vec2(99., 32.)).corner_radius(6.);
-                button = button.fill(if ready { Color32::from_rgb(5, 108, 218) } else { Color32::GRAY });
+                let button = Button::new(RichText::new("写入图层").strong()).min_size(vec2(99., 32.)).corner_radius(6.);
                 write = super::editor_click(ui.add_enabled(ready, button));
-                done = ui.add_sized([58., 32.], Button::new("完成").corner_radius(6.)).clicked();
             });
         });
-        (write, done)
+        write
     }
 }

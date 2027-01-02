@@ -32,24 +32,24 @@ fn a_targeted_filter_mask_is_named_with_the_documents_depth() {
     for depth in [8, 16] {
         let (mut app, id) = app(depth);
         app.ui.filter_mask_target = Some(id);
-        assert_eq!(title(&app), format!("oracle @ 100% (SO, Filter Mask/{depth})"));
+        assert_eq!(title(&app), format!("oracle @ 100% (Filter Mask/{depth})"));
         app.ui.filter_mask_target = None;
-        assert_eq!(title(&app), format!("oracle @ 100% (SO, RGB/{depth})"), "the smart object again");
+        assert_eq!(title(&app), format!("oracle @ 100% (RGB/{depth})"), "the composite again");
     }
 }
 
 #[test]
-fn a_32_bit_document_keeps_the_layers_title_over_a_targeted_filter_mask() {
+fn a_32_bit_document_keeps_the_composite_title_over_a_targeted_filter_mask() {
     let (mut app, id) = app(32);
     app.ui.filter_mask_target = Some(id);
     assert!(app.filter_mask_targeted());
-    assert_eq!(title(&app), "oracle @ 100% (SO, RGB/32)");
+    assert_eq!(title(&app), "oracle @ 100% (RGB/32)");
     app.run("layer.new.layer", json!({"name": "Top"})).unwrap();
     app.run("layer.select", json!({"layer": id, "mode": "add"})).unwrap();
     app.ui.filter_mask_target = Some(id);
     assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
     assert!(app.filter_mask_targeted());
-    assert_eq!(title(&app), "oracle @ 100% (SO, RGB/32)", "two layers keep today's title with the filter mask targeted");
+    assert_eq!(title(&app), "oracle @ 100% (RGB/32)", "two layers keep today's title with the filter mask targeted");
 }
 
 #[test]
@@ -71,14 +71,14 @@ fn a_pending_crop_keeps_its_title_over_a_targeted_filter_mask() {
 }
 
 #[test]
-fn several_selected_layers_name_none_unless_a_mask_or_channel_is_the_target() {
+fn several_selected_layers_keep_only_the_channel_name() {
     let (mut app, id) = app(8);
     app.run("layer.new.layer", json!({"name": "Top"})).unwrap();
     app.run("layer.select", json!({"layer": id, "mode": "add"})).unwrap();
     assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
     assert_eq!(title(&app), "oracle @ 100% (RGB/8)");
     app.run("channel.target", json!({"channel": "red"})).unwrap();
-    assert!(title(&app).ends_with(", Red/8)"), "{}", title(&app));
+    assert!(title(&app).ends_with("(Red/8)"), "{}", title(&app));
     app.run("channel.target", json!({"channel": "composite"})).unwrap();
     let background = app.session.active().unwrap().doc.layers[0].id.0;
     app.run("layer.select", json!({"layer": background, "mode": "add"})).unwrap();

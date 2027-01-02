@@ -668,6 +668,8 @@ pub fn station(text:&str)->&str{
     let key=lang.code();
     if key=="zh-hans" {return text;}
     match text {
+        "完成并退出"=>if key=="zh-hant"{"完成並退出"}else{tr(lang,"Done and exit")},
+        "退出后可使用其他工具"=>if key=="zh-hant"{"退出後可使用其他工具"}else{tr(lang,"Exit to use other tools")},
         "关闭“{name}”时，是否一起关闭仍在编辑的 {count} 个智能对象文档？"=>if key=="zh-hant"{"關閉「{name}」時，是否一起關閉仍在編輯的 {count} 個智慧型物件文件？"}else{tr(lang,"Close the open Smart Object documents ({count}) along with “{name}”?")},
         "只关闭当前文档"=>if key=="zh-hant"{"只關閉目前文件"}else{tr(lang,"Close this document only")},
         "一起关闭"=>if key=="zh-hant"{"一起關閉"}else{tr(lang,"Close together")},

@@ -1,6 +1,7 @@
 //! Offline recognition of a snapshot. Never insert a result into a different revision.
 use super::*;
 mod hsb;
+mod screenshot;
 mod results;
 mod library;
 use std::{
@@ -208,6 +209,18 @@ pub(super) fn warm(app: &mut PhotocraftApp, ctx: &egui::Context, immediate: bool
         return;
     };
     let key=(st.doc.id.0,st.revision);
+    // Check the canvas before even inspecting a potentially expensive selection mask.
+    let canvas = st.doc.bounds();
+    if !immediate && !screenshot::should_preload(canvas.width(), canvas.height()) {
+        if app.delivery.ocr.target != key {
+            app.delivery.ocr = Ocr::default();
+        }
+        app.delivery.ocr.scheduled = None;
+        if app.delivery.quick_preload.as_ref().is_some_and(|job| job.target != key) {
+            app.delivery.quick_preload = None;
+        }
+        return;
+    }
     let area=pixels::bounds(&st.doc).ok();
     if app.delivery.quick_preload.as_ref().is_some_and(|j|j.target!=key || j.area!=area) {
         app.delivery.quick_preload=None;
@@ -216,7 +229,6 @@ pub(super) fn warm(app: &mut PhotocraftApp, ctx: &egui::Context, immediate: bool
     let cache=&mut app.delivery.ocr;
     if cache.target==key && cache.area==Some(area) {cache.scheduled=None;return}
     if !immediate {
-        if u64::from(area.width() as u32)*u64::from(area.height() as u32)>32_000_000 {return}
         if cache.scheduled.map(|(id,rev,_)|(id,rev))!=Some(key) {
             cache.scheduled=Some((key.0,key.1,std::time::Instant::now()));
         }
@@ -284,6 +296,8 @@ fn matches_source(app: &PhotocraftApp) -> bool {
     job.target == (st.doc.id.0, st.revision) && job.area == pixels::bounds(&st.doc).ok()
 }
 
+pub(super) mod mode;
+
 pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     ui.spacing_mut().item_spacing=egui::vec2(4.,2.);
     ui.spacing_mut().interact_size.y=20.;
@@ -333,13 +347,13 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if !current {
         ui.label("文档或选区已变化，以下为上次识别结果。重新识别后可编辑。");
     }
-    let (write,done) = if job.poll(ui) && !job.lines.is_empty() {
+    let write = if job.poll(ui) && !job.lines.is_empty() {
         job.results(ui,current)
     } else {
         if job.pending.is_none() {
             ui.weak(if job.status.is_empty() { "未识别到文字" } else { &job.status });
         }
-        (false,ui.button("完成").clicked())
+        false
     };
     if write {
         let mut scan = app.delivery.quick_edit.take().unwrap();
@@ -347,11 +361,6 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         app.delivery.quick_edit = Some(scan);
         ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
         ui.ctx().request_repaint();
-        return;
-    }
-    if done {
-        super::set_special(app, "studioWords", false);
-        ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
         return;
     }
 
@@ -1002,7 +1011,14 @@ fn editor_click(response: egui::Response) -> bool {
 }
 
 pub(crate) fn overlay(app:&mut PhotocraftApp,ui:&mut egui::Ui){
-    if !app.delivery.words_open || !app.delivery.quick_active || app.dialog_open()||app.ui.text_edit.is_some(){return}
+    if !app.delivery.words_open {
+        ui.ctx().data_mut(|d| d.remove::<f64>(egui::Id::unique("bang-rim-start")));
+        return;
+    }
+    if let Some(canvas) = app.drop_canvas_rect {
+        mode::rim(ui, canvas);
+    }
+    if !app.delivery.quick_active || app.dialog_open() || app.ui.text_edit.is_some() { return; }
     // Host input can be injected after raw_input_hook. Native wheel events
     // handled there have already been removed. Consume each remaining turn once.
     if editing(app) && ui.ctx().cumulative_pass_nr() != ui.ctx().data(|d|d.get_temp::<u64>(egui::Id::unique("quick-wheel-pass"))).unwrap_or(u64::MAX) {

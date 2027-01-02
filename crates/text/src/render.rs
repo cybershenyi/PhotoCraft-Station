@@ -199,13 +199,13 @@ fn calibrated_edge_range(layout: &TextLayout, transform: &Affine, format: PixelF
         return None;
     }
     match mode {
-        AntiAlias::None => None,
+        AntiAlias::None | AntiAlias::WindowsMono => None,
         AntiAlias::Sharp => Some((0.04, 0.88)),
         AntiAlias::Crisp => Some((0.08, 0.955)),
         AntiAlias::Strong => Some((0.0, 0.80)),
         AntiAlias::Smooth => Some((0.08, 0.90)),
         AntiAlias::WindowsLcd => Some((0.09, 0.84)),
-        AntiAlias::WindowsMono | AntiAlias::Windows => Some((0.07, 0.80)),
+        AntiAlias::Windows => Some((0.07, 0.80)),
     }
 }
 
@@ -340,6 +340,41 @@ fn draw(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, only: 
     let glyphs = glyphs.filter(|(i, _)| painted_bitmaps.binary_search(i).is_err()).map(|(_, g)| g);
     draw_glyphs(layout, transform, sink, only.is_none(), warp, glyphs);
 }
+// Keep the stronger pixel of a hairline split across two rows or columns.
+// Break exact ties consistently instead of doubling the stroke.
+fn mono_strokes(alpha: &[f32], side: usize) -> Vec<u8> {
+    let mut mask = vec![0; alpha.len()];
+    for y in 1..side - 1 {
+        for x in 1..side - 1 {
+            let i = y * side + x;
+            let a = alpha[i];
+            let ridge = |step: usize| {
+                let (before, after): (f32, f32) = (alpha[i - step], alpha[i + step]);
+                // A flat run of three or more pixels is along the stroke, not across it.
+                let peak = a > after || (a == after && alpha.get(i + 2 * step).is_none_or(|&next| next < a));
+                a > before && peak && a + before.max(after) >= 0.28
+            };
+            mask[i] = u8::from(a >= 0.5 || ridge(side) || ridge(1));
+        }
+    }
+    // At a junction a stronger vertical can suppress the local maximum.
+    // Bridge a single covered pixel between two horizontal runs.
+    for row in 1..side - 1 {
+        for col in 2..side - 2 {
+            let i = row * side + col;
+            if alpha[i] >= 0.14 && mask[i - 2..i] == [1, 1] && mask[i + 1..=i + 2] == [1, 1] {
+                mask[i] = 1;
+            }
+        }
+    }
+    mask
+}
+
+fn simsun_style(st: &photocraft_doc::text::CharStyle) -> bool {
+    !st.italic && st.weight == 400 && (st.font_family.eq_ignore_ascii_case("SimSun")
+        || st.font_family == "宋体" || st.postscript_name.as_deref() == Some("SimSun"))
+}
+
 fn simsun_strike(sink: &mut impl LineSink, font: &skrifa::FontRef<'_>, id: GlyphId, pen: Xform, px: f32, bold: bool, trim: bool) -> bool {
     use skrifa::bitmap::{BitmapData, BitmapFormat, BitmapStrikes};
     let [sx, b, c, sy, x, y] = pen.0;
@@ -347,16 +382,39 @@ fn simsun_strike(sink: &mut impl LineSink, font: &skrifa::FontRef<'_>, id: Glyph
     if b != 0. || c != 0. || sx <= 0. || !(5.5..48.5).contains(&ppem) || (sx / -sy - 1.).abs() > 0.04 {
         return false;
     }
-    let Some(strikes) = BitmapStrikes::with_format(font, BitmapFormat::Ebdt) else { return false };
-    let Some(g) = strikes.iter().find(|s| s.ppem() == ppem.round() as f32).and_then(|s| s.get(id)) else { return false };
-    let BitmapData::Mask(mask) = g.data else { return false };
-    if mask.bpp != 1 || g.width > 96 || g.height > 96 || g.width == 0 || g.height == 0 {
-        return false;
-    }
-    let Ok(data) = mask.decode(g.width, g.height) else { return false };
-    let left = x.round() + f64::from(g.inner_bearing_x);
-    let top = y.round() - f64::from(g.inner_bearing_y);
-    let (w, h) = (g.width as i32, g.height as i32);
+    let size = ppem.round() as usize;
+    let embedded = || {
+        let strikes = BitmapStrikes::with_format(font, BitmapFormat::Ebdt)?;
+        let g = strikes.iter().find(|s| s.ppem() == size as f32)?.get(id)?;
+        let BitmapData::Mask(mask) = g.data else { return None };
+        if mask.bpp != 1 || !(1..=96).contains(&g.width) || !(1..=96).contains(&g.height) {
+            return None;
+        }
+        let data = mask.decode(g.width, g.height).ok()?;
+        Some((data, g.width as i32, g.height as i32, g.inner_bearing_x, g.inner_bearing_y))
+    };
+    let bitmap = embedded();
+    let trim = trim && bitmap.is_some();
+    let (data, w, h, dx, dy) = if let Some(bitmap) = bitmap {
+        bitmap
+    } else {
+        // Some SimSun versions only embed 12–16 and 18 ppem. Resolve thin strokes
+        // in glyph-local pixels before compositing, so adjacent glyphs cannot interfere.
+        let Some(outline) = font.outline_glyphs().get(id) else { return false };
+        let side = size * 2;
+        let pad = size / 2;
+        let Some(mut cov) = Coverage::try_new(side, side) else { return false };
+        let xf = Xform([1., 0., 0., -1., pad as f64, (pad + size) as f64]);
+        let settings = DrawSettings::unhinted(Size::new(size as f32), LocationRef::new(&[]));
+        if outline.draw(settings, &mut Pen::new(&mut cov, xf)).is_err() {
+            return false;
+        }
+        let Some(alpha) = cov.finish() else { return false };
+        let data = mono_strokes(&alpha, side);
+        (data, side as i32, side as i32, -(pad as f32), (pad + size) as f32)
+    };
+    let left = x.round() + f64::from(dx);
+    let top = y.round() - f64::from(dy);
     let bit = |i: i32, j: i32| (0..w).contains(&i) && (0..h).contains(&j) && data[(j * w + i) as usize] != 0;
     let ink = |i, j| {
         if !bit(i, j) {
@@ -380,14 +438,14 @@ fn simsun_strike(sink: &mut impl LineSink, font: &skrifa::FontRef<'_>, id: Glyph
     true
 }
 
-fn draw_mode(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, only: Option<&Pass>, warp: Option<&Warp>, mode: AntiAlias) {
+fn draw_mode(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, only: Option<&Pass>, warp: Option<&Warp>, mode: AntiAlias, painted_bitmaps: &[usize]) {
     let [a,b,c,d,_,_] = transform.0;
     let scale = (a*d-b*c).abs().sqrt();
     let stroke = if mode == AntiAlias::Strong {
         0.125 / if scale.is_finite() && scale > 1e-6 { scale } else { 1.0 }
     } else { 0.0 };
     let glyphs: Box<dyn Iterator<Item = &PlacedGlyph>> = match only {
-        Some(p) => Box::new(p.glyphs.iter().filter_map(|&i| layout.glyphs.get(i))),
+        Some(p) => Box::new(p.glyphs.iter().filter(|i| painted_bitmaps.binary_search(i).is_err()).filter_map(|&i| layout.glyphs.get(i))),
         None => Box::new(layout.glyphs.iter()),
     };
     for g in glyphs {
@@ -420,8 +478,7 @@ fn draw_mode(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, o
             continue;
         };
         if matches!(mode, AntiAlias::None | AntiAlias::WindowsMono)
-            && bend.is_none() && !st.italic && st.weight == 400
-            && (st.font_family.eq_ignore_ascii_case("SimSun") || st.font_family == "宋体" || st.postscript_name.as_deref() == Some("SimSun"))
+            && bend.is_none() && simsun_style(st)
             && simsun_strike(sink, &font, GlyphId::new(g.id), transform.mul(&glyph), face.size_px, st.faux_bold, mode == AntiAlias::WindowsMono)
         {
             continue;
@@ -1093,8 +1150,10 @@ pub(crate) fn rasterize_passes(
         let (sw, sh) = (sub.width() as usize, sub.height() as usize);
         let xf = Xform([1.0, 0.0, 0.0, 1.0, -sub.x0 as f64, -sub.y0 as f64]).mul(&xf);
         let mut cov = Coverage::try_new(sw, sh).ok_or(rect)?;
-        if painted_bitmaps.is_empty() && matches!(antialias, AntiAlias::Strong | AntiAlias::WindowsMono) {
-            draw_mode(layout, &xf, &mut cov, Some(pass), warp, antialias);
+        let simsun_none = antialias == AntiAlias::None
+            && pass.glyphs.iter().any(|&i| simsun_style(&layout.styles[layout.glyphs[i].style as usize]));
+        if antialias == AntiAlias::WindowsMono || simsun_none || (painted_bitmaps.is_empty() && antialias == AntiAlias::Strong) {
+            draw_mode(layout, &xf, &mut cov, Some(pass), warp, antialias, &painted_bitmaps);
         } else {
             draw(layout, &xf, &mut cov, Some(pass), warp, &painted_bitmaps);
         }
@@ -1315,6 +1374,19 @@ mod tests {
     use super::{MAX_PIXELS, fits_raster_budget, fits_tile_budget, rect_from_bounds, zeroed};
     use photocraft_color::{PixelFormat, SampleType};
     use photocraft_geom::Rect;
+
+    #[test]
+    fn simsun_mono_split_hairline_stays_one_pixel_thick() {
+        let mut alpha = [0.0; 64];
+        for x in 1..7 {
+            alpha[16 + x] = 0.18;
+            alpha[24 + x] = 0.18;
+            alpha[40 + x] = 0.08;
+        }
+        let mask = super::mono_strokes(&alpha, 8);
+        assert_eq!(&mask[17..23], &[1; 6]);
+        assert_eq!(mask.iter().filter(|&&v| v != 0).count(), 6);
+    }
 
     #[test]
     fn disabled_antialiasing_produces_only_binary_coverage() {

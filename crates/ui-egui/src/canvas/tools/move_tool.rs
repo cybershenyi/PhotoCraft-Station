@@ -356,6 +356,54 @@ fn leaves_press(press: [f64; 2], to: [f64; 2], mods: Mods, zoom: f64, slop: f64)
     gesture.left_press()
 }
 
+/// Snap reach grows in document pixels when zoomed out. A pull must never
+/// move the box off the ray already chosen by the Shift gesture.
+fn snapped_move(delta: kurbo::Vec2, pull: kurbo::Vec2, shift: bool) -> kurbo::Vec2 {
+    if !shift {
+        return delta + pull;
+    }
+    if delta.x == 0.0 || delta.y == 0.0 {
+        return kurbo::Vec2::new(
+            if delta.x == 0.0 { 0.0 } else { delta.x + pull.x },
+            if delta.y == 0.0 { 0.0 } else { delta.y + pull.y },
+        );
+    }
+    // On a diagonal use the nearer nonzero snap on both axes.
+    let sign = delta.x.signum() * delta.y.signum();
+    let step = if pull.x == 0.0 || (pull.y != 0.0 && pull.y.abs() < pull.x.abs()) { sign * pull.y } else { pull.x };
+    let x = delta.x + step;
+    kurbo::Vec2::new(x, sign * x)
+}
+
+#[test]
+fn shift_snap_respects_the_gesture_direction() {
+    use kurbo::Vec2 as V;
+    let pull = V::new(3., -5.);
+    assert_eq!(snapped_move(V::new(40., 0.), pull, true), V::new(43., 0.));
+    assert_eq!(snapped_move(V::new(0., 40.), pull, true), V::new(0., 35.));
+    assert_eq!(snapped_move(V::new(40., -40.), pull, true), V::new(43., -43.));
+    assert_eq!(snapped_move(V::ZERO, pull, true), V::ZERO);
+    assert_eq!(snapped_move(V::new(40., 0.), pull, false), V::new(43., -5.));
+}
+
+#[test]
+fn horizontal_shift_drag_ignores_close_parallel_edges_at_low_zoom() {
+    use craft::behavior::geometry::SnapKind;
+    let mut targets = SnapTargets::new();
+    targets.add_rect(kurbo::Rect::new(100., 4., 200., 104.), SnapKind::LayerEdge, SnapKind::LayerCenter);
+    let mods = Mods { shift: true, ..Mods::default() };
+    for zoom in [0.125, 0.25, 0.5, 1., 4., 8.] {
+        let mut drag = MoveGesture::press(&ConstrainStyle::new(3., 3.), Point::ORIGIN, mods, Directions::Eight);
+        let pointer = Point::new(100., 1.);
+        drag.follow(pointer, mods, zoom);
+        for delta in [drag.value().delta, drag.release(pointer, mods, zoom).delta] {
+            let pull = targets.snap_rect(kurbo::Rect::new(0., 0., 100., 100.) + delta, 3. / zoom).0;
+            assert_eq!(pull.y, if zoom < 0.75 { 4. } else { 0. });
+            assert_eq!(snapped_move(delta, pull, true).y, 0.);
+        }
+    }
+}
+
 /// The offset Snap To adds to a drag of `run` by `delta` that ended in one pass, found as the host's pass finds it
 /// for a held drag (`follow`): the moving box or the type's guides onto the targets within the snap reach of `view`,
 /// with the modifiers `mods` held at the release. Zero where the drag snaps to nothing, and with Snap off or suspended.
@@ -427,7 +475,7 @@ pub(crate) fn drag_handed_over(app: &mut PhotocraftApp, press: [f64; 2], to: [f6
         }
         Kind::Layers | Kind::Pixels => {
             let whole = |v: f64| v.round().clamp(-1e7, 1e7) as i32;
-            let delta = if left_press { delta + snap_at_release(app, &run, view, delta, release_mods) } else { delta };
+            let delta = if left_press { snapped_move(delta, snap_at_release(app, &run, view, delta, release_mods), release_mods.shift) } else { delta };
             let (dx, dy) = if left_press { (whole(delta.x), whole(delta.y)) } else { (0, 0) };
             if left_press && run.kind == Kind::Layers {
                 crate::move_mods::moved(app, delta.hypot() * zoom);
@@ -943,20 +991,23 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     if !gesture.left_press() {
         return;
     }
-    let mut delta = gesture.value().delta;
+    let delta = gesture.value().delta;
     let mut type_lines = Vec::new();
-    if let Some(guides) = &run.type_guides {
+    let pull = if let Some(guides) = &run.type_guides {
         let (pull, drawn) = snap_moving_type(app, &space.view, guides, run.box_rect, delta, pointer.mods);
-        delta += pull;
         cx.add_snapped(drawn.iter().copied());
         type_lines = drawn;
+        pull
     } else if let Some(b) = run.box_rect.filter(|_| !run.unsnapped) {
         let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + delta;
-        delta += match pre_pick_snap {
+        match pre_pick_snap {
             Some(snap) => snap_after_pick(app, cx, snap, moved, b, run.kind == Kind::Pixels),
             None => cx.snap_rect(moved),
-        };
-    }
+        }
+    } else {
+        kurbo::Vec2::ZERO
+    };
+    let delta = snapped_move(delta, pull, pointer.mods.shift);
     if run.kind == Kind::Layers {
         // PLAN: assumed `move_mods::moved(app, screen_len)` (tools-w65) duplicates once past its threshold.
         crate::move_mods::moved(app, delta.hypot() * zoom);

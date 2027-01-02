@@ -220,3 +220,18 @@ fn fixed_ratio_fixed_size_a_released_shift_and_a_square_between_pixels_keep_thei
     let (rect, _) = drag(&mut marquee, (100.0, 100.0), (300.0, 150.0), NONE, SHIFT);
     assert_eq!(size(rect), (64.0, 32.0));
 }
+
+#[trial]
+fn shift_stops_both_axes_at_the_first_document_edge() {
+    for (from, to, expected) in [
+        ((950., 100.), (1150., 500.), Rect::new(950., 100., 1000., 150.)),
+        ((50., 400.), (-100., 200.), Rect::new(0., 350., 50., 400.)),
+        ((300., 750.), (500., 950.), Rect::new(300., 750., 350., 800.)),
+        ((300., 50.), (100., -150.), Rect::new(250., 0., 300., 50.)),
+    ] {
+        for held in [NONE, SHIFT] {
+            assert_eq!(drag(&mut rig(None), from, to, held, SHIFT).0, expected);
+        }
+    }
+    assert_eq!(drag(&mut rig(None), (50., 400.), (300., 700.), NONE, SHIFT_ALT).0, Rect::new(0., 350., 100., 450.));
+}

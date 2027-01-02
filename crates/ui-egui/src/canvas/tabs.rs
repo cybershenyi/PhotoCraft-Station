@@ -431,22 +431,13 @@ pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, consolid
     ]
 }
 
-/// Photoshop's tab title: "name @ 50% (Layer 1, RGB/8)" at `zoom` percent, with "(Layer 1, Layer Mask/8)" when the
-/// mask is targeted, "(Layer 1, Quick Mask/8)" in Quick Mask mode and "(Layer 1, Red/8)" or "(Layer 1, Alpha 1/8)"
-/// when a single colour or alpha channel is; "(Layer 1, Red/8...)" names the first of several targeted colour channels
-/// (#28561), "(Cyan/8...)" the first of a Multichannel document's inks when all are targeted, "(Ink/8)" a spot channel
-/// in a flat RGB document (#28473), and "(Layer 1, Filter Mask/8)" a smart filter mask in an 8- or 16-bit document
-/// (#28512; a 32-bit document keeps the layer's title). The Background layer is named only with the composite targeted
-/// in a document with other layers, "(Background, RGB/8)". No layer is named while several are selected and none of
-/// these is the target. "[scaled]" follows while Pixel Aspect Ratio Correction stretches the view (#27921). The tab's
-/// modified mark shows unsaved changes, so the text carries none.
+/// Document tabs show the file, zoom and channel without following the selected layer's name.
 pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     let scaled = if app.ui.view.display_aspect() == 1.0 { String::new() } else { format!(" {}", tl!("[scaled]")) };
     title_with(app, i, zoom, &scaled, true)
 }
 
-/// [`tab_title_at`] without "[scaled]" and without the proof's name, for a place that does not show the view: Print's
-/// label.
+/// Print retains the layer name and omits view-specific scaling and proof information.
 pub(crate) fn unscaled_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     title_with(app, i, zoom, "", false)
 }
@@ -473,14 +464,14 @@ fn proof_name(app: &PhotocraftApp, doc: photocraft_doc::DocId) -> Option<String>
     })
 }
 
-/// The title of [`tab_title_at`] with `scaled` after the mode part, before a save's progress; `proof` adds the proof's
+/// The title of [`tab_title_at`] with `scaled` after the mode part, before a save's progress; the tab adds the proof's
 /// name after the mode and depth.
-fn title_with(app: &PhotocraftApp, i: usize, zoom: f32, scaled: &str, proof: bool) -> String {
+fn title_with(app: &PhotocraftApp, i: usize, zoom: f32, scaled: &str, for_tab: bool) -> String {
     use photocraft_engine::channel_cmds::ChannelTarget;
     let zoom = super::tools::display_zoom(app, i).map_or(zoom, |zoom| zoom * 100.0);
     let Some(st) = app.session.documents().get(i) else { return String::new() };
     // Quick Mask mode targets the mask, not the layer (see `paint_target`): painting and Free
-    // Transform change the red overlay, so the tab names it after the layer, as Photoshop's does.
+    // Transform change the red overlay, so the tab identifies the mask.
     let quick_mask = st.channel_view.quick_mask_targeted(&st.doc);
     let active_layer = st.active_layer.and_then(|id| st.doc.layer(id)).filter(|l| !st.doc.is_background(l.id));
     let mask = app.session.active_index() == Some(i) && app.ui.mask_target && active_layer.is_some_and(|l| l.mask.is_some());
@@ -505,6 +496,8 @@ fn title_with(app: &PhotocraftApp, i: usize, zoom: f32, scaled: &str, proof: boo
     let several = st.selected_layers().len() > 1 && !mask && !filter_mask_target && !quick_mask && st.channel_view.target == ChannelTarget::Composite;
     let layer = if crop_preview {
         format!("{}, ", tl!("Crop Preview"))
+    } else if for_tab {
+        String::new()
     } else {
         active_layer.or(background).filter(|_| !several).map(|l| format!("{}, ", l.name)).unwrap_or_default()
     };
@@ -524,7 +517,7 @@ fn title_with(app: &PhotocraftApp, i: usize, zoom: f32, scaled: &str, proof: boo
     };
     // "RGB/8*" while the document's profile isn't the working space (#14240); the Assign Profile preview counts.
     let mark = if !quick_mask && !mask && !filter_mask && profile_mismatch(app, st) { "*" } else { "" };
-    // A save in progress: "name @ 100% (Layer 1, RGB/16) - Saving 45%", as Photoshop does (#3389).
+    // A save in progress: "name @ 100% (RGB/16) - Saving 45%", as Photoshop does (#3389).
     let saving = crate::jobs_ui::save_progress(app, st.doc.id).map(|s| format!(" - {s}")).unwrap_or_default();
     let preview = if app.session.active_index() == Some(i) && crate::filter_dialog::convert_profile_previewing(app) {
         format!("/{}", tl!("Preview"))
@@ -534,7 +527,7 @@ fn title_with(app: &PhotocraftApp, i: usize, zoom: f32, scaled: &str, proof: boo
     // The name follows the plain composite title only: a mask, a channel, Quick Mask, a pending crop and the Convert to
     // Profile preview keep their titles (not measured, #27962).
     let plain = !quick_mask && !mask && !filter_mask_target && !crop_preview && preview.is_empty() && st.channel_view.target == ChannelTarget::Composite;
-    let proof = proof.then(|| proof_name(app, st.doc.id)).flatten().filter(|_| plain).map(|name| format!("/{name}")).unwrap_or_default();
+    let proof = for_tab.then(|| proof_name(app, st.doc.id)).flatten().filter(|_| plain).map(|name| format!("/{name}")).unwrap_or_default();
     format!("{} @ {}% ({layer}{mode}{mark}{proof}{preview}){scaled}{saving}", titled_name(app, st), fmt_zoom(zoom))
 }
 

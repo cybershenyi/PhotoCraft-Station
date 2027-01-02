@@ -431,7 +431,7 @@ impl Desk {
                 }
                 let (label, url, model) = match j {
                     1 => (if crate::i18n::current().code().starts_with("zh") {"火山引擎 Agent Plan"} else {"Volcengine Agent Plan"}, ARK_PLAN, SEED_PLAN_MODELS[0]),
-                    2 => (if crate::i18n::current().code().starts_with("zh") {"阿里云百炼 Token Plan"} else {"Alibaba Cloud Token Plan"}, QWEN_PLAN, QWEN_PLAN_MODEL),
+                    2 => (if crate::i18n::current().code().starts_with("zh") {"阿里云百炼 Token Plan"} else {"Alibaba Cloud Token Plan"}, QWEN_PLAN, QWEN_DEFAULT),
                     _ => continue,
                 };
                 if ui.add(Button::new(label).selected(s.base == url).min_size(vec2(if i == j { button_width } else { 0. }, 32.))).clicked() {
@@ -565,6 +565,7 @@ impl Desk {
             self.studio_models[i].clear();
             self.studio_providers.remove(&i);
             s.alternatives.clear();
+            s.normalize_image_endpoint();
             self.key_status = None;
             self.configured.clear();
             self.key_pending=!self.key.is_empty();
@@ -702,7 +703,7 @@ impl Desk {
                 }
             });
         });
-        let enabled = self.models_rx.is_none() && s.valid() && !matches!(s.base.trim_end_matches('/'), QWEN_PLAN|BFL|HY);
+        let enabled = self.models_rx.is_none() && s.valid() && !matches!(s.base.trim_end_matches('/'), QWEN_PLAN|BFL);
         let test = ui.horizontal(|ui| {
             ui.add_enabled(enabled, Button::new(crate::i18n::station("连通性测试")))
                 .on_hover_text("检查接口，不发起付费生图")
@@ -769,6 +770,10 @@ impl Desk {
         let (tx, rx) = std::sync::mpsc::channel();
         self.models_rx = Some((i, account, rx));
         std::thread::spawn(move || {
+            if endpoint.trim_end_matches('/') == BFL {
+                let _ = tx.send(network::models(BFL, "", false));
+                return;
+            }
             let _ = tx.send(jobs::key_for(&seat, i, session).and_then(|k| network::models(&endpoint, &k, seat.protocol==5)));
         });
     }
@@ -778,7 +783,7 @@ impl Desk {
         let mut read = false;
         ui.horizontal_wrapped(|ui| {
             ui.heading("接口与模型");
-            read = ui.add_enabled(!s.plan() && s.valid() && !matches!(s.base.trim_end_matches('/'),BFL|HY) && self.models_rx.is_none(), Button::new(crate::i18n::station("读取模型列表"))).clicked();
+            read = ui.add_enabled(!s.plan() && s.valid() && self.models_rx.is_none(), Button::new(crate::i18n::station("读取模型列表"))).clicked();
             if self.models_rx.is_some() {
                 ui.spinner();
             }
@@ -786,24 +791,10 @@ impl Desk {
         if !self.testing && !self.model_feedback.is_empty() {
             ui.weak(crate::i18n::station(&self.model_feedback));
         }
-        let mut ids = Vec::new();
-        if s.base == ARK_PLAN {
-            ids.extend(SEED_PLAN_MODELS.map(String::from));
-        } else if s.base == QWEN_PLAN {
-            ids.extend([QWEN_PLAN_MODEL, "qwen-image-2.0-pro", "qwen-image-2.0"].map(String::from));
-        } else if i!=3 && i<8 && let Some(preset) = [0, 1, 2, 4].into_iter().map(Seat::preset).find(|p| p.base == s.base) {
-            ids.push(preset.model);
-            ids.extend(preset.alternatives);
-            if s.protocol == 2 {
-                ids.push(QWEN_PLAN_MODEL.into());
-            }
-        }
-        ids.extend(s.alternatives.iter().cloned());
-        ids.push(s.model.clone());
-        let mut seen = std::collections::HashSet::new();
+        let mut ids = s.model_choices(i);
         ui.add(egui::TextEdit::singleline(&mut self.model_query).vertical_align(egui::Align::Center).hint_text("搜索模型").desired_width(f32::INFINITY)).accessible_name("搜索模型");
         let filter=self.model_query.trim().to_lowercase();
-        ids.retain(|id| !id.is_empty() && seen.insert(id.clone()) && id.to_lowercase().contains(&filter));
+        ids.retain(|id| id.to_lowercase().contains(&filter));
         let mut remove=None;
         let mut replace=None;
         ui.horizontal_wrapped(|ui| {
@@ -821,24 +812,26 @@ impl Desk {
                 let custom=s.alternatives.contains(&id)||selected;
                 let hidden=suspect_key(&id);
                 ui.horizontal(|ui|{
+                    let action = 46.;
+                    let w = (ui.available_width() - 2. * (action + ui.spacing().item_spacing.x)).max(50.);
                     if self.edit_model.as_ref().is_some_and(|(old,_)|old==&id){
                         if let Some((_,draft))=&mut self.edit_model{
-                            ui.add(egui::TextEdit::singleline(draft).vertical_align(egui::Align::Center).desired_width((ui.available_width()-125.).max(60.))).accessible_name("修改模型 ID");
-                            if ui.button("确定").clicked(){
+                            ui.add(egui::TextEdit::singleline(draft).vertical_align(egui::Align::Center).desired_width(w)).accessible_name("修改模型 ID");
+                            if ui.add_sized([action,32.], Button::new("确定")).clicked(){
                                 if draft.trim().is_empty()||suspect_key(draft)||draft.trim()==self.key.trim()||draft.contains(char::is_whitespace){self.message="请输入有效模型 ID，不能使用密钥".into();}
                                 else{replace=Some((id.clone(),draft.trim().to_owned()));}
                             }
                         }
-                        if ui.button("取消").clicked(){self.edit_model=None;}
+                        if ui.add_sized([action,32.], Button::new("取消")).clicked(){self.edit_model=None;}
                         return;
                     }
                     let label=if hidden{"疑似密钥，建议删除".to_owned()}else if selected{format!("✓  {id}   ·   默认模型")}else{id.clone()};
-                    let w=(ui.available_width()-if custom{110.}else{0.}).max(50.);
+
                     let r=ui.add_sized([w,32.],Button::new(&label).selected(selected).truncate()).on_hover_text(label.clone());
                     if r.clicked()&&!hidden{s.model=id.clone();}
                     if custom{
-                        if ui.small_button("编辑").clicked(){self.edit_model=Some((id.clone(),if hidden{String::new()}else{id.clone()}));}
-                        if ui.small_button("删除").clicked(){remove=Some(id.clone());}
+                        if ui.add_sized([action,32.], Button::new("编辑")).clicked(){self.edit_model=Some((id.clone(),if hidden{String::new()}else{id.clone()}));}
+                        if ui.add_sized([action,32.], Button::new("删除")).clicked(){remove=Some(id.clone());}
                     }
                 });
             }
@@ -975,6 +968,27 @@ mod tests {
         let seats: Vec<Seat> = serde_json::from_value(json!(d.seats)).unwrap();
         assert_eq!(seats[8].account(8), d.seats[8].account(8));
         assert!(seats.iter().all(|s| !s.base.contains("openrouter")));
+    }
+
+    #[test]
+    fn station_tests_qwen_rows() {
+        use egui_kittest::kittest::Queryable;
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let mut d = demo();
+            d.index = 2;
+            d.seats[2] = Seat::preset(2);
+            let mut h = egui_kittest::Harness::builder().allow_missing_glyphs()
+                .with_size(vec2(540., 550.)).with_theme(theme)
+                .with_context_setup(crate::theme::install_fonts)
+                .build_ui_state(|ui, d: &mut Desk| d.model_settings(ui, 540.), d);
+            h.run_steps(4);
+            let a = h.get_by_label("qwen-image-2.1-turbo").rect();
+            let b = h.get_by_label("✓  qwen-image-3.5   ·   默认模型").rect();
+            assert_eq!(a.x_range(), b.x_range());
+            if let Ok(dir) = std::env::var("PCS_SCREENSHOTS") {
+                h.render().unwrap().save(format!("{dir}/qwen-{theme:?}.png")).unwrap();
+            }
+        }
     }
 
     #[test]

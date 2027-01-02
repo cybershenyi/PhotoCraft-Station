@@ -1131,7 +1131,7 @@ pub(crate) fn metrics(app: &mut PhotocraftApp, ui:&mut Ui) {
         .map(|f|if f.len()<1048576 {format!("{:.1} KB",f.len() as f64/1024.)} else {format!("{:.2} MB",f.len() as f64/1048576.)}).unwrap_or_else(||"—".into());
     ui.separator();
     let fps = m.drag.fps.map_or_else(|| "—".to_owned(), |n| n.to_string());
-    ui.label(RichText::new(format!("{} {size:<10} CPU {:<7} FPS {fps:>3}  RAM {:<8}", crate::i18n::station("文件"), m.cpu, m.ram))
+    ui.label(RichText::new(format!("{} {size:<10} CPU {:<7} FPS {fps:<3}  RAM {:<8}", crate::i18n::station("文件"), m.cpu, m.ram))
         .monospace().size(11.5)).on_hover_text(if crate::i18n::current().code()=="en" {
             "File size · Process CPU and memory · Average UI FPS during the current or last drag"
         } else { "磁盘文件大小 · 进程 CPU 和内存 · FPS 为本次或上次拖动时的平均界面帧率" });

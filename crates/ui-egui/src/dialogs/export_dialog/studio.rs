@@ -627,7 +627,10 @@ fn words_window(app: &mut PhotocraftApp, ctx: &egui::Context) {
             let actual = ui.ctx().content_rect().size();
             let result = egui::ScrollArea::vertical()
                 .scroll_source(egui::scroll_area::ScrollSource::SCROLL_BAR)
+                .max_height((ui.available_height() - ocr::mode::FOOTER).max(1.))
+                .auto_shrink([false, false])
                 .show(ui, |ui| panel(app,ui,"studioWords"));
+            if ocr::mode::footer(ui) { open = false; return; }
             if !app.delivery.words_open || app.delivery.quick_active { return; }
             let overflow = (result.content_size.y - result.inner_rect.height()).ceil();
             // Measure wrapped rows again after each width change. Never resize during a drag.
@@ -656,7 +659,11 @@ fn words_window(app: &mut PhotocraftApp, ctx: &egui::Context) {
         if let Some(button) = workspace::button_rect(ctx,"studioWords") {
             window = window.default_pos(crate::panel_docking::near_button(button,ctx.content_rect(),size).min);
         }
-        window.show(ctx, |ui| { utility_escape(ui); panel(app,ui,"studioWords"); });
+        window.show(ctx, |ui| {
+            utility_escape(ui);
+            panel(app,ui,"studioWords");
+            if ocr::mode::footer(ui) { ui.close_kind(egui::UiKind::Window); }
+        });
     }
     if !open || !app.delivery.words_open {
         set_special(app,"studioWords",false);

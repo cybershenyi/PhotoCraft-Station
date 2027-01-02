@@ -1,5 +1,31 @@
 # PhotoCraft Station 更新日志
 
+## 0.25.0.16 · 大爆炸与 AI 发牌手优化
+
+- **蓝色流光动效**　大爆炸新增画布边缘流光与扩散波纹，突出「完成并退出」按钮。
+- **智能后台识别**　自动预识别手机截图，大尺寸照片按需识别，降低 CPU 占用。
+- **千问 Image 3.5**　内置并设为默认模型，统一 API 配置与发牌手的模型列表。
+- **在线模型获取**　优化多家服务商的模型读取，减少新模型遗漏。
+- **AI 发牌手**　优化大图上传，降低 OpenAI 任务重复提交及重复计费的风险。
+- **智能滤镜**　按住 Option（Windows 为 Alt）拖动复制时，支持直接拖至目标图层名称或缩略图。
+- **图层组选区**　点击文件夹图标即可获取组内可见内容的选区。
+- **图层移动**　修复低缩放倍率下按住 Shift 平移容易偏移的问题。
+- **矩形选框**　修复拖至画布边缘时选区比例异常的问题。
+- **文字显示**　改善关闭抗锯齿时的细笔画显示效果。
+- **界面精简**　文档标签移除图层名称，优化状态栏 FPS 数字间距。
+
+- **Big Bang** Blue ripples highlight the canvas edges, and the Done and Exit button is easier to find.
+- **Background recognition** Pre-scan likely phone screenshots and process large photos on demand to reduce CPU use.
+- **Qwen Image 3.5** New Qwen configurations default to Image 3.5. API settings and AI Dealer now share the same model list.
+- **Model discovery** Improved model retrieval across providers helps surface newly released models.
+- **AI Dealer** Optimized large uploads and added safeguards against duplicate OpenAI submissions and charges.
+- **Smart Filters** Option-drag (Alt on Windows) onto a layer name or thumbnail to copy a filter.
+- **Layer groups** Click the folder icon to select visible group content.
+- **Move tool** Shift-drag stays on the intended axis when zoomed out.
+- **Rectangular marquee** Selections keep their proportions at canvas edges.
+- **Type** Thin strokes are clearer with antialiasing off.
+- **Workspace** Document tabs omit layer names and the FPS value sits closer to its label.
+
 ## 0.25.0.15 · 提高软件流畅度，改善软件稳定性😁
 
 - **画布渲染**　更多像素层和文字层滤镜组合可继续用 GPU 合成。

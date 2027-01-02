@@ -78,18 +78,20 @@ pub(super) fn fit(t: &TextureHandle, space: egui::Vec2) -> egui::Vec2 {
     p * (space.x / p.x).min(space.y / p.y).max(0.01)
 }
 fn model(ui: &mut Ui, s: &mut Seat, i: usize) -> bool {
-    let room = (ui.available_width() - if s.alternatives.is_empty() { 12. } else { 28. }).max(1.);
+    let choices = s.model_choices(i);
+    let free_text = s.alternatives.is_empty() && choices.len() <= 1;
+    let room = (ui.available_width() - if free_text { 12. } else { 28. }).max(1.);
     let mut font = egui::FontId::proportional(11.);
     let width = ui.painter().layout_no_wrap(s.model.clone(), font.clone(), ui.visuals().text_color()).size().x;
     font.size = (11. * room / width.max(1.)).clamp(9., 11.);
-    if s.alternatives.is_empty() {
+    if free_text {
         let tip = s.model.clone();
         ui.add(egui::TextEdit::singleline(&mut s.model).vertical_align(egui::Align::Center).font(font).desired_width(f32::INFINITY)
             .hint_text(crate::i18n::station("模型 ID"))).on_hover_text(tip).lost_focus()
     } else {
         let before = s.model.clone();
         egui::ComboBox::from_id_salt(("model", i)).width(ui.available_width()).truncate().selected_text(RichText::new(&s.model).font(font)).show_ui(ui, |ui| {
-            for a in &s.alternatives {
+            for a in choices.iter().filter(|id| !suspect_key(id)) {
                 ui.selectable_value(&mut s.model, a.clone(), a);
             }
         }).response.on_hover_text(&s.model);
@@ -97,6 +99,24 @@ fn model(ui: &mut Ui, s: &mut Seat, i: usize) -> bool {
     }
 }
 const GENERATE_HEIGHT: f32 = 33.;
+
+fn billing_review(ctx: &egui::Context, count: usize, zh: bool) -> Option<bool> {
+    let mut submit = false;
+    let dialog = egui::Modal::new(egui::Id::unique("openai-billing-review")).show(ctx, |ui| {
+        ui.set_max_width(340.);
+        ui.heading(if zh { "确认重新提交" } else { "Confirm new request" });
+        ui.label(if zh {
+            format!("上次 OpenAI 请求可能已计费。请先核对服务商用量。继续将重新提交本批全部 {count} 个任务，可能再次计费。")
+        } else {
+            format!("The previous OpenAI edit may already be billed. Check usage first. Submitting all {count} tasks again may incur new charges.")
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(if zh { "取消" } else { "Cancel" }).clicked() { ui.close(); }
+            submit = ui.button(if zh { "确认重新提交" } else { "Submit again" }).clicked();
+        });
+    });
+    if dialog.should_close() { Some(false) } else { submit.then_some(true) }
+}
 
 fn creator_form(ui: &mut Ui, height: f32, fields: impl FnOnce(&mut Ui)) {
     // Keep the action outside the scrollable fields, even before the first layout settles.
@@ -230,7 +250,7 @@ impl Desk {
                             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                             .show_ui(ui, |ui| {
                                 let mut seen = std::collections::HashSet::new();
-                                let choices: Vec<_> = std::iter::once(&seat.model).chain(&seat.alternatives).chain(models.iter())
+                                let choices: Vec<_> = seat.model_choices(i).iter().chain(models.iter())
                                     .filter(|m| seat.visible_model(m,None) && seen.insert(m.as_str())).cloned().collect();
                                 if choices.is_empty() { ui.weak(station("请先在 API 配置中添加模型")); }
                                 for model in choices {
@@ -573,10 +593,8 @@ impl Desk {
                         arrow.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, arrow.enabled(), &hint));
                         let arrow = arrow.on_hover_text(hint);
                         let shown=egui::Popup::menu(&arrow).id(popup).show(|ui| {
-                            let mut choices = vec![before.as_str()];
-                            for id in &s.alternatives {
-                                if !id.is_empty() && !choices.contains(&id.as_str()) { choices.push(id); }
-                            }
+                            let ids = s.model_choices(i);
+                            let mut choices: Vec<_> = ids.iter().map(String::as_str).collect();
                             ui.strong(&title);
                             choices.retain(|id|s.visible_model(id,Some(editing)));
                             let delta=ui.ctx().data_mut(|d|d.remove_temp::<f32>(popup.with("scroll"))).unwrap_or_default();
@@ -595,7 +613,7 @@ impl Desk {
                                 }
                             });
                             ui.ctx().data_mut(|d|d.insert_temp(popup.with("offset"),list.state.offset().y));
-                            if s.alternatives.is_empty() { ui.weak("在 API 配置中添加备选模型"); }
+                            if ids.len() <= 1 { ui.weak("在 API 配置中添加备选模型"); }
                         });
                         if let Some(out)=shown{
                             ui.ctx().data_mut(|d|d.insert_temp(egui::Id::unique("station.model-wheel"),(popup,out.response.rect)));
@@ -749,7 +767,7 @@ impl Desk {
                         if ui.button(crate::i18n::station("停止")).clicked() {
                             task.cancel()
                         }
-                    } else if ui.add_enabled(task.can_retry(), Button::new(crate::i18n::station("再试"))).on_disabled_hover_text("旧任务已释放参考图缓存，请复用提示词并重新添加参考图").clicked() {
+                    } else if ui.add_enabled(task.can_retry() && !task.payment_uncertain(), Button::new(crate::i18n::station("再试"))).on_disabled_hover_text(if task.payment_uncertain() {"请先核对服务商用量，重新提交可能重复计费"} else {"旧任务已释放参考图缓存，请复用提示词并重新添加参考图"}).clicked() {
                         replay = Some(task.draft.clone());
                     }
                     if (inline || studio || !task.can_retry()) && ui.button("复用提示词").clicked() {
@@ -821,8 +839,8 @@ impl Desk {
         if let Some(draft) = replay {
             if self.queue.len() + self.jobs.iter().filter(|j| j.busy()).count() >= 8 {
                 self.message = "最多同时运行八个模型".into();
-            } else {
-                self.queue.push(draft);
+            } else if let Err(e) = self.enqueue(vec![draft]) {
+                self.message = e;
             }
         }
     }
@@ -1617,7 +1635,7 @@ impl Desk {
                             path=t.images.first().cloned();
                         }
                     }
-                    if content.put(retry_rect,Button::new(crate::i18n::station("再次提交"))).clicked(){retry=Some(i);}
+                    if t.payment_uncertain() { content.put(retry_rect, egui::Label::new("请核对用量")).on_hover_text(&t.result); } else if content.put(retry_rect,Button::new(crate::i18n::station("再次提交"))).clicked(){retry=Some(i);}
                 }
             } else {
                 let rect = content.available_rect_before_wrap().shrink(2.);
@@ -1793,6 +1811,15 @@ impl Desk {
         true
     }
     pub(in super::super) fn preview_windows(&mut self, app: &mut PhotocraftApp, ctx: &egui::Context) {
+        if !self.billing_review.is_empty()
+            && let Some(send) = billing_review(ctx, self.billing_review.len(), crate::i18n::current().code().starts_with("zh"))
+        {
+            let drafts = std::mem::take(&mut self.billing_review);
+            if send {
+                self.queue.extend(drafts);
+                ctx.request_repaint();
+            }
+        }
         let size = ctx.content_rect().size() * 0.78;
         if self.large {
             if let Some(st) = app.session.active()

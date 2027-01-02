@@ -73,6 +73,14 @@ pub(super) struct Task {
     pub submitted: String,
 }
 impl Draft {
+    fn same_openai_input(&self, other: &Self) -> bool {
+        self.seat.base.trim_end_matches('/') == "https://api.openai.com/v1"
+            && self.seat.model.starts_with("gpt-image")
+            && self.seat.model == other.seat.model
+            && self.seat.account(self.index) == other.seat.account(other.index)
+            && self.target == other.target && self.mode == other.mode
+            && self.prompt == other.prompt && self.sources == other.sources && self.mask == other.mask
+    }
     pub(super) fn editable_prompt(&self) -> &str {
         if self.mode == 0 {
             self.prompt.strip_prefix("移除选区内的主体，保留其他区域。补充要求：").unwrap_or("")
@@ -85,6 +93,11 @@ impl Task {
     pub(super) fn in_history(&self, studio: bool, inline: bool, document: Option<u64>) -> bool {
         self.draft.studio_batch.is_some() == studio
             && (studio || !inline || self.draft.target == document)
+    }
+    pub(super) fn payment_uncertain(&self) -> bool {
+        !self.success && self.draft.seat.base.trim_end_matches('/') == "https://api.openai.com/v1"
+            && matches!(self.progress.load(std::sync::atomic::Ordering::Relaxed),
+            network::SUBMITTING | network::RECEIVING | 255)
     }
     pub(super) fn can_retry(&self) -> bool {
         self.draft.source_count == self.draft.sources.len()
@@ -193,6 +206,26 @@ impl Desk {
         }
         self.persist()
     }
+    // Check the whole batch before enqueueing any seat. A second click must
+    // never silently resubmit the rest of a partially accepted deal.
+    pub(super) fn enqueue(&mut self, drafts: Vec<Draft>) -> Result<(), String> {
+        let matches = |prev: &Draft| drafts.iter().any(|next| next.same_openai_input(prev));
+        if self.queue.iter().any(&matches) || self.jobs.iter().any(|t| t.busy() && matches(&t.draft)) {
+            return Err("相同的 OpenAI 任务正在处理，未重复提交".into());
+        }
+        if !self.billing_review.is_empty() {
+            return Err("请先处理待确认的请求".into());
+        }
+        if drafts.iter().any(|next| self.jobs.iter()
+            .find(|t| next.same_openai_input(&t.draft))
+            .is_some_and(Task::payment_uncertain))
+        {
+            self.billing_review = drafts;
+        } else {
+            self.queue.extend(drafts);
+        }
+        Ok(())
+    }
     pub(super) fn submit(&mut self, app: &mut PhotocraftApp, indices: Vec<usize>, create: bool) -> Result<(), String> {
         let mut requests = Vec::new();
         for index in indices {
@@ -296,6 +329,7 @@ impl Desk {
             selection.as_ref()?;
             board::Board::capture(&st.doc, a.selected)
         });
+        let mut drafts = Vec::new();
         for (i, mut seat) in requests {
             if !create { seat.create_size=0; seat.create_quality=0; seat.model_sizes.clear(); seat.model_quality.clear(); }
             let attach = !create && mode != 5 && mode != 4 && !self.range.candidate && seat.image;
@@ -318,8 +352,9 @@ impl Desk {
                 seat,
                 attach,
             };
-            self.queue.push(draft);
+            drafts.push(draft);
         }
+        self.enqueue(drafts)?;
         self.persist();
         self.message.clear();
         Ok(())
@@ -404,6 +439,7 @@ impl Desk {
                 ctx.request_repaint_after(Duration::from_millis(220));
                 task.seconds = task.began.elapsed().as_secs_f32();
                 if let Some(msg)=match task.progress.load(std::sync::atomic::Ordering::Relaxed){
+                    network::SUBMITTING=>Some("正在提交，等待响应…"), network::RECEIVING=>Some("正在接收返图…"),
                     1=>Some("正在上传输入图…"),2=>Some("正在提交生成任务…"),3=>Some("服务商处理中，正在查询进度…"),4=>Some("正在下载返图…"),_=>None
                 }{task.result=msg.into();}
                 match rx.try_recv() {
@@ -428,7 +464,7 @@ impl Desk {
                     }
                     Ok(Err(e)) => {
                         task.rx = None;
-                        task.result = e;
+                        task.result = if task.payment_uncertain() { format!("可能已计费，请先核对用量 · {e}") } else { e };
                     }
                     Err(TryRecvError::Disconnected) => {
                         task.rx = None;
@@ -444,7 +480,7 @@ impl Desk {
                 && app.session.active().is_some_and(|v| Some(v.doc.id.0) == task.draft.target)
                 && let Err(e) = task.apply(app)
             {
-                task.result = e;
+                task.result = if task.payment_uncertain() { format!("可能已计费，请先核对用量 · {e}") } else { e };
                 task.ready = false;
             }
         }

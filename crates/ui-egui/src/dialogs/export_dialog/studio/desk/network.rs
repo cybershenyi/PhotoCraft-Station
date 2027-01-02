@@ -2,6 +2,8 @@
 //! requests reject redirects. Image downloads use a fresh unauthenticated request.
 use super::*;
 mod tasks;
+mod upload;
+pub(super) use upload::{SUBMITTING, RECEIVING};
 use base64::engine::general_purpose::STANDARD;
 use std::io::Write;
 const LIMIT: u64 = 80 * 1024 * 1024;
@@ -100,28 +102,76 @@ pub(super) fn models(base: &str, key: &str, gemini: bool) -> Result<Vec<String>,
         return Err("套餐接口返回了未预期的响应，未验证密钥".into());
     }
     let base=base.trim_end_matches('/');
-    let req=agent().get(format!("{base}/models"));
-    let mut response=if base==GEMINI || gemini{req.header("x-goog-api-key",key)}else{req.header("Authorization",format!("Bearer {key}"))}.call().map_err(error)?;
-    let raw = response.body_mut().with_config().limit(2 * 1024 * 1024).read_to_vec().map_err(error)?;
-    let json: Value = serde_json::from_slice(&raw).map_err(|_| "模型列表无法读取")?;
-    parse_model_list(if gemini { GEMINI } else { base }, &json)
+    let base = if base == "https://dashscope.aliyuncs.com/compatible-mode/v1" {
+        "https://dashscope.aliyuncs.com/api/v1"
+    } else { base };
+    let google = gemini || base == GEMINI;
+    let dash = base.ends_with(".aliyuncs.com/api/v1");
+    let client = agent();
+    let mut ids = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut token = String::new();
+    for page in 1..=64 {
+        let mut req = client.get(format!("{base}/models"));
+        if base == BFL {
+            req = client.get("https://api.bfl.ai/openapi.json");
+        } else if google {
+            req = req.header("x-goog-api-key", key).query("pageSize", "100");
+            if !token.is_empty() { req = req.query("pageToken", &token); }
+        } else {
+            req = req.header("Authorization", format!("Bearer {key}"));
+            if dash {
+                req = req.query("name", "qwen-image").query("page_size", "100").query("page_no", page.to_string());
+            }
+        }
+        let mut response = req.call().map_err(error)?;
+        let raw = response.body_mut().with_config().limit(16 * 1024 * 1024).read_to_vec().map_err(error)?;
+        let json: Value = serde_json::from_slice(&raw).map_err(|_| "模型列表无法读取")?;
+        let list = parse_model_list(if google { GEMINI } else { base }, &json)?;
+        ids.extend(list.into_iter().filter(|id| seen.insert(id.clone())));
+        let next = json["nextPageToken"].as_str().unwrap_or("");
+        if google && !next.is_empty() {
+            if next == token { return Err("模型列表分页异常，请稍后重试".into()); }
+            token = next.to_owned();
+        } else if !(dash && more_dash_models(&json, page)) {
+            return if ids.is_empty() { Err("未获取到在线模型列表，仍可使用已配置的模型。".into()) } else { Ok(ids) };
+        }
+    }
+    Err("模型列表分页异常，请稍后重试".into())
+}
+
+fn more_dash_models(json: &Value, page: u64) -> bool {
+    let out = &json["output"];
+    let size = out["page_size"].as_u64().unwrap_or(100);
+    size > 0 && out["page_no"].as_u64().unwrap_or(page) == page
+        && page.saturating_mul(size) < out["total"].as_u64().unwrap_or(0)
 }
 
 fn parse_model_list(base: &str, json: &Value) -> Result<Vec<String>, String> {
-    let unavailable = "未获取到在线模型列表，仍可使用已配置的模型。";
-    let list: Vec<_> = json[if base==GEMINI {"models"}else{"data"}]
-        .as_array()
-        .ok_or(unavailable)?
-        .iter()
-        .filter_map(|v| if base==GEMINI{v["name"].as_str()?.strip_prefix("models/").filter(|s|s.contains("image")||s.contains("banana"))}else{v["id"].as_str()})
-        .filter(|s| s.len() <= 255 && !s.to_ascii_lowercase().contains("claude"))
-        .take(300)
-        .map(str::to_string)
-        .collect();
-    if list.is_empty() {
-        return Err(unavailable.into());
+    if base == BFL {
+        let paths = json["paths"].as_object().ok_or("未获取到 FLUX 公开模型目录")?;
+        return Ok(paths.iter().filter_map(|(path, spec)| {
+            let id = path.strip_prefix("/v1/")?;
+            (spec["post"].is_object() && id.starts_with("flux-") && !id.contains("video")
+                && !id.contains('/') && !id.contains("finetuned") && !id.ends_with("-fill")
+                && !id.ends_with("-expand")).then(|| id.to_owned())
+        }).collect());
     }
-    Ok(list)
+    let dash = json["output"]["models"].as_array();
+    let rows = dash.or_else(|| json["data"].as_array()).or_else(|| json["models"].as_array())
+        .or_else(|| json.as_array()).ok_or("未获取到在线模型列表，仍可使用已配置的模型。")?;
+    Ok(rows.iter().filter_map(|row| {
+        let raw = row.as_str().or_else(|| row["model"].as_str()).or_else(|| row["id"].as_str())
+            .or_else(|| row["name"].as_str())?.trim();
+        let id = raw.strip_prefix("models/").unwrap_or(raw);
+        if id.is_empty() || id.len() > 255 || suspect_key(id) || id.contains(char::is_whitespace) { return None; }
+        let lower = id.to_ascii_lowercase();
+        if lower.contains("claude") { return None; }
+        if dash.is_some() && !lower.starts_with("qwen-image") { return None; }
+        if matches!(base, GEMINI | HY) && !lower.contains("image") && !lower.contains("banana")
+            && !row["outputModalities"].as_array().is_some_and(|m| m.iter().any(|v| v=="IMAGE")) { return None; }
+        Some(id.to_owned())
+    }).collect())
 }
 fn json_request(seat:&Seat,base:&str,prompt:&str,inputs:&[Arc<Vec<u8>>],describe:bool)->(String,Value){
     let (url,mut body)=request_body(seat,base,prompt,inputs,describe);
@@ -142,7 +192,13 @@ fn json_request(seat:&Seat,base:&str,prompt:&str,inputs:&[Arc<Vec<u8>>],describe
     (url,body)
 }
 fn request_body(seat: &Seat, base: &str, prompt: &str, inputs: &[Arc<Vec<u8>>], describe: bool) -> (String, Value) {
-    let pictures: Vec<_> = inputs.iter().map(|b| format!("data:image/png;base64,{}", STANDARD.encode(b.as_slice()))).collect();
+    let optimize = base == "https://api.openai.com/v1" && seat.model.starts_with("gpt-image") && seat.image && !describe;
+    let pictures: Vec<_> = inputs.iter().map(|b| {
+        if optimize && let Some((mime, data)) = upload::part(b, true) {
+            return format!("data:image/{mime};base64,{}", STANDARD.encode(data));
+        }
+        format!("data:image/png;base64,{}", STANDARD.encode(b.as_slice()))
+    }).collect();
     let n = seat.quantity.clamp(1, 4);
     if seat.image && !describe {
         match base {
@@ -205,6 +261,9 @@ fn request_body(seat: &Seat, base: &str, prompt: &str, inputs: &[Arc<Vec<u8>>], 
             (format!("{base}/images/generations"), body)
         }
         2 => {
+            let base = if base == "https://dashscope.aliyuncs.com/compatible-mode/v1" {
+                "https://dashscope.aliyuncs.com/api/v1"
+            } else { base };
             let mut contents: Vec<_> = pictures.into_iter().map(|s| json!({"image":s})).collect();
             contents.push(json!({"text":prompt}));
             (
@@ -246,18 +305,26 @@ fn multipart(seat: &Seat, prompt: &str, inputs: &[Arc<Vec<u8>>], guide: Option<(
         }
         data.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
     }
-    let mut add = |name: &str, i: usize, bytes: &[u8]| {
+    let optimize = seat.base.trim_end_matches('/') == "https://api.openai.com/v1" && seat.model.starts_with("gpt-image");
+    let mut add = |name: &str, i: usize, bytes: &[u8], allow_jpeg: bool| -> Result<(), String> {
+        let encoded = if optimize { upload::part(bytes, allow_jpeg) } else { None };
+        let (mime, bytes) = encoded.as_ref().map_or(("png", bytes), |(mime, data)| (*mime, data.as_slice()));
+        let ext = if mime == "jpeg" { "jpg" } else { "png" };
+        if optimize && data.len() + bytes.len() > upload::MAX_BODY {
+            return Err("压缩后上传仍超过 48 MiB，请减少参考图或缩小选区（未提交）".into());
+        }
         data.extend_from_slice(
-            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"input{i}.png\"\r\nContent-Type: image/png\r\n\r\n").as_bytes(),
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"input{i}.{ext}\"\r\nContent-Type: image/{mime}\r\n\r\n").as_bytes(),
         );
         data.extend_from_slice(bytes);
         data.extend_from_slice(b"\r\n");
+        Ok(())
     };
     for (i, pic) in inputs.iter().enumerate() {
-        add(if seat.model.starts_with("gpt-image") || inputs.len() > 1 { "image[]" } else { "image" }, i, pic);
+        add(if seat.model.starts_with("gpt-image") || inputs.len() > 1 { "image[]" } else { "image" }, i, pic, i != 0 || !matches!(guide, Some(("mask", _))))?;
     }
     if let Some((field, m)) = guide {
-        add(field, inputs.len(), m);
+        add(field, inputs.len(), m, false)?;
     }
     data.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
     Ok((format!("multipart/form-data; boundary={boundary}"), data))
@@ -339,7 +406,9 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
     if suspect_key(&seat.model) || (!key.trim().is_empty() && seat.model.trim()==key.trim()) {
         return Err("模型 ID 疑似密钥，请先移除或修改".into());
     }
-    if inputs.iter().map(|v| v.len()).sum::<usize>() > 48 * 1024 * 1024 {
+    let openai = seat.base.trim_end_matches('/') == "https://api.openai.com/v1"
+        && seat.model.starts_with("gpt-image") && seat.image && !describe && !seat.tasks_api();
+    if !openai && inputs.iter().map(|v| v.len()).sum::<usize>() > upload::MAX_BODY {
         return Err("发送图片过大，请缩小参考范围".into());
     }
     let base = seat.base.trim_end_matches('/');
@@ -395,9 +464,24 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
     };
     let request = agent().post(url).header("Content-Type", mime);
     let request = if base==GEMINI || seat.protocol==5{request.header("x-goog-api-key",key.trim())}else if base==BFL{request.header("x-key",key.trim())}else if key.trim().is_empty() { request } else { request.header("Authorization", format!("Bearer {}", key.trim())) };
-    let mut response = request.config().http_status_as_error(false).build().send(data.as_slice()).map_err(error)?;
+    use std::sync::atomic::Ordering;
+    let mib = data.len() as f64 / 1048576.;
+    if openai {
+        if data.len() > upload::MAX_BODY {
+            return Err(format!("上传内容 {mib:.1} MiB 超过上限，请减少参考图（未提交）"));
+        }
+        if state.compare_exchange(0, SUBMITTING, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+            return Err("已停止提交".into());
+        }
+    }
+    let mut response = request.config().http_status_as_error(false).build().send(data.as_slice())
+        .map_err(|e| if openai {format!("提交或等待响应失败（{mib:.1} MiB）· {}",error(e))} else {error(e)})?;
     drop(data);
     let status = response.status().as_u16();
+    if openai {
+        let phase = upload::phase_after_headers(status);
+        let _ = state.compare_exchange(SUBMITTING, phase, Ordering::Relaxed, Ordering::Relaxed);
+    }
     if status == 404 {
         let raw = response.body_mut().with_config().limit(64 * 1024).read_to_vec().unwrap_or_default();
         if String::from_utf8_lossy(&raw).to_ascii_lowercase().contains("has not activated the model") {
@@ -414,7 +498,7 @@ pub(super) fn send(seat: &Seat, key: &str, prompt: &str, inputs: &[Arc<Vec<u8>>]
     if !response.status().is_success() {
         return Err("请使用最终服务地址，未跟随重定向".into());
     }
-    let data = response.body_mut().with_config().limit(LIMIT).read_to_vec().map_err(error)?;
+    let data = response.body_mut().with_config().limit(LIMIT).read_to_vec().map_err(|e| if openai {format!("读取返图失败 · {}", error(e))} else {error(e)})?;
     serde_json::from_slice(&data).map_err(|_| "回复格式错误")?
     };
     let tokens = receipt::Tokens::read(&v);
@@ -483,6 +567,34 @@ mod station_tests{
         let base = "https://dashscope.aliyuncs.com/api/v1";
         assert_eq!(parse_model_list(base, &json!({"output":{}})).unwrap_err(), "未获取到在线模型列表，仍可使用已配置的模型。");
         assert_eq!(parse_model_list(base, &json!({"data":[{"id":"qwen-image"}]})).unwrap(), ["qwen-image"]);
+    }
+    #[test]
+    fn catalog_formats() {
+        let body = json!({"output":{"page_no":1,"page_size":2,"total":3,"models":[{"model":"qwen-image-3.5"},{"model":"qwen3.5"}]}});
+        assert_eq!(parse_model_list(BFL, &json!({"paths":{"/v1/flux-new":{"post":{}},"/v1/flux-video":{"post":{}}}})).unwrap(), ["flux-new"]);
+        let mut seat = Seat::preset(2);
+        seat.normalize_image_endpoint();
+        seat.normalize_image_endpoint();
+        assert_eq!(seat.model, "qwen-image-3.5");
+        let presets = ["qwen-image-3.5", "qwen-image-3.0-pro", "qwen-image-2.1-turbo"];
+        assert_eq!(seat.model_choices(2), presets);
+        seat.alternatives = presets[..2].iter().map(|s| s.to_string()).collect();
+        for id in presets {
+            seat.model = id.into();
+            assert_eq!(seat.model_choices(2), presets);
+        }
+        seat.alternatives.push("qwen-image-future".into());
+        assert_eq!(seat.model_choices(2).len(), 4);
+        seat.base = QWEN_PLAN.into();
+        seat.model = QWEN_DEFAULT.into();
+        assert!(!seat.model_choices(2).contains(&"qwen-image-2.1-turbo".into()));
+        assert!(more_dash_models(&body, 1));
+        assert!(!more_dash_models(&body, 2));
+        assert_eq!(parse_model_list("", &body).unwrap(), ["qwen-image-3.5"]);
+        assert_eq!(parse_model_list(GEMINI, &json!({"models":[{"name":"models/gemini-future-image"}]})).unwrap(), ["gemini-future-image"]);
+        let rows: Vec<_> = (0..350).map(|i|json!({"id":format!("future-{i}")})).collect();
+        assert_eq!(parse_model_list("", &json!({"data":rows})).unwrap().len(), 350);
+        assert_eq!(parse_model_list("", &json!({"models":["flux-new",{"id":"doubao-seedream-new"}]})).unwrap(), ["flux-new","doubao-seedream-new"]);
     }
     #[test]
     fn native_image_routes(){

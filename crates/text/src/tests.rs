@@ -6378,3 +6378,57 @@ fn the_copies_of_split_runs_share_one_allowance() {
     assert!(runs.len() > RUNS && runs.len() < RUNS * 2, "some runs were split and some were not: {} runs", runs.len());
     assert_eq!(split, 2 * (runs.len() - RUNS), "a run is split in two or left whole, holding no spacing");
 }
+
+// Use a local copy of SimSun without redistributing the font.
+#[test]
+#[ignore = "set PCS_TEST_SIMSUN to the path of SimSun and run with --include-ignored"]
+fn simsun_mono_preserves_thin_strokes() {
+    let path = std::env::var_os("PCS_TEST_SIMSUN").unwrap();
+    let mut engine = TextEngine::new();
+    engine.fonts.register_font_data(std::fs::read(path).unwrap());
+    for px in 12..=20 {
+        for mode in [AntiAlias::None, AntiAlias::WindowsMono] {
+            let layer = TextLayer { font_family: "SimSun".into(), antialias: mode, ..point("三", px as f32) };
+            let (_, r) = engine.render(&layer, 72.0, PixelFormat::RGBA8);
+            let data = r.surface.read_region(r.rect);
+            let alpha: Vec<_> = data.chunks_exact(r.surface.channels()).map(|p| p[p.len() - 1]).collect();
+            assert!(alpha.iter().all(|a| *a == 0.0 || *a == 1.0));
+            let bars = alpha.chunks(r.rect.width() as usize).filter(|row| {
+                row.windows(px / 2).any(|run| run.iter().all(|&a| a == 1.0))
+            }).count();
+            assert_eq!(bars, 3, "{px}px {mode:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "set PCS_TEST_SIMSUN and run with --include-ignored"]
+fn simsun_mono_windows_trims_only_isolated_tips() {
+    let mut engine = TextEngine::new();
+    engine.fonts.register_font_data(std::fs::read(std::env::var_os("PCS_TEST_SIMSUN").unwrap()).unwrap());
+    let mut changed = 0;
+    for px in 12..=20 {
+        let mut render = |antialias| {
+            let layer = TextLayer { font_family: "SimSun".into(), antialias, ..point("朱艳灵三一二王工天十字宋体无抗锯齿", px as f32) };
+            let (_, r) = engine.render(&layer, 72.0, PixelFormat::RGBA8);
+            let data = r.surface.read_region(r.rect);
+            let alpha: Vec<_> = data.chunks_exact(r.surface.channels()).map(|p| p[p.len() - 1]).collect();
+            (r.rect, alpha)
+        };
+        let (rect, normal) = render(AntiAlias::None);
+        let (mono_rect, mono) = render(AntiAlias::WindowsMono);
+        assert_eq!(rect, mono_rect);
+        let mut removed = 0;
+        for (i, &a) in mono.iter().enumerate() {
+            assert!(a == 0.0 || a == 1.0);
+            if normal[i] != a {
+                assert_eq!(a, 0.0);
+                assert_eq!((normal[i - 1], normal[i + 1]), (0.0, 0.0));
+                removed += 1;
+            }
+        }
+        eprintln!("{px}px removed {removed}");
+        changed += removed;
+    }
+    assert!(changed > 0);
+}

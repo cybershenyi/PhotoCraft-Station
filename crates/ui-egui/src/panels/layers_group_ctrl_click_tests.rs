@@ -65,8 +65,9 @@ fn steps(h: &H) -> usize {
 }
 
 #[test]
-fn a_ctrl_click_on_a_groups_folder_icon_loads_coverage() {
+fn a_click_on_a_groups_folder_icon_loads_coverage() {
     for (mods, expected) in [
+        (Modifiers::NONE, (300, 200, 200, 80)),
         (Modifiers::COMMAND, (300, 200, 200, 80)),
         (Modifiers::COMMAND | Modifiers::SHIFT, (250, 200, 250, 80)),
         (Modifiers::COMMAND | Modifiers::ALT, (250, 200, 50, 80)),

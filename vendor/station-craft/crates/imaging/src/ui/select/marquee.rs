@@ -187,7 +187,7 @@ impl MarqueeTool {
         let corners = press.corners.filter(|_| press.gesture.has_begun())?;
         let (a, b) = (corners.a, corners.b);
         // A drag the document's edge left with no room has no area, which rounding out would make a pixel.
-        if self.stays_inside() && press.open && (a.x == b.x || a.y == b.y) {
+        if inside_ratio(self.kind, self.constraint, &press.gesture).is_some() && press.open && (a.x == b.x || a.y == b.y) {
             return None;
         }
         let mut rect = match self.constraint {
@@ -202,24 +202,18 @@ impl MarqueeTool {
         if square {
             // The corners run from the press point towards the pointer, whichever way Alt centres them.
             rect = square_pixels(rect, a, b);
-            if self.stays_inside() {
+            if inside_ratio(self.kind, self.constraint, &press.gesture).is_some() {
                 rect = square_inside(rect, press.size);
             }
         }
         (rect.width() > 0.0 && rect.height() > 0.0).then_some(rect)
     }
 
-    /// Whether the marquee stays inside the document at its ratio: a Fixed Ratio rectangle, as in the reference; its
-    /// ellipse runs past the edge (photocraft#27082).
-    fn stays_inside(&self) -> bool {
-        self.kind == MarqueeKind::Rectangle && matches!(self.constraint, Constraint::Ratio(w, h) if w > 0.0 && h > 0.0)
-    }
-
     /// Follows the pointer to document point `raw` (unsnapped): the gesture records the keys, and once begun sizes the
     /// marquee to the snapped pointer, or with Space held moves the whole box by the pointer's step and then onto
     /// what the box snaps to.
     fn follow(&mut self, pointer: &ToolPointer, raw: Point, cx: &mut ToolContext<'_>) {
-        let (constraint, kind, stays_inside) = (self.constraint, self.kind, self.stays_inside());
+        let (constraint, kind) = (self.constraint, self.kind);
         let space = cx.held(Key::Space) && !kind.is_line();
         let at = if space { raw } else { cx.snap_to(raw, self.snap.corners(kind)) };
         let Some(press) = self.press.as_mut() else { return };
@@ -227,9 +221,10 @@ impl MarqueeTool {
         press.last = at;
         if press.gesture.has_begun() && !kind.is_line() {
             let canvas = Rect::new(0.0, 0.0, f64::from(press.size[0]), f64::from(press.size[1]));
-            let size_to = |gesture: &mut MarqueeGesture, at: Point| match stays_inside {
-                true => gesture.size_to_inside(at, space, constraint, canvas),
-                false => gesture.size_to(at, space, constraint),
+            let ratio = inside_ratio(kind, constraint, &press.gesture);
+            let size_to = |gesture: &mut MarqueeGesture, at: Point| match ratio {
+                Some(ratio) => gesture.size_to_inside(at, space, ratio, canvas),
+                None => gesture.size_to(at, space, constraint),
             };
             let mut corners = size_to(&mut press.gesture, at);
             let mut end = at;
@@ -242,13 +237,13 @@ impl MarqueeTool {
                     corners = size_to(&mut press.gesture, end);
                     // A box held at the document's edge moves onto the target at its size; fitting it again would
                     // resize it off the target.
-                    if stays_inside && canvas.union(shown.rect()) == canvas {
+                    if ratio.is_some() && canvas.union(shown.rect()) == canvas {
                         corners = shown;
                     }
                 }
             }
             press.corners = Some(corners);
-            if stays_inside {
+            if ratio.is_some() {
                 // The gesture is at `end` already: following it again without Space only reads the box back.
                 let free = press.gesture.size_to(end, false, constraint).rect();
                 // A drag along one axis collapses to its press point, which is the pixel under it only inside the
@@ -263,6 +258,16 @@ impl MarqueeTool {
         let Some(rect) = self.press.as_ref().and_then(|press| self.pixels(press)) else { return };
         let (words, units) = (cx.words::<SelectWords>(), cx.units());
         cx.readout(vec![(words.width.clone(), units.pixels(rect.width())), (words.height.clone(), units.pixels(rect.height()))]);
+    }
+}
+
+/// Constrain the drag before rasterisation so clipping cannot turn a Shift square into a rectangle.
+/// Use the gesture's live Shift: Shift at press can mean Add instead. Ellipses retain their clipping rules.
+fn inside_ratio(kind: MarqueeKind, constraint: Constraint, gesture: &MarqueeGesture) -> Option<Constraint> {
+    match (kind, constraint) {
+        (MarqueeKind::Rectangle, Constraint::Free) if gesture.square_and_centre().0 => Some(Constraint::Ratio(1.0, 1.0)),
+        (MarqueeKind::Rectangle, Constraint::Ratio(w, h)) if w > 0.0 && h > 0.0 => Some(constraint),
+        _ => None,
     }
 }
 
@@ -477,7 +482,7 @@ impl CanvasTool for SelectToolPass<'_, MarqueeTool> {
             Some(rect) => SelectEvent::Commit { shape: SelectionShape::Rectangle(rect), operation: press.operation },
             // A box with no room inside the document adds and takes away nothing: the selection stays.
             None if press.gesture.has_begun()
-                && tool.stays_inside()
+                && inside_ratio(tool.kind, tool.constraint, &press.gesture).is_some()
                 && matches!(press.operation, SelectionOperation::Add | SelectionOperation::Subtract) =>
             {
                 return;

@@ -119,8 +119,8 @@ pub(super) fn show_body<T: LayerTree>(
             let document = cx.document;
             move |drag: &ListDrag<LayerRowKey<T::Id>>| Some(LayersDrag::of_rows(drag, document))
         })
-        .takes_drop(DropKind::new(DropPlace::Onto, move |drag: &LayersDrag<T::Id>, at: &DropAt<LayerRowKey<T::Id>>| {
-            accepts_part_drop(tree, list_id, drag, at)
+        .takes_drop(DropKind::new(DropPlace::Onto, |drag: &LayersDrag<T::Id>, at: &DropAt<LayerRowKey<T::Id>>| {
+            accepts_part_drop(tree, list_id, drag, at, order, craft_ui::runtime::drag::drop_modifiers(&ctx))
         }))
         .edge_press(Mods::ALT, |above: &LayerRowKey<T::Id>, below: &LayerRowKey<T::Id>| clip_cursor(tree, above, below));
     list = list.rename_first_line(cx.rename_first_line);

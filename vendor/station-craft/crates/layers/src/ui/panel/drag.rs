@@ -259,18 +259,15 @@ fn copy_beside_itself<T: LayerTree>(
 /// lands above or among a layer's effects or Smart Filter rows only over that layer's own row, which goes into it.
 /// A stacking key redirected from the top level to the owner's first slot also sets `over` to that row. Otherwise
 /// (`over` is `None`), it may land right below the owner's row only when it has children and is open; a gap among its
-/// later effects or Smart Filter rows lands before the owner (see `host_place`). Smart Filter rows released on the
-/// top half of their own layer's row stay there: that gap would hand them to the layer above.
+/// later effects or Smart Filter rows lands before the owner (see `host_place`).
+/// Smart filters on a layer use the full-row drop target instead of a sorting gap.
 pub(super) fn accepts_gap<K: Clone + PartialEq>(
     drag: &ListDrag<LayerRowKey<K>>,
     rows: &dyn DisplayOrder<LayerRowKey<K>>,
     order: &[LayerRowKey<K>],
     (over, insert): (Option<&LayerRowKey<K>>, usize),
 ) -> bool {
-    if let (Some(LayerRowKey::Layer(on)), Some(LayerRowKey::Filters(owner, _))) = (over, drag.keys.first())
-        && on == owner
-        && order.get(insert) == over
-    {
+    if matches!(over, Some(LayerRowKey::Layer(_))) && matches!(drag.keys.first(), Some(LayerRowKey::Filters(..))) {
         return false;
     }
     let owner = sub_row_owner(order.get(insert), &drag.keys).filter(|_| drag.keys.iter().all(LayerRowKey::is_layer));
@@ -318,7 +315,7 @@ pub(super) fn accepts_drop<T: LayerTree>(
     }
 }
 
-/// What a drag of the panel's own part (a mask thumbnail, the `fx` badge) means over the row `at`: the drop it makes
+/// What a drag of the panel's own part (a filter, mask thumbnail or `fx` badge) means over the row `at`: the drop it makes
 /// there, `None` unless the row is another layer's and the drag started in `list`.
 fn part_drop<K: Clone + PartialEq>(list: egui::Id, drag: &LayersDrag<K>, at: &DropAt<LayerRowKey<K>>, copy: bool) -> Option<LayerDrop<K>> {
     let DropAt::Onto(LayerRowKey::Layer(to)) = at else { return None };
@@ -326,6 +323,11 @@ fn part_drop<K: Clone + PartialEq>(list: egui::Id, drag: &LayersDrag<K>, at: &Dr
         return None;
     }
     match drag.keys.as_slice() {
+        [LayerRowKey::Filters(from, _), ..]
+            if from != to && drag.keys.iter().all(|row| matches!(row, LayerRowKey::Filters(id, _) if id == from)) =>
+        {
+            Some(LayerDrop::Transfer(RowTransfer::new(drag.keys.clone(), to.clone(), copy)))
+        }
         [LayerRowKey::Mask(from, part)] if from != to => Some(LayerDrop::Mask(MaskMove::new(from.clone(), *part, to.clone(), copy))),
         [effects @ LayerRowKey::Effects(from, None)] if from != to => {
             Some(LayerDrop::Transfer(RowTransfer { rows: vec![effects.clone()], to: to.clone(), copy }))
@@ -334,17 +336,29 @@ fn part_drop<K: Clone + PartialEq>(list: egui::Id, drag: &LayersDrag<K>, at: &Dr
     }
 }
 
-/// Whether the row under the pointer takes a drag of the rows' list `list` that is not a row drag: a mask thumbnail
-/// where the tree takes the mask, the `fx` badge on any other layer.
-pub(super) fn accepts_part_drop<T: LayerTree>(tree: &T, list: egui::Id, drag: &LayersDrag<T::Id>, at: &DropAt<LayerRowKey<T::Id>>) -> bool {
-    match part_drop(list, drag, at, false) {
+/// Check full-row transfers against the same host restrictions as sorting drops.
+pub(super) fn accepts_part_drop<T: LayerTree>(
+    tree: &T,
+    list: egui::Id,
+    drag: &LayersDrag<T::Id>,
+    at: &DropAt<LayerRowKey<T::Id>>,
+    order: &[LayerRowKey<T::Id>],
+    mods: Mods,
+) -> bool {
+    match part_drop(list, drag, at, mods.alt) {
+        Some(LayerDrop::Transfer(t)) if matches!(t.rows.first(), Some(LayerRowKey::Filters(..))) => {
+            let target = LayerRowKey::Layer(t.to.clone());
+            let Some(index) = order.iter().position(|row| row == &target) else { return false };
+            let mv = ReorderMove::new(t.rows[0].clone(), t.rows.clone(), index, t.copy).in_group(Some(target));
+            tree.accepts_filter_drop(&t) && tree.accepts_drop(&mv, mods)
+        }
         Some(LayerDrop::Mask(mv)) => tree.accepts_mask_drop(&mv.layer, mv.part, &mv.to),
         Some(_) => true,
         None => false,
     }
 }
 
-/// The drop a mask thumbnail or the `fx` badge makes on the row it was released over, one `Set` named `label`.
+/// The drop a filter, mask thumbnail or the `fx` badge makes on the row it was released over, one `Set` named `label`.
 pub(super) fn part_drop_event<K: Clone + PartialEq>(
     list: egui::Id,
     drag: &LayersDrag<K>,

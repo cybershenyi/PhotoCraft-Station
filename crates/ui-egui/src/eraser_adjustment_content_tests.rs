@@ -57,7 +57,7 @@ fn a_levels_icon_targets_rgb_and_eraser_refuses_before_a_preview_or_commit() {
         thumbnail(&mut app, LayerPart::Pixels);
         assert!(!app.ui.mask_target);
         assert_eq!(app.session.active().unwrap().channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Composite);
-        assert!(crate::canvas::tabs::tab_title_at(&app, 0, 100.0).contains("(Lvl, RGB/8)"));
+        assert!(crate::canvas::tabs::tab_title_at(&app, 0, 100.0).contains("(RGB/8)"));
         let before = Arc::clone(&app.session.active().unwrap().doc);
         let before_mask = mask(&app);
         let history = steps(&app);
@@ -85,7 +85,7 @@ fn clicking_a_shown_levels_mask_still_erases_it_in_one_history_step() {
     thumbnail(&mut app, LayerPart::Pixels);
     thumbnail(&mut app, LayerPart::LayerMask);
     assert!(app.ui.mask_target);
-    assert!(crate::canvas::tabs::tab_title_at(&app, 0, 100.0).contains("(Lvl, Layer Mask/8)"));
+    assert!(crate::canvas::tabs::tab_title_at(&app, 0, 100.0).contains("(Layer Mask/8)"));
     app.run("tools.setColors", json!({"background": "#000000"})).unwrap();
     let history = steps(&app);
     let before_mask = mask(&app);

@@ -46,7 +46,7 @@ fn indexed_quick_mask_omits_the_depth_and_restores_index_on_exit() {
     assert_eq!(title(&app), "oracle @ 100% (Index)");
 
     let mut app = indexed_with_layer("Top");
-    assert_eq!(title(&app), "oracle @ 100% (Top, Index)");
+    assert_eq!(title(&app), "oracle @ 100% (Index)");
     quick_mask(&mut app, true);
     assert_eq!(title(&app), "oracle @ 100% (Quick Mask)");
 }

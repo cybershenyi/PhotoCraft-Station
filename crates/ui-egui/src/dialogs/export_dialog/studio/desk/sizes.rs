@@ -34,7 +34,7 @@ impl Seat {
             _ if self.protocol == 1 && (model.starts_with("doubao-seedream-5-5") || model.starts_with("doubao-seedream-5.5")) => {
                 &["1K", "1.5K", "2K", "1920x1080", "1080x1920", "2048x2048", "2560x1440", "1440x2560", "2880x2880", "3840x2160", "2160x3840"]
             }
-            _ if self.protocol == 2 && (model.starts_with("qwen-image-2.1") || model.starts_with("qwen-image-3.0")) => STANDARD,
+            _ if self.protocol == 2 && (model.starts_with("qwen-image-2.1") || model.starts_with("qwen-image-3.0") || model == "qwen-image-3.5") => STANDARD,
             _ if self.protocol == 0 && (Self::modern(model) || model == "gpt-image-2") => GPT,
             _ if self.protocol == 0 && model.starts_with("gpt-image") => BASIC,
             _ => &[],

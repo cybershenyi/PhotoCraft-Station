@@ -279,7 +279,7 @@ pub(super) fn load_channel(s: &mut Session, p: &Value, always_report: bool) -> R
             // A layer's transparency (⌘-click its thumbnail): only the part the layer covers,
             // combined as a band, never a canvas-sized plane (see `transparency_band`). Neither
             // the luminosity nor an alpha's strength applies to a transparency source.
-            if let Some((band, plane)) = band_matches.then(|| src.transparency_band(&|| ctx.cancelled())).flatten() {
+            if let Some((band, plane)) = (!group_alpha && band_matches).then(|| src.transparency_band(&|| ctx.cancelled())).flatten() {
                 ctx.check()?;
                 ctx.progress(0.5, "Making selection");
                 return Ok(with_weak(sel::combine_band_scaled(old.as_ref(), &plane, band, mode)));
@@ -328,7 +328,8 @@ pub(super) fn load_channel(s: &mut Session, p: &Value, always_report: bool) -> R
 fn group_transparency(s: &Session, p: &Value, cmd: &str) -> Result<Option<String>> {
     let st = &s.documents()[doc_index(s, p, "document")?];
     let transparency = matches!(p.get("channel").and_then(|v| parse_ref(v, &st.doc)), Some(ChanRef::Transparency));
-    if !transparency || p.get("layer").is_some_and(|v| v == "merged") {
+    // The Layers panel explicitly requests the rendered children, unlike a raw channel load.
+    if p["groupAlpha"] == true || !transparency || p.get("layer").is_some_and(|v| v == "merged") {
         return Ok(None);
     }
     let layer = source_layer(&st.doc, p, cmd)?.or(st.active_layer).and_then(|id| st.doc.layer(id));

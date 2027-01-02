@@ -15,8 +15,8 @@ fn several_targeted_colour_channels_name_the_first_with_dots() {
         app.run("channel.target", target).unwrap();
         tab_title_at(&app, 0, 100.0)
     };
-    assert_eq!(title(json!({"channel": "b"})), "oracle @ 100% (Top, b/8)");
-    assert_eq!(title(json!({"channel": "a", "extend": true})), "oracle @ 100% (Top, a/8...)", "panel order, not click order");
-    assert_eq!(title(json!({"channel": "b", "extend": true})), "oracle @ 100% (Top, a/8)", "one channel left: no dots");
-    assert_eq!(title(json!({"colors": [0, 1, 2]})), "oracle @ 100% (Top, Lab/8)", "every channel is the composite");
+    assert_eq!(title(json!({"channel": "b"})), "oracle @ 100% (b/8)");
+    assert_eq!(title(json!({"channel": "a", "extend": true})), "oracle @ 100% (a/8...)", "panel order, not click order");
+    assert_eq!(title(json!({"channel": "b", "extend": true})), "oracle @ 100% (a/8)", "one channel left: no dots");
+    assert_eq!(title(json!({"colors": [0, 1, 2]})), "oracle @ 100% (Lab/8)", "every channel is the composite");
 }

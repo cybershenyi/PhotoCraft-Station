@@ -433,6 +433,31 @@ fn a_double_click_on_a_fill_thumbnail_selects_its_picture() {
     );
 }
 
+#[trial]
+fn option_copies_a_smart_filter_across_the_entire_layer_row() {
+    use craft_theme::{Contrast, Mode};
+    for mode in [Mode::Light, Mode::Dark] {
+        for (x, y) in [(0.18, 0.15), (0.18, 0.5), (0.60, 0.15), (0.60, 0.5), (0.60, 0.85)] {
+            let mut tree = tree();
+            tree.add(None, LayerInfo::new("Neighbor", LayerKind::SmartObject), false);
+            let target = tree.add(None, LayerInfo::new("Destination", LayerKind::SmartObject), false);
+            let (mut fixture, app) = rig(tree);
+            fixture.theme(mode, Contrast::Standard).settle();
+            take(&app);
+            let from = node(&fixture, "Gaussian Blur").center();
+            let row = node(&fixture, "Destination").rect;
+            let to = row.min + row.size() * egui::vec2(x, y);
+            fixture.hold(egui::Modifiers::ALT).drag_hold_at(from, to - from).release_at(to).idle(2);
+            let drops: Vec<_> = take(&app).into_iter().filter_map(|event| match event {
+                LayersEvent::Drop(EditEvent::Set { after, .. }) => Some(after),
+                _ => None,
+            }).collect();
+            assert!(matches!(drops.as_slice(), [LayerDrop::Transfer(t)] if t.copy && t.to == target
+                && t.rows == [LayerRowKey::Filters(SMART, Some(0))]), "{x}, {y}: {drops:?}");
+        }
+    }
+}
+
 /// A Smart Filter row dragged onto another smart object's row moves the filter there, with the active layer changing to
 /// the filter's smart object when the press selects its row. With the filter row selected beside its layer, a drag of
 /// the layer's row carries the layer alone.

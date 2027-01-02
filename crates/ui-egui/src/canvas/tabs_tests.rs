@@ -175,7 +175,7 @@ fn tiled_document_titles_follow_individual_views() {
     let name = &app.session.documents()[0].doc.name;
     let title = tiled_control(&h, Role::Tab, name).expect("the edited document's title is inside its tile");
     let label = title.accesskit_node().label().unwrap();
-    assert!(label.contains("@ 50% (Retouch, RGB/16)") && label.ends_with(", modified"), "{label}");
+    assert!(label.contains("@ 50% (RGB/16)") && label.ends_with(", modified"), "{label}");
     let panes = super::document_area::arranged_panes(app, app.last_canvas_rect).unwrap();
     let cell = panes.iter().find(|(i, _)| *i == 0).unwrap().1;
     let canvases = super::arranged_cells(app, app.last_canvas_rect).unwrap();

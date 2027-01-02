@@ -65,8 +65,28 @@ const XAI:&str="https://api.x.ai/v1";
 const ARK_PLAN: &str = "https://ark.cn-beijing.volces.com/api/plan/v3";
 const QWEN_PLAN: &str = "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1";
 const SEED_PLAN_MODELS: [&str;3] = ["doubao-seedream-5.5", "doubao-seedream-5.0-pro", "doubao-seedream-5.0-flash"];
-const QWEN_PLAN_MODEL: &str = "qwen-image-3.0-pro";
+const QWEN_DEFAULT: &str = "qwen-image-3.5";
 impl Seat {
+    // The console and all pickers share presets, fetched IDs and the saved selection.
+    fn model_choices(&self, i: usize) -> Vec<String> {
+        let mut ids = Vec::new();
+        if self.base == ARK_PLAN {
+            ids.extend(SEED_PLAN_MODELS.map(String::from));
+        } else if self.base == QWEN_PLAN {
+            ids.extend([QWEN_DEFAULT, "qwen-image-3.0-pro", "qwen-image-2.0-pro", "qwen-image-2.0"].map(String::from));
+        } else if self.protocol == 2 {
+            ids.extend([QWEN_DEFAULT, "qwen-image-3.0-pro", "qwen-image-2.1-turbo"].map(String::from));
+        } else if i!=3 && i<8 && let Some(preset) = [0, 1, 2, 4].into_iter().map(Seat::preset).find(|p| p.base == self.base) {
+            ids.push(preset.model);
+            ids.extend(preset.alternatives);
+        }
+        ids.extend(self.alternatives.iter().cloned());
+        ids.push(self.model.clone());
+        let mut seen = std::collections::HashSet::new();
+        ids.retain(|id| !id.is_empty() && seen.insert(id.clone()));
+        ids
+    }
+
     fn tasks_api(&self)->bool{
         self.protocol==3 || (self.protocol==0 && matches!(self.base.trim_end_matches('/'),"https://api.hiapi.sh/v1"|"https://api.hiapi.ai/v1"))
     }
@@ -83,9 +103,10 @@ impl Seat {
         let url = self.base.trim().trim_end_matches('/');
         for (i, plan, suffix) in [(1, ARK_PLAN, "/images/generations"), (2, QWEN_PLAN, "/services/aigc/multimodal-generation/generation")] {
             let root = url.strip_suffix(suffix).unwrap_or(url);
-            if root == plan || root == Self::preset(i).base {
+            if root == plan || root == Self::preset(i).base || (i == 2 && (root.ends_with(".maas.aliyuncs.com/api/v1") || root == "https://dashscope.aliyuncs.com/compatible-mode/v1")) {
                 self.protocol = i as u8;
                 self.base = root.to_owned();
+                if i == 2 && self.model.is_empty() { self.model = QWEN_DEFAULT.into(); }
                 if i==1 {
                     let metered=Self::preset(1).model;
                     let api=self.base!=ARK_PLAN;
@@ -134,7 +155,7 @@ impl Seat {
         let (name, model, role, base, protocol, image) = match i {
             0 => ("GPT", "gpt-image-2.6-flare", 12, "https://api.openai.com/v1", 0, true),
             1 => ("doubao", "doubao-seedream-5-5-261028", 16, "https://ark.cn-beijing.volces.com/api/v3", 1, true),
-            2 => ("千问 Image", "qwen-image-2.1-turbo", 14, "https://dashscope.aliyuncs.com/api/v1", 2, true),
+            2 => ("千问 Image", QWEN_DEFAULT, 14, "https://dashscope.aliyuncs.com/api/v1", 2, true),
             3 | 8.. => ("自定义", "", 15, "", 0, true),
             4 => ("Grok", "grok-imagine-image-2.0", 7, GROK, 0, true),
             5 => ("Gemini", "gemini-3.1-flash-image", 5, GEMINI, 0, true),
@@ -233,6 +254,7 @@ pub(super) struct Desk {
     reference: Vec<Reference>,
     jobs: Vec<Task>,
     queue: Vec<Draft>,
+    billing_review: Vec<Draft>,
     serial: usize,
     slots: usize,
     demo_seen: bool,
@@ -671,7 +693,7 @@ impl Desk {
         self.load();
         let tabs=self.tabs().into_iter().map(|i|{
             let seat=&self.seats[i];
-            json!({"slot":i,"name":seat.title(i),"model":seat.model,"alternatives":seat.alternatives,
+            json!({"slot":i,"name":seat.title(i),"model":seat.model,"alternatives":seat.model_choices(i),
                 "selected":self.index==i,"official":i<8 && i!=3 && (seat.base==Seat::preset(i).base||seat.plan()||seat.base==XAI)})
         }).collect::<Vec<_>>();
         json!({"accounts":tabs})

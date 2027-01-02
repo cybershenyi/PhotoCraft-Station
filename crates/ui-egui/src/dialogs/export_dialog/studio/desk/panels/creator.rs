@@ -124,7 +124,7 @@ pub(super) fn task_row(ui: &mut Ui, task: &mut Task, avatar: &TextureHandle, pro
                     if ui.button(station("停止")).clicked() {
                         task.cancel();
                     }
-                } else if ui.add_enabled(task.can_retry(), Button::new(station("再试"))).clicked() {
+                } else if ui.add_enabled(task.can_retry() && !task.payment_uncertain(), Button::new(station("再试"))).clicked() {
                     *replay = Some(task.draft.clone());
                 }
                 end = ui.available_rect_before_wrap().right();
